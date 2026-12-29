@@ -49,6 +49,7 @@ pub mod nearby;
 pub mod net;
 pub mod outline;
 pub(crate) mod overlay;
+pub(crate) mod own_speed;
 pub mod owned;
 pub mod packages;
 pub mod persist;

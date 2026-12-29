@@ -574,9 +574,9 @@ impl Subsystem for Logistics {
         client::tick_client_flaps();
     }
 
-    fn player_tick_pre(&self, host: HostSide, event: &mut crate::platform::PlayerTickPreEvent) {
+    fn player_tick_pre(&self, host: HostSide, player: crate::platform::PlayerRef) {
         if let HostSide::Client(host) = host {
-            client::deploy_elytra(host, event.player);
+            client::deploy_elytra(host, player);
         }
     }
 

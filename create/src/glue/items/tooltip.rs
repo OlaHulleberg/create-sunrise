@@ -212,10 +212,17 @@ fn bar(filled: usize) -> String {
 }
 
 /// `KineticStats.getKineticStats` for a block item whose block is Create's or acts as one of its.
-fn kinetic_stats(host: &dyn ClientHost, item: crate::platform::ItemKey) -> Vec<(Text, u32)> {
+pub(in crate::glue) fn kinetic_stats(
+    host: &dyn ClientHost,
+    item: crate::platform::ItemKey,
+) -> Vec<(Text, u32)> {
     let Some(block) = host.item_block(item) else {
         return Vec::new();
     };
+    // `IRotate.hideStressImpact`.
+    if super::super::own_speed::is_registered_id(&block.name(host)) {
+        return Vec::new();
+    }
     let Some(mut block) = (block.name(host).strip_prefix("create:"))
         .and_then(create_engine::Block::from_name)
         .or_else(|| states::aliased_key(block))

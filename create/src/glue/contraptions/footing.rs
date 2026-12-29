@@ -96,7 +96,12 @@ pub fn tick(lv: &mut ServerLevel<'_>, structures: &[Placing]) {
         let bodies: Vec<_> = lv
             .players()
             .into_iter()
-            .filter_map(|p| Some((p.entity().id(), bounds(lv, p.entity())?)))
+            .filter_map(|p| {
+                let id = p.entity().id();
+                let behind = last.get(&(lv.dim, id));
+                let behind = behind.is_some_and(|on| on.afloat.is_behind());
+                Some((id, bounds(lv, p.entity())?, behind))
+            })
             .collect();
         for player in lv.players() {
             let key = (lv.dim, player.entity().id());
@@ -131,8 +136,10 @@ pub fn tick(lv: &mut ServerLevel<'_>, structures: &[Placing]) {
             on.afloat.sees(down);
             if on.afloat.needs_footing(at, takes) && kicks {
                 let others = bodies.iter().filter(|b| b.0 != key.1);
+                let behind: Vec<_> = others.clone().filter(|b| b.2).map(|b| b.1).collect();
                 let others: Vec<_> = others.map(|b| b.1).collect();
                 on.afloat.meets(&others);
+                on.afloat.lets_by(&behind);
                 on.footing = put(lv, placed, at, &on.afloat.footing(&others));
             } else if let Some(e) = placed {
                 e.remove(&mut *lv.host, RemovalReason::Discarded);
@@ -291,6 +298,69 @@ mod tests {
                 assert!(!still_rides(1.83), "beside it, within its reach");
             },
         );
+    }
+
+    /// A platform climbs as a train does, with a rider whose moves are held up behind another.
+    #[test]
+    fn a_footing_lets_the_rider_past_whose_moves_are_still_to_come() {
+        isolated_assembly(
+            "glue::contraptions::footing::tests::a_footing_lets_the_rider_past_whose_moves_are_still_to_come",
+            || {
+                let lies = |late: bool| {
+                    let (mut s, _) = TestServer::with_carts(&[], |_| {});
+                    s.dedicated = true;
+                    s.online = vec![1, 2];
+                    let way = [-0.8, 0.25, 0.0];
+                    for uuid in [1, 2] {
+                        s.fake.join(uuid, 100 + uuid as u32);
+                        s.standing.push((uuid, [0.0; 3]));
+                    }
+                    let [first, behind] = [1, 2].map(|p| s.player(p).unwrap().entity());
+                    s.fake.join(9, 109);
+                    let carrier = s.player(9).unwrap().entity();
+                    let platform = vec![[-4.0, -0.5, -1.5, 4.0, 0.5, 1.5]];
+                    let shape: std::sync::Arc<_> =
+                        Shape::new(platform, [0.0; 3], HashMap::new(), HashMap::new()).into();
+                    let turn = [0.0, 0.0, 0.0, 1.0];
+                    let at = |tick: i32| {
+                        let gone = way.map(|v| v * f64::from(tick));
+                        [100.0 + gone[0], 100.0 + gone[1], 0.5]
+                    };
+                    for tick in 0..=30 {
+                        let [x, y, z] = at(tick);
+                        // One tick of the first rider's was held up, too.
+                        if tick != 26 {
+                            s.standing[0].1 = [x - 0.3, y + 0.5, z];
+                        }
+                        if tick < 29 || !late {
+                            s.standing[1].1 = [x + 0.3, y + 0.5, z];
+                        }
+                        let placing = Placing {
+                            carrier,
+                            shape: shape.clone(),
+                            at: at(tick),
+                            rotation: turn,
+                            before: (at(tick - 1), turn),
+                            mounted: false,
+                            held: None,
+                        };
+                        tick_of(&mut s, placing);
+                    }
+                    let lies = STANDING.with_borrow(|m| {
+                        assert_eq!(m[&(0, behind.id())].afloat.is_behind(), late);
+                        !m[&(0, first.id())].afloat.footing(&[]).is_empty()
+                    });
+                    world_closed();
+                    lies
+                };
+                assert!(lies(false));
+                assert!(!lies(true));
+            },
+        );
+    }
+
+    fn tick_of(s: &mut TestServer, placing: Placing) {
+        tick(&mut s.level(), &[placing]);
     }
 
     /// One that went after its player would carry them each time, ever farther.

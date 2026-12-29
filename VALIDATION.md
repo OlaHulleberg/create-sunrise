@@ -50,6 +50,87 @@ explosions, pistons, `/clone` and casings, and clipboards and cloths broken in e
 
 Not played: Create itself beside it, tunnel and train filters with fluid items, a hopper pulling from a drain.
 
+## Riding on moving structures (#1421, #1470, #1457, #1462, #1317, #1469), in game on Dev `814d486`
+
+Survival, 20 health, no damage resistance; scenes were built in creative. Main (`bef713e6`) beside this branch with the
+same scripts. "Frozen" is the game's process stopped for that long. The machine did other work meanwhile (load 1 to 20).
+
+**An elevator after a freeze (#1421)**, the player standing on it, 90 blocks up and down. Rides that ended on it with 20
+health:
+
+| On a server | Main | Now |
+|---|---|---|
+| 256 rpm, client frozen 0.5 to 5 s about every 2 s | 3 of 6 | 76 of 78 |
+| 256 rpm, both frozen 0.5 to 5 s, 150 ms delay | 13 of 16 | 44 of 48 |
+| 256 rpm, both frozen 0.5 to 3 s, 150 ms delay | 3 of 4 | 18 of 18 |
+| 32 rpm, client frozen 0.5 to 5 s | 0 of 2 | 6 of 6 |
+| 32 rpm, walking to and fro, client frozen 0.5 to 2 s | 0 of 2 | 6 of 6 |
+| 8 rpm, client frozen 0.5 to 5 s | 0 of 2 | 2 of 2 |
+
+- "Now" adds up the builds of this branch. The last one alone: 10 of 10 with the client frozen, 8 of 8 with both frozen
+  0.5 to 3 s. The scripts for two players on a train and for a refused assembly were last run on an earlier build, those
+  for teleporting on the one but two before the last.
+- Of the six lost now one fell and five were kicked for floating. Two of the kicks were looked into: the game froze for
+  3.6 and 4.4 seconds just after the server had put the player back (API_GAPS, `allow-flight`).
+- Single player, 32 rpm with freezes: 4 of 4 now, 2 of 2 on main. Jumping at 32 rpm, and the server alone frozen at 256
+  rpm: on it in both builds.
+- Single player at 256 rpm with freezes, elevator, rope pulley and gantry: 18 of 18 now; not run on main.
+- Rope pulley, piston and gantry, up and sideways, at 64 and 256 rpm, the client frozen now and then: 20 of 20 on both.
+- The same three up and down at 256 rpm on a server, frozen for 1 to 5 s with only 0.5 to 2 s between: 27 of 32 on them
+  with 20 health now, 18 of 32 on main. The five lost now were all kicked for floating; in the build before the last
+  change, 15 kicks of 64 rides were read in the log, each after the client had been silent for 3.6 to 4.05 s.
+- With only 0.25 to 0.7 s between freezes of 1 to 3 s, gantry and pulley: 15 of 20. Two were kicked and three fell off
+  the pulley. Not run on main, and why those three fell is not known.
+- Bearings at 8 and 64 rpm: at the same place in 6 of 6 on both. The train with freezes of 2.5 s: 4 of 4 on both.
+
+**Two players on a train (#1470)**, one behind the other on the slopes. Without freezes nobody was pushed in 12 rides
+(one stood 0.65 blocks back), before 0.7 to 2.5 blocks in 7 of 10. With each client frozen for 0.3 to 0.7 s again and
+again 1 of 12, on main 8 of 12, and the server's "moved wrongly!" 0 times, on main 2. What is left is players who do
+overlap for a moment; Create doesn't turn that push off either.
+
+**What comes off on slopes (#1457)**: a minecart left on a train where the way goes from flat to downhill (3 of 3), and
+boats at the end of a car and on the last one (10 of 10 each), the same on main. Create's own Java collider, fed with
+the logged ticks, answers alike up to the loss (cart 40 of 40 ticks, boat 56 of 56). No change.
+
+**A refused assembly (#1462)**: the player and a villager keep their seats, 3 of 3 each; on main the player stood on the
+seat after each, in both modes, and the villager was thrown off and fell back on the server.
+
+**Teleported onto a structure (#1469)** from the Nether, 4,000 and 400 blocks away, a stone floor beside it: with 150 ms
+delay 15 of 18 fell past the elevator on main and 0 of 18 now, past the stone 0 of 18 on both. Without delay 0 of 18 on
+a server and in single player on main; now 0 of 12 in single player.
+
+**Coming back, and lost health (#1317)**: back on a bearing at 4 rpm at the same place in 18 of 18, on main 10 of 10.
+Two players on a lift at 256 rpm: 238 rides without freezes and 94 with, none lost, none hurt; on main 126 and 92, the
+same. The health point lost after a kill on a train (0 in 16 earlier rounds, by the issue) was not tried again.
+
+The ride scripts of the older versions (standing, walking and jumping on a train, also with 150 ms delay, with hitches
+and in single player): standing and jumping are the same to 0.1 blocks and to a jump's scatter. Walkers left the train
+in 8 of 32, on main in 7 of 16.
+
+**After review**, on the last build, an elevator at 256 rpm on a server unless noted, main `8696f8fc` beside it:
+
+- **A slow server** (6 to 14 ticks a second, all the way or for 2.5 s). The build before the last change threw riders
+  up to 5 blocks off the floor, and as the server caught up 4 of 16 rides up ended in a deadly fall. Now 30 of 30 end
+  on it with 20 health, main 18 of 18; at 64 rpm 4 of 4, on main the one ride run was kicked. Now and then the server
+  puts the rider back a few blocks (up to 7, on main 4), which the client undoes in the same tick.
+- **The server stopped** for 0.3 to 1 s now and then: 18 of 18, at most 1.04 blocks in a tick, as on main; the build
+  reviewed went up to 4.5.
+- **`/tick freeze`** for 2 s and on again: 4 of 4 ride on; on main the one ride run was kicked. A rider going up drops
+  4 blocks back onto the floor as it freezes. Frozen for longer they are kicked after 5 s, on main after 4 (API_GAPS,
+  `allow-flight`). `/tick rate 10` and `/tick sprint`: 4 of 4.
+- **Teleported beside a shaft** the elevator left 0.3 to 3 s before: 10 of 10 are not taken along. One that **comes
+  into view** under way is where it should be within a tick; it slid there for 18.
+- **The client frozen 0.5 to 3 s**: standing 6 of 6, on main 5 of 6 unhurt; jumping all the while 25 of 32 on it, on
+  main 21 of 28. Rope pulley, piston and gantry 17 of 18; the gantry alone on main 4 of 6.
+- **Without freezes** as on main: up, down, called back halfway, walking off as it lands, walking, jumping and
+  sneaking, a train with 150 ms delay. Who jumps on the way down is hurt at each landing, on main too. Two on a train:
+  nobody pushed in 12 rides (one stood 0.65 blocks back).
+- Only on the build before the last change: two elevators side by side, lamps at the contacts, bearings at 4 and 64
+  rpm, and two on a train with each client frozen now and then.
+
+Not played: a real connection between two machines, a train through a portal while frozen, and an elevator with other
+mods' floors.
+
 ## Faults found by playing (branch `fix/played-first`), in game on Dev `814d486`
 
 Survival with 20 health, no damage resistance (building in creative), single player and a dedicated server with a joined client, real key
@@ -272,6 +353,26 @@ The states are now worked out until they settle before a light shows them. In su
 with a joined client, logged each tick: a red one, a yellow one and two red ones in a row had their colour from the first tick. Track, a
 station and a signal placed and broken 80 blocks away, 36 times, changed no light. A train of three carriages passed two signals and a cross
 signal to its station on the server; each turned red once. Not played: a closed ring of cross signals.
+
+## Addon API: pumps that turn by themselves (branch `feat/api-pumps`), in game on Dev `814d486`
+
+What an electric pump is in Java: a `PumpBlockEntity` that sets its own `speed` and joins no network. Played on main `b5491a8d` with a
+throwaway addon (not committed): a pump with a scroll value for its speed, off while `powered`, one like it that draws itself, and one
+that acts as Create's as before. They stood between a creative tank of water and a tank, in single player and on a dedicated server with
+a joined client:
+
+- **Flow**: in 60 ticks at 32 RPM it moved 560 mB, as did Create's pump beside it and the plain alias; 3392 mB at 128 RPM.
+- **Cogwheels**: one turning beside it at -32 RPM neither turned it nor was slowed. Create's pump put in its place was turned.
+- **Speed**: `powered` stopped it and let it go again; its value box set 14 RPM by hand. A wrench beside the box turned it around.
+- **Contraptions**: a piston carried it and put it back at its 77 RPM.
+- **Saves**: unloading its chunk, closing the game or the server and killing them (after a save) left each pump at its speed. A value
+  written with `/data`, which asks nothing, counted from the next load on.
+
+In single player also: 15 pipes to each side it filled the far tank with 2864 mB in 400 ticks, as Create's did, and neither reached past 16;
+goggles showed no stress on it, and 128 su on Create's; a cogwheel put against it took the axis of the face, as against any block; two
+facing each other kept their speeds; a schematicannon printed both kinds with their values, and `/clone` copied them. That play found that a
+pump loaded at the speed it was saved at instead of its value's; the same world opened with the fix had them right.
+Not played: the missing cogwheel sound and the item's tooltip (unit tests only), and a pump on a train.
 
 ## Addon API: a kinetic part's speed level (branch `feat/api-kinetic-speed-level`), in game on Dev `814d486`
 
@@ -538,6 +639,30 @@ played before and after in survival, single player and a server with a joined cl
 times away and back (17 of 17 in both modes), a world of 0.2.12 with either chunk loading first, and back to 0.2.12.
 
 Not played: links and targets on contraptions, a board that grows.
+
+## Addon API: a part's sequence (branch `feat/api-sequence-context`), in game on Dev `814d486`
+
+`KineticPart::with_sequence` gives what a part drives how far to go, as a valve handle and a sequenced gearshift do
+(`SequenceContext.fromGearshift`). A probe's handle (not committed) turns for the ticks its turn takes and 2 more, as Create's valve
+handle does; a second one turns as long without a sequence. In single player and on a dedicated server with a separate client:
+
+- **Angle:** a turn of 45 degrees at 32 RPM leaves a mechanical bearing at 45.0, and at 67.0 without a sequence. Through a large
+  cogwheel onto a small one it is 90.0. A turn of no degrees moves nothing. In single player also 30 degrees back at 16 RPM, to 15.0,
+  and beside them Create's copper valve handle: 45.0 a click.
+- **Distance:** a rope pulley, a mechanical piston and a gantry carriage each go 2 blocks, and the 2 back.
+- **In the middle of a turn:** 170 degrees at 2 RPM, 80 at 1 RPM through the cogwheels, and the 2 blocks at 8 RPM, the world
+  reopened or the server restarted on the way: each ends where it should (170.0 further, 160.0, 2 blocks). In single player also with
+  the chunks unloaded on the way, and on the server killed after a save (100.0 back).
+- **Changed on the way** (single player): a turn of 90 degrees made one of 20 in its middle keeps to its 90; the handle stopped it at 77.
+
+Not played: an elevator, an overstressed turn, a handle on a contraption.
+
+**After review** (branch `fix/part-sequence-end`): a part that gave a sequence and then gives none no longer keeps the old one: after a turn of
+45 degrees a plain run of 40 ticks (384 degrees) runs on, where the bearing stopped after 45 before. Played in survival with 20 health and
+no effects, in single player and on a dedicated server with a joined client. In the review of the first branch also: two handles on one
+network, a turn overstressed on the way (the handle's ticks go on meanwhile, so it ends short), a handle carried by a piston, 150 ms delay
+(server), and an elevator (in creative), which takes no sequence, as in Create. Create's valve handle and sequenced gearshift turn as on
+main. Not played: schematics and blueprints, a world of 0.2.12.
 
 ## Addon API: track types (branch `feat/api-track-types`), in game on Dev `814d486`
 

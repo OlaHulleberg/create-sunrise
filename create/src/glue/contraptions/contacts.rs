@@ -643,9 +643,8 @@ thread_local! {
     /// The client's: the boats on structures nobody steers, the stand-ins of their seats and the
     /// other players on them, and where they are to go in their own tick.
     static PUT: RefCell<Vec<(u32, [f64; 3])>> = const { RefCell::new(Vec::new()) };
-    /// The client's: the other players it has on structures, by entity id, with the carrier and where
-    /// in its blocks' space.
-    static OTHERS: RefCell<HashMap<u32, (u32, [f64; 3])>> = RefCell::new(HashMap::new());
+    /// The client's: the other players it has on structures, by entity id.
+    static OTHERS: RefCell<HashMap<u32, Other>> = RefCell::new(HashMap::new());
     /// The client's: the seat its player was on in the last tick, its structure's carrier and where
     /// they get off.
     static SEAT: Cell<Option<(u32, Spot)>> = const { Cell::new(None) };
@@ -679,6 +678,9 @@ thread_local! {
 /// (`collidingEntities`).
 type Touching = HashMap<u32, u8>;
 
+/// A player on a structure: its carrier, and where in its blocks' space and in the world.
+type Other = (u32, [f64; 3], [f64; 3]);
+
 /// A structure as the client's last tick left it.
 struct Stood {
     at: [f64; 3],
@@ -689,6 +691,8 @@ struct Stood {
     touching: Touching,
     /// How far above it the player stood on it (`safetyLock`).
     height: Option<f64>,
+    /// How far it went up by itself in that tick.
+    rose: f64,
 }
 
 impl Stood {
@@ -1459,10 +1463,25 @@ pub fn client_tick_begins(host: &mut dyn ClientHost) {
     }
 }
 
+/// Before the tick of a client's own player, who pushes and is pushed by the players they touch: the
+/// others on structures are where the last tick put them again. The server told of them since, blocks
+/// behind on a train, and their own tick took them a step there.
+pub fn others_stay(host: &mut dyn ClientHost, player: EntityRef) {
+    if host.local_player().map(|p| p.entity()) != Some(player) {
+        return;
+    }
+    let others = OTHERS.with_borrow(|o| o.iter().map(|(id, v)| (*id, v.2)).collect::<Vec<_>>());
+    for (id, at) in others {
+        if let Some(e) = host.entity(id).filter(|_| still_told(&mut *host, id)) {
+            let _ = e.set_pos(&mut *host, at);
+        }
+    }
+}
+
 /// Whether what a client puts on a structure is on it still: another player who jumped off goes where
 /// the game has them from now on.
 fn still_told(host: &mut dyn ClientHost, id: u32) -> bool {
-    let Some((on, _)) = OTHERS.with_borrow(|o| o.get(&id).copied()) else {
+    let Some((on, ..)) = OTHERS.with_borrow(|o| o.get(&id).copied()) else {
         return true;
     };
     let Some((.., players)) = keys() else {
@@ -1505,6 +1524,8 @@ pub fn client_pass(host: &mut dyn ClientHost) {
     // Sent back along their way since they were put on it, they go on along it.
     let rides = BACK.get().is_none_or(|b| b.puts.begun() && hopped);
     let onward = ONWARD.take().filter(|_| rides);
+    // The last hop is to where they were: from there they moved as in any tick.
+    let elsewhere = onward.is_some();
     let feet = onward.map_or(told, |(at, _)| at);
     if let Some((at, velocity)) = onward {
         let _ = me.set_pos(&mut *host, at);
@@ -1550,10 +1571,14 @@ pub fn client_pass(host: &mut dyn ClientHost) {
         let (carrier, source) = near[i];
         let drawn = stood.get(&carrier.id()).filter(|l| l.drawn).and_then(|l| {
             let (p, drawn) = place(host, (&shape_key, &turn_key), near[i], now, Some(l))?;
-            (drawn && l.touching.get(&own.id()) == Some(&0)).then_some((p, (l.at, l.rotation)))
+            (drawn && l.touching.get(&own.id()) == Some(&0)).then_some((
+                p,
+                (l.at, l.rotation),
+                l.rose,
+            ))
         });
         let free = !spectating && rides && own.is_alive(&*host) == Some(true);
-        if let Some((p, (at, turn))) = drawn.filter(|_| free)
+        if let Some((p, (at, turn), rose)) = drawn.filter(|_| free)
             && let Some(mut b) = body(&*host, own, &kinds, true, own == me)
         {
             let on = contact::Stood {
@@ -1579,13 +1604,13 @@ pub fn client_pass(host: &mut dyn ClientHost) {
                 crate::glue::collision_boxes(level, &*host, bounds)
                     .is_some_and(|all| !all.iter().any(|b| collider::overlaps(b, &bounds)))
             };
-            let went = contact::take_along(&s, &mut b, &on, hopped, &mut sweep, &free);
+            let went = contact::take_along(&s, &mut b, &on, rose, elsewhere, &mut sweep, &free);
             if went.is_some() {
                 let _ = own.set_pos(&mut *host, b.position);
                 taker = Some((carrier.id(), source));
             }
         }
-        let step = source.pose(now, 1.0).zip(source.pose(now, 0.0));
+        let step = source.pose(now, 1.0).zip(source.stood(now));
         let step = step.map(|(at, from)| [0, 1, 2].map(|i| at.centre[i] - from.centre[i]));
         if taker.is_some() {
             near[..=i].rotate_right(1);
@@ -1648,13 +1673,14 @@ pub fn client_pass(host: &mut dyn ClientHost) {
             let Some(e) = host.entity(id).filter(there) else {
                 continue;
             };
-            let last = others.get(&id).filter(|(on, _)| *on == carrier.id());
-            let now = contact::eased(last.map(|(_, at)| *at), told);
+            let last = others.get(&id).filter(|(on, ..)| *on == carrier.id());
+            let now = contact::eased(last.map(|(_, at, _)| *at), told);
             let spot = |at| s.spot_at(Spot { at, up: 0.0 });
-            let _ = e.set_pos(&mut *host, spot(now));
+            let at = spot(now);
+            let _ = e.set_pos(&mut *host, at);
             // Their next step is the game's own, a third of the way: their legs go with it.
             PUT.with_borrow_mut(|p| p.push((id, spot(told))));
-            OTHERS.with_borrow_mut(|o| o.insert(id, (carrier.id(), now)));
+            OTHERS.with_borrow_mut(|o| o.insert(id, (carrier.id(), now, at)));
         }
         for seat in &seats.0 {
             let riders = sit(host, seat.stand, s.spot_at(seat.sits));
@@ -1774,6 +1800,7 @@ pub fn client_pass(host: &mut dyn ClientHost) {
                 shape,
                 touching,
                 height,
+                rose: at[1] - before.0[1],
             },
         );
     }
@@ -1839,11 +1866,10 @@ fn place(
     let holder = Holder::Entity(carrier.id());
     let shape = shape.get_existing(&mut *host, holder, |v| v.cloned().flatten());
     let shape = shape.ok().flatten()?;
-    let pose = |partial| {
-        let pose = source.pose(now, partial)?;
-        Some((pose.centre, super::colliders::unit(pose.rotation())))
+    let stands = |pose: create_engine::collider::Pose| {
+        (pose.centre, super::colliders::unit(pose.rotation()))
     };
-    let drawn = pose(1.0);
+    let drawn = source.pose(now, 1.0).map(stands);
     let (at, rotation) = match drawn {
         Some(pose) => pose,
         None if super::stand_in::is_before_camera(carrier.id()) => return None,
@@ -1856,7 +1882,11 @@ fn place(
     // What the structure moves by in this tick alone: the client's clock skips or repeats a tick to
     // keep to the server's, and the structure is drawn by it.
     let left = || last.map(|l| (l.at, l.rotation));
-    let before = pose(0.0).or_else(left).unwrap_or((at, rotation));
+    let before = source
+        .stood(now)
+        .map(stands)
+        .or_else(left)
+        .unwrap_or((at, rotation));
     let p = Placing {
         carrier,
         shape,
@@ -2315,9 +2345,62 @@ mod tests {
         );
     }
 
+    /// Their last hop is to where they were, so they rise in that tick as in any.
+    #[test]
+    fn who_is_back_on_what_goes_up_stays_on_it_through_a_freeze() {
+        use crate::glue::trains::client_tests::goes_on;
+
+        crate::glue::trains::test_server::isolated_assembly(
+            "glue::contraptions::contacts::tests::who_is_back_on_what_goes_up_stays_on_it_through_a_freeze",
+            || {
+                let (mut s, ids) = aboard([0.0, 0.0], [0.0, 0.49, 0.0]);
+                client_pass(&mut s);
+                for tick in 0..12 {
+                    let frozen = tick == 8;
+                    (0..if frozen { 30 } else { 1 }).for_each(|_| goes_on(TRAIN));
+                    s.standing[0].1[1] += s.velocity[1];
+                    s.velocity[1] = (s.velocity[1] - 0.08) * 0.98;
+                    HOPPED.set(frozen);
+                    client_pass(&mut s);
+                    let off = length(s.standing[0].1, on_the_front(0.0));
+                    assert!(off < 0.1, "{tick}: {off}");
+                    assert_eq!(HELD.get(), Some(ids[0]), "{tick}");
+                }
+            },
+        );
+    }
+
+    /// The game moved them by last tick's rise before their lift, slower now, takes them along.
+    #[test]
+    fn who_rose_with_a_lift_that_slows_down_while_they_are_put_back_stays_on_it() {
+        use crate::glue::trains::client_tests::{goes_on, knows};
+
+        crate::glue::trains::test_server::isolated_assembly(
+            "glue::contraptions::contacts::tests::who_rose_with_a_lift_that_slows_down_while_they_are_put_back_stays_on_it",
+            || {
+                let (mut s, ids) = aboard([0.0, 0.0], [0.0, 0.49, 0.0]);
+                client_pass(&mut s);
+                for _ in 0..4 {
+                    goes_on(TRAIN);
+                    s.standing[0].1[1] += s.velocity[1];
+                    s.velocity[1] = (s.velocity[1] - 0.08) * 0.98;
+                    client_pass(&mut s);
+                }
+                let at = Source::Carriage(TRAIN, 0).pose(0, 1.0).unwrap().centre;
+                knows(TRAIN, &[at, [at[0] - 6.0, at[1], at[2]]], [0.0, 0.1, 0.0]);
+                goes_on(TRAIN);
+                s.standing[0].1[1] += s.velocity[1];
+                client_pass(&mut s);
+                assert!(length(s.standing[0].1, on_the_front(0.0)) < 0.01);
+                assert_eq!(HELD.get(), Some(ids[0]));
+            },
+        );
+    }
+
     #[test]
     fn another_player_is_drawn_where_they_stand_on_a_moving_train() {
         use crate::glue::trains::client_tests::goes_on;
+        use crate::platform::prelude::PlayersHost as _;
 
         crate::glue::trains::test_server::isolated_assembly(
             "glue::contraptions::contacts::tests::another_player_is_drawn_where_they_stand_on_a_moving_train",
@@ -2351,6 +2434,23 @@ mod tests {
                     }
                 }
                 assert!(still_told(&mut s, 104));
+                // The server's word puts them behind, where they would push this player.
+                let [me, other] = [1, 4].map(|p| s.player(p).unwrap());
+                let ticks = |s: &mut crate::glue::trains::test_server::TestServer, player| {
+                    use crate::glue::subsystem::Subsystem as _;
+                    let host = crate::platform::HostSide::Client(s);
+                    super::super::colliders::Colliders.player_tick_pre(host, player);
+                };
+                let there = s.standing[3].1;
+                s.standing[3].1 = [90.0, 64.0, 0.0];
+                ticks(&mut s, other);
+                assert_eq!(
+                    s.standing[3].1,
+                    [90.0, 64.0, 0.0],
+                    "only before one's own tick"
+                );
+                ticks(&mut s, me);
+                assert_eq!(s.standing[3].1, there);
                 let jumped = Boats(Vec::new());
                 players.set(&mut s, Holder::Entity(ids[0]), jumped).unwrap();
                 assert!(!still_told(&mut s, 104));

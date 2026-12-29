@@ -109,6 +109,15 @@ fn clicks(block: Block) -> bool {
     )
 }
 
+/// [`clicks`] of `state`, which is or acts as `block`: a pump that turns by itself is no cogwheel.
+pub(in crate::glue) fn clicks_as(
+    host: &dyn crate::platform::Host,
+    state: crate::platform::BlockState,
+    block: Block,
+) -> bool {
+    clicks(block) && !super::super::own_speed::is_registered(host, state)
+}
+
 /// The blocks heard in a group this tick, and the pitch of the first.
 type Heard = (f32, Vec<[i32; 3]>);
 
@@ -196,14 +205,15 @@ pub(super) fn client_tick(host: &mut dyn ClientHost) {
             .push(pos);
     };
     for (pos, speed, milling) in near {
-        let Some((block, _)) = level
-            .block_state(&*host, pos)
-            .and_then(|state| super::super::client_state(&*host, state))
-        else {
+        let Some((state, block)) = level.block_state(&*host, pos).and_then(|state| {
+            let (block, _) = super::super::client_state(&*host, state)?;
+            Some((state, block))
+        }) else {
             gone.push(pos);
             continue;
         };
-        for (group, on) in [(Group::Kinetic, noisy(block)), (Group::Cog, clicks(block))] {
+        let clicks = clicks_as(&*host, state, block);
+        for (group, on) in [(Group::Kinetic, noisy(block)), (Group::Cog, clicks)] {
             if on {
                 by(&mut heard, group, speed, pos);
             }
