@@ -89,7 +89,7 @@ API, and remove it once the API has it and the port uses it.
   `EntityRef::teleport_to_level`; the display, discarded before or after that call in the same tick, was gone (`discard` true,
   its handle and UUID found nothing) and stood there again from the next tick on, under the same id, until it was discarded
   again (Dev `814d486`, each of three tries; one discarded a tick later stays gone). The port's train seats go a tick after
-  their riders. The removal holding would do. Not filed yet.
+  their riders. The removal holding would do. sunrise-org/sunrise#8884
 - **A removal's reason on `entity_leave_level`**: the hook is told the dimension, entity and kind, not whether the
   entity was removed or its chunk unloaded (NeoForge's event has no reason either). The cart couplings tell the two
   apart by reading the dead cart's chunk: unloaded means it left with its column; a stopping server is flagged from
@@ -191,7 +191,7 @@ API, and remove it once the API has it and the port uses it.
   a player (Dev `814d486`, dedicated server, two clients; the same clicks on a villager call both). Their docs name no
   exception, and `Player.interactOn` runs for players too. Create uses: a schedule handed to a player in a conductor's seat
   ([`ScheduleItem.java:70`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/trains/schedule/ScheduleItem.java#L70)).
-  The hooks called for players as for other entities would do. Not filed yet.
+  The hooks called for players as for other entities would do. sunrise-org/sunrise#8885
 - **An entity type's custom-data permission** (`EntityType.onlyOpCanSetNbt`): schematics apply vanilla's built-in
   policy to each entity and passenger. Unprivileged printing omits modded entity data until the SDK
   exposes its type's permission. Game-master actions may use registered modded types. sunrise-org/sunrise#6234
