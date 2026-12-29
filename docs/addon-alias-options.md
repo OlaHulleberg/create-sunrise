@@ -115,7 +115,7 @@ acts_as_with(
 
 ## A pump that turns by itself (`AliasOptions::with_own_speed`)
 
-From the release after `6.0.11-0.2.12`. An electric pump extends `PumpBlock` and `PumpBlockEntity` in Java, but sets its
+From the release after `6.0.11-0.2.13`. An electric pump extends `PumpBlock` and `PumpBlockEntity` in Java, but sets its
 own `speed` and leaves `attachKinetics` and `setSource` empty. Give a block acting as `create:mechanical_pump` its speed
 the same way:
 

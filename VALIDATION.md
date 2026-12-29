@@ -333,6 +333,13 @@ facing each other kept their speeds; a schematicannon printed both kinds with th
 pump loaded at the speed it was saved at instead of its value's; the same world opened with the fix had them right.
 Not played: the missing cogwheel sound and the item's tooltip (unit tests only), and a pump on a train.
 
+**After review** (branch `fix/own-speed-axis`): a pump turned to another axis (`/setblock` from `facing=east` to `up`) turns on at its speed; before,
+it stopped for good and `refresh` didn't start it. A `refresh` after the addon replaced its data tells the clients the speed again. Played in
+survival with 20 health, in single player and on a dedicated server with a joined client: both of these, energy running out and coming back, the
+value box with 150 ms delay (server), two pumps in one line and one beside Create's, a chunk border, large cogwheels beside it, a train, a deployer,
+the item's tooltip, a callback that panics (that pump stands still), and a world of plain aliases opened with it and back. Not played: the sound,
+the wrench's rotation wheel, a schematicannon after these changes, landing from a bearing.
+
 ## Addon API: a kinetic part's speed level (branch `feat/api-kinetic-speed-level`), in game on Dev `814d486`
 
 What `IRotate.getMinimumRequiredSpeedLevel`, `isSpeedRequirementFulfilled` and the particle radii are for an addon's block. Played on main

@@ -7787,6 +7787,9 @@ impl CreateWorld {
         let own_speed = Some(rpm);
         if old.own_speed != own_speed {
             self.set_settings(dim, pos, state, Settings { own_speed, ..old });
+        } else {
+            // Turned to another axis, it was stopped (`clearKineticInformation`).
+            self.dims[dim].kinetics.generate_again(pos);
         }
     }
 
