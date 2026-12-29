@@ -34,6 +34,49 @@ Each of the 2411 tests of `create` was run alone (#1281): seven needed another t
 
 Not played: Create itself beside it, the clipboard's tip and the addon boxes of #1286 (tests only), a replaced sign's lines, train conditions with fluid items.
 
+## Working blocks and bearings on moving structures (#1403, #1310, #1246, #1398, #1463, #1508, #1459), in game on Dev `814d486`
+
+Survival, 20 health, no damage resistance; scenes were built in creative. Main (`af868a19`) beside this branch with the
+same scripts, in single player and on a dedicated server with a joined client unless said otherwise. The final build
+played the bearings, wheel, harvesters, snow, pigs, clipboards and rides; the rest was played on the builds before it.
+
+- **Bearings away from everyone (#1403)**, 1 rpm, about 700 ticks: on main the structure is 196 to 210 degrees further when
+  somebody comes back, on this branch 6 to 17 (the ticks its chunk still ran). One held by a drill on obsidian stays
+  where it is on both. After reopening the world a mechanical bearing and a windmill go on from the angle they had. So does
+  a small test mod's hinge (this branch, server). The hands of a clockwork bearing are covered by tests only.
+- **A wheel with two cabins (#1403)**, away and back and the world reopened: it goes on from its angle, the cabins stay level and
+  in step, and a player rides in one before, between and after.
+- **Riding an arm of 90 blocks out from its bearing** (server): to its end unhurt with view distance 10. With view distance
+  4 the structure is gone for the player 64 blocks out and they fall, on main too, as no entity is sent further than
+  the view distance. A bearing turns as long as its chunk is loaded, which reaches further (14 chunks at view distance
+  10, at least 8 at 4), so a rider never sees it stop.
+- **A world of 0.2.12** with a mechanical bearing, another with a drill and a train standing at its station, opened here and once more
+  in 0.2.12: the bearings go on from the angle 0.2.12 showed, there and back.
+- **Harvesters (#1310)** on pistons over wheat, wheat in the dark, nether wart on soul sand and on stone, beetroots and
+  berries, six of each: on stone main plants warts again, which stay or pop off, this branch plants none. The harvest
+  in the chest is the same. Of the six in the dark both replant the three with light enough. Cocoa and other mods'
+  crops by test only.
+- **Snow under a plough (#1398)**: no snowballs on main, 18 from six blocks of it on this branch. What a drill breaks can be picked up at once
+  (delay 10 on main).
+- **Pigs in front of a new cart with a drill (#1398)**, stepped tick by tick, single player: on main those 2 and 3 blocks
+  ahead are hit 2 and 6 ticks after the cart takes the drill up, on this branch not. Later ones are hit as before.
+- **An interface at one clock hand (#1463)**, 32 dirt in one hand's chest and 32 diamonds in the other's: on main diamonds
+  come out too, on this branch only the dirt.
+- **A stalled train moved with a wrench (#1463)**: on main it stands about 6 seconds on the new track and still digs a
+  block at the old place, on this branch it leaves at once and digs none.
+- **A derailed train with a schedule (#1508)**, put back with a wrench, goes on to its station on both (main on the server
+  only). That the schedule rests meanwhile is covered by engine tests.
+- **A cart with one harvester (#1246)**, main in single player, 16 runs of 12 crops (each side, both ways, taken up standing
+  and rolling): always the row Create's rule gives, as the structure turns to face the way the cart goes.
+- **Clipboards with nothing at their support (#1459)**, twelve (each way to hang, blank and written), pushed by pistons in
+  the air: all stay where they land, the written ones with their pages, on both (main in single player only).
+
+- **After review**, played by the reviewer, mostly in creative: clock hands and a windmill go on from their angle after their
+  chunk was away and after a kill, cocoa is planted again, a 0.2.12 world with a windmill, clock, stalled arm and moving train goes on here and back.
+  A harvester spoiled ripe pitcher crops; with the fix 10 of 10 gave their plant (single player only).
+
+Not played: Create itself beside it, the bell's sound by ear, ten ticks' peace on a train, two players on one structure.
+
 ## Drains, words on displays, brackets, drops and the schematicannon (branch `fix/small-e3`), in game on Dev `814d486`
 
 Survival with 20 health and no effects, scenes built in creative and with commands; single player and a dedicated server with a joined client, main

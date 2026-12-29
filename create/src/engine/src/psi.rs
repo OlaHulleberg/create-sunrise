@@ -23,6 +23,8 @@ pub struct Stationary {
     pub distance: f32,
     pub powered: bool,
     pub connected: Option<[i32; 3]>,
+    /// Which of the contraptions under that key: a clock's hands are two, 1 and 2; else 0.
+    pub part: u8,
     pub keep_alive: i32,
     /// `getTransferTimeout` (`psiTimeout`).
     pub timeout: i32,
@@ -41,6 +43,7 @@ impl Stationary {
             distance: 0.0,
             powered: false,
             connected: None,
+            part: 0,
             keep_alive: 0,
             timeout: rules.psi_timeout,
         }
@@ -48,11 +51,17 @@ impl Stationary {
 
     /// `startTransferringTo`.
     pub fn start_transferring_to(&mut self, contraption: [i32; 3], distance: f32) {
-        if self.connected == Some(contraption) {
+        self.start_transferring_to_part(contraption, 0, distance);
+    }
+
+    /// `startTransferringTo` the contraption `part` of those under one key.
+    pub fn start_transferring_to_part(&mut self, contraption: [i32; 3], part: u8, distance: f32) {
+        if self.connected == Some(contraption) && self.part == part {
             return;
         }
         self.distance = distance.min(2.0);
         self.connected = Some(contraption);
+        self.part = part;
         // `startConnecting`.
         self.timer = 6 + ANIMATION * 2;
     }
@@ -129,6 +138,8 @@ pub trait World {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Moving {
     pub working: Option<[i32; 3]>,
+    /// The contraption it is on, of those under one key ([`Stationary::part`]).
+    pub part: u8,
 }
 
 fn centre(p: [i32; 3]) -> [f64; 3] {
@@ -174,7 +185,7 @@ impl Moving {
             .abs();
         let d = (along + REACH - 1.0) as f32;
         if let Some(s) = world.stationary(at) {
-            s.start_transferring_to(contraption, d);
+            s.start_transferring_to_part(contraption, self.part, d);
         }
     }
 
@@ -211,7 +222,7 @@ impl Moving {
         };
         if s.connected.is_none() {
             let d = s.distance;
-            s.start_transferring_to(contraption, d);
+            s.start_transferring_to_part(contraption, self.part, d);
         }
         let timer_below = s.timer <= ANIMATION;
         s.keep_alive = 2;

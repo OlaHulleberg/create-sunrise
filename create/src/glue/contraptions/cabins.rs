@@ -11,7 +11,7 @@ use super::{Names, actors, add, bearings, found, put_back_over, take_blocks, tur
 use crate::glue::{config, trains};
 use crate::platform::{Compound, Tag};
 use create_engine::Block;
-use create_engine::actors::{Carried, one_turn};
+use create_engine::actors::{Carried, SPARE_TICKS, one_turn};
 use create_engine::cabin::{self, Cabin, Mount};
 use create_engine::collider::Pose;
 use create_engine::contraption::{self, Steadies};
@@ -120,6 +120,7 @@ fn assemble(lv: &mut ServerLevel<'_>, on: Mount, front: [i32; 3]) {
         return;
     };
     let (mut carried, undo) = actors::carry(lv, key, front, &blocks, |_| false);
+    carried.spare_ticks = SPARE_TICKS;
     let refused = take_blocks(lv, front, &blocks, air, &undo.failed_storage);
     super::drop_refused_for(
         lv,
@@ -556,6 +557,7 @@ pub(crate) fn from_nbt(lv: &ServerLevel<'_>, parent: [i32; 3], tag: Option<&Tag>
             actors::bearing_actors(&*lv.host, &blocks),
             &actors::extras_from_nbt(&*lv.host, row),
         );
+        carried.spare_ticks = SPARE_TICKS;
         carried.stalled = matches!(row.get(&"Stalled".into()), Some(Tag::Byte(1)));
         let cabin = Cabin {
             key,

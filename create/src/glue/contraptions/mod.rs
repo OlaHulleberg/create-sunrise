@@ -744,7 +744,8 @@ fn limit_to_nbt(c: &mut Compound, limit: Option<f32>) {
 /// The structure of the anchor at `pos` moved, or its actors worked, this tick: its chunk's next
 /// save has where it is then (`live_fields`), as of the same tick as the gearshift turning it.
 fn moved_on(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
-    if !super::entity_data::went_on(lv, pos) && lv.game_time() % 10 == 0 {
+    if !super::entity_data::went_on(lv, pos) && !hinge::went_on(lv, pos) && lv.game_time() % 10 == 0
+    {
         super::persist::mark_pos_unsaved(lv.dim, pos);
     }
 }

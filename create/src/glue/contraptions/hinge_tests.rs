@@ -817,6 +817,8 @@ fn a_hinge_saves_with_its_block_entity_and_loads_strictly() {
                 assert!(windmill(anchor).is_none(), "gone with its column");
             };
             unload();
+            // It stands while it is away (#1403).
+            s.game_time += 1000;
             s.set_entity_data(anchor, tag.clone());
             assert!(load(s, anchor));
             assert!(!s.entity_data[&anchor].contains_key(&HINGE_CONTRAPTION.into()));

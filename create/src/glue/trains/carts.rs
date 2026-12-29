@@ -2161,10 +2161,11 @@ fn assemble(lv: &mut ServerLevel<'_>, pos: [i32; 3], axis: Axis, backwards: bool
             .map(|s| s.mode)
             .unwrap_or_default()
     });
-    let carried = actors::with_extras(
+    let mut carried = actors::with_extras(
         actors::structure_actors(&*lv.host, &blocks, super::car_state),
         &extras,
     );
+    carried.spare_ticks = create_engine::actors::SPARE_TICKS;
     crate::glue::advancements::assembled(lv, pos, &blocks);
     let m = Mounted::new(blocks, mode, initial);
     // A furnace cart's push is zeroed (`PushX`, `PushZ` saved as 0 and loaded back).
@@ -2813,10 +2814,11 @@ fn contraption_of(
     };
     let mut extras = crate::glue::contraptions::actors::extras_from_nbt(host, c);
     extras.glue.clear();
-    let carried = crate::glue::contraptions::actors::with_extras(
+    let mut carried = crate::glue::contraptions::actors::with_extras(
         crate::glue::contraptions::actors::structure_actors(host, &m.blocks, super::car_state),
         &extras,
     );
+    carried.spare_ticks = create_engine::actors::SPARE_TICKS;
     Some(OnCart {
         cart: 0,
         m,
@@ -5196,6 +5198,8 @@ mod tests {
                     // The settings left the world with the block and ride with its actor.
                     assert!(with_world(|w| w.dims[0].rollers.is_empty()).unwrap());
                     assert_eq!(on.carried.rollers, [([0, 1, 0], settings.clone())]);
+                    let spare = create_engine::actors::SPARE_TICKS;
+                    assert_eq!(on.carried.spare_ticks, spare);
                     let [roller] = on.carried.actors.as_slice() else {
                         panic!(
                             "the roller should be the only actor: {:?}",
@@ -5212,6 +5216,7 @@ mod tests {
                     let state = |name: &str| super::super::car_of_text(&s, name);
                     let reloaded = decode_payload(&s, &body, state).unwrap();
                     assert_eq!(reloaded.carried.rollers, on.carried.rollers);
+                    assert_eq!(reloaded.carried.spare_ticks, spare);
                     assert_eq!(reloaded.carried.actors[0].filter, settings.0);
                     assert_eq!(reloaded.carried.actors[0].mode, settings.1);
                     let mut old = body;

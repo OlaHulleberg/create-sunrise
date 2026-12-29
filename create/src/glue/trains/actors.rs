@@ -13,15 +13,16 @@ use crate::glue::contraptions::{actors, colliders, contacts, footing, rejoin};
 use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
 use crate::platform::ServerHost;
-use create_engine::actors::{Carried, Context, Kind};
+use create_engine::actors::{Carried, Context, Kind, SPARE_TICKS};
 use create_engine::collider;
 use create_engine::train_controls::Frame;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
 /// A carriage's pivot last tick, the entities its blocks met then, and those near it that stood on
-/// the ground then with whether they rode the train.
-type Touching = ([f64; 3], Vec<u32>, HashMap<u32, bool>);
+/// the ground then with whether they rode the train, and the ticks for which it runs over nobody yet
+/// (`nonDamageTicks`).
+type Touching = ([f64; 3], Vec<u32>, HashMap<u32, bool>, u8);
 
 thread_local! {
     /// Each carriage's actors (`MovementContext`s), by level, train and carriage.
@@ -29,12 +30,15 @@ thread_local! {
     /// Each carriage's pivot last tick, the entities touching it then (`collidingEntities`) and
     /// those near it that stood on the ground then, for its motion and its run-over damage.
     static LAST: RefCell<HashMap<(usize, u32, usize), Touching>> = RefCell::new(HashMap::new());
+    /// The carriages whose actors let go in their level's next tick.
+    static LET_GO: RefCell<Vec<(usize, u32, usize)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// The world closed.
 pub fn forget() {
     CARRIED.with_borrow_mut(HashMap::clear);
     LAST.with_borrow_mut(HashMap::clear);
+    LET_GO.take();
 }
 
 /// Whether an actor of carriage `car` of train `train` holds it in level `dim`.
@@ -45,6 +49,7 @@ pub fn stalled(dim: usize, train: u32, car: usize) -> bool {
 /// After the trains moved: each loaded carriage's actors tick where it is now; a train whose
 /// carriage an actor stalls stands still on its next tick.
 pub fn tick(lv: &mut ServerLevel<'_>) {
+    let_go(lv);
     let dim = lv.dim;
     let mut hashes = Vec::new();
     let poses: Vec<(u32, usize, Frame)> = with_world(|w| {
@@ -152,6 +157,26 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
     });
 }
 
+/// The actors of the trains in level `lv` whose stall was cancelled let go.
+fn let_go(lv: &mut ServerLevel<'_>) {
+    let trains = with_world(|w| std::mem::take(&mut w.railway.unstalled)).unwrap_or_default();
+    let mut keys = LET_GO.take();
+    if !trains.is_empty() {
+        CARRIED.with_borrow(|m| keys.extend(m.keys().filter(|k| trains.contains(&k.1))));
+    }
+    let (mut here, elsewhere) = keys.into_iter().partition::<Vec<_>, _>(|k| k.0 == lv.dim);
+    LET_GO.set(elsewhere);
+    here.sort_unstable();
+    here.dedup();
+    for (dim, train, car) in here {
+        let Some(mut carried) = CARRIED.with_borrow_mut(|m| m.remove(&(dim, train, car))) else {
+            continue;
+        };
+        actors::cancel_stall(lv, super::cargo::key(train, car), &mut carried);
+        CARRIED.with_borrow_mut(|m| m.insert((dim, train, car), carried));
+    }
+}
+
 /// `Carriage.removeAndSaveEntity`: carriage `car` of train `train` left level `lv`, or the chunk
 /// under it isn't loaded: its actors are kept as they are, and stop.
 fn leave(lv: &mut ServerLevel<'_>, train: u32, car: usize, carried: &mut Carried) {
@@ -199,6 +224,7 @@ fn carriage_actors(
     for a in &mut carried.actors {
         a.carriage = true;
     }
+    carried.spare_ticks = SPARE_TICKS;
     carried
 }
 
@@ -325,6 +351,11 @@ pub(crate) fn carriage_switched(
 /// `TrainRelocationPacket.java:74`).
 pub fn relocated(train: u32) {
     LAST.with_borrow_mut(|m| m.retain(|k, _| k.1 != train));
+    CARRIED.with_borrow_mut(|m| {
+        for (_, c) in m.iter_mut().filter(|(k, _)| k.1 == train) {
+            c.spare_ticks = SPARE_TICKS;
+        }
+    });
 }
 
 /// Train `train` comes apart: its actors stop, in every level it was ticked in
@@ -380,16 +411,15 @@ fn run_over(
 ) {
     let dim = lv.dim;
     let key = (dim, train, car);
-    let (last, touching, grounded) = LAST.with_borrow(|m| m.get(&key).cloned()).unwrap_or((
-        frame.pivot,
-        Vec::new(),
-        HashMap::new(),
-    ));
+    let new = (frame.pivot, Vec::new(), HashMap::new(), SPARE_TICKS);
+    let (last, touching, grounded, spares) =
+        LAST.with_borrow(|m| m.get(&key).cloned()).unwrap_or(new);
+    let spares = spares.saturating_sub(1);
     let motion: [f64; 3] = std::array::from_fn(|i| frame.pivot[i] - last[i]);
     let speed = (motion[0] * motion[0] + motion[1] * motion[1] + motion[2] * motion[2]).sqrt();
     let mut now_touching = Vec::new();
     let mut now_grounded = HashMap::new();
-    if speed > 0.35 && config::rules().trains_cause_damage {
+    if spares == 0 && speed > 0.35 && config::rules().trains_cause_damage {
         let (blocks, cars, name) = with_world(|w| {
             let t = w.railway.trains.iter().find(|t| t.id == train)?;
             Some((t.cars.get(car).cloned()?, t.cars.len(), t.name.clone()))
@@ -540,7 +570,7 @@ fn run_over(
             }
         }
     }
-    LAST.with_borrow_mut(|m| m.insert(key, (frame.pivot, now_touching, now_grounded)));
+    LAST.with_borrow_mut(|m| m.insert(key, (frame.pivot, now_touching, now_grounded, spares)));
 }
 
 #[cfg(test)]
@@ -568,7 +598,21 @@ mod tests {
         let whole: Vec<_> = cells
             .map(|[x, y, z]| [x, y, z, x + 1.0, y + 1.0, z + 1.0])
             .collect();
-        run_over(lv, train, car, frame, &shape_of(&whole));
+        over(lv, train, car, frame, &shape_of(&whole));
+    }
+
+    /// Who the carriage of `shape` runs over at `frame`. It stood at the first for ten ticks.
+    fn over(
+        lv: &mut ServerLevel<'_>,
+        train: u32,
+        car: usize,
+        frame: &Frame,
+        shape: &contacts::Shape,
+    ) {
+        let new = LAST.with_borrow(|m| !m.contains_key(&(lv.dim, train, car)));
+        for _ in 0..if new { SPARE_TICKS } else { 1 } {
+            run_over(lv, train, car, frame, shape);
+        }
     }
 
     #[test]
@@ -594,8 +638,8 @@ mod tests {
                     s.in_reach = vec![s.player(1).unwrap().entity()];
                     let shape = shape_of(boxes);
                     with_test_world(world, || {
-                        run_over(&mut s.level(), id, 0, &at(0.0), &shape);
-                        run_over(&mut s.level(), id, 0, &at(1.0), &shape);
+                        over(&mut s.level(), id, 0, &at(0.0), &shape);
+                        over(&mut s.level(), id, 0, &at(1.0), &shape);
                     });
                     forget();
                     s.hurts.len()
@@ -633,10 +677,10 @@ mod tests {
                         if rode_before {
                             footing::rode(0, 101);
                         }
-                        run_over(&mut s.level(), id, 0, &at(-2.0), &slab);
-                        run_over(&mut s.level(), id, 0, &at(-1.0), &slab);
+                        over(&mut s.level(), id, 0, &at(-2.0), &slab);
+                        over(&mut s.level(), id, 0, &at(-1.0), &slab);
                         footing::rode(0, 101);
-                        run_over(&mut s.level(), id, 0, &at(1.0), &slab);
+                        over(&mut s.level(), id, 0, &at(1.0), &slab);
                     });
                     forget();
                     s.hurts.len()
@@ -1012,6 +1056,16 @@ mod tests {
                     s.unloaded.clear();
                     tick(&mut s.level());
                     assert_eq!(progress(id), Some(4));
+                    // `Train.cancelStall`: a wrench moved the train out of it.
+                    let digs = (0..500).any(|_| {
+                        tick(&mut s.level());
+                        !s.cracks.is_empty()
+                    });
+                    assert!(digs && stalled(0, id, 0));
+                    with_world(|w| w.railway.unstalled.push(id));
+                    tick(&mut s.level());
+                    assert!(!stalled(0, id, 0) && s.cracks.is_empty());
+                    assert_eq!(progress(id), None);
                 });
             },
         );

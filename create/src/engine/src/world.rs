@@ -1135,6 +1135,17 @@ impl Windmill {
         }
         stood
     }
+
+    /// Whether its bearing had no tick in the one before `now`, as where its chunk is loaded and
+    /// doesn't tick: the structure then stands until the bearing ticks again ([`Self::goes_on`]).
+    pub fn left(&mut self, now: i64) -> bool {
+        let left =
+            self.kind != BearingKind::Hinge && self.turn.rpm != 0.0 && self.turn.since < now - 1;
+        if left {
+            self.turn.rpm = 0.0;
+        }
+        left
+    }
 }
 
 /// An encased fan (`EncasedFanBlockEntity`): its facing, speed and air current, and the depots
@@ -7078,12 +7089,17 @@ impl CreateWorld {
 
     /// The end of `MechanicalBearingBlockEntity.tick` at game time `now`, the tick that assembled
     /// it included: the angle of the structure the bearing or windmill at `pos` holds steps at the
-    /// speed it turns at ([`crate::bearing::Turn::settle`]).
+    /// speed it turns at ([`crate::bearing::Turn::step`]).
     pub fn bearing_ticked(&mut self, dim: usize, pos: [i32; 3], now: i64) {
         // An assembling windmill's `updateGeneratedRotation` ran first.
         self.flush_kinetic_callbacks(dim);
-        if let Some(m) = self.dims[dim].windmills.get_mut(&pos) {
-            m.turn.settle(now);
+        let speed = self.speed(dim, pos).unwrap_or(0.0);
+        let d = &mut self.dims[dim];
+        if let Some(m) = d.windmills.get_mut(&pos) {
+            if m.goes_on(now, speed, d.config.windmill_sails_per_rpm) {
+                d.windmill_changes.push(pos);
+            }
+            m.turn.step(now);
         }
     }
 
@@ -18517,6 +18533,24 @@ mod tests {
         assert_eq!(m.turn.rpm, 2.0);
         assert!((m.turn.angle_at(125) - 15.0).abs() < 1e-3);
         assert!((m.turn.angle_at(150) - 30.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_structure_turns_one_tick_for_each_of_its_bearing_s() {
+        use crate::bearing::Turn;
+        let mut t = Turn {
+            angle: 10.0,
+            since: 100,
+            rpm: 10.0,
+            limit: Some(7.0),
+        };
+        for (now, angle, left) in [(101, 13.0, 4.0), (500, 16.0, 1.0), (501, 17.0, 0.0)] {
+            t.step(now);
+            assert_eq!((t.angle, t.since, t.limit), (angle, now, Some(left)));
+        }
+        // The clock never goes back for it.
+        t.settle(400);
+        assert_eq!((t.angle, t.since), (17.0, 501));
     }
 
     #[test]

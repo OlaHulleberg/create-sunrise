@@ -265,13 +265,19 @@ fn a_cabin_whose_actors_stall_does_so_as_it_is_read_back() {
         |s| {
             wheel(s);
             set(s, MOTOR_AT, MOTOR_UP);
-            ticks(s, 3);
+            while with_world(|w| w.dims[0].cabins.is_empty()) == Some(true) {
+                ticks(s, 1);
+            }
+            let spare = || with_world(|w| w.dims[0].cabins[0].carried.spare_ticks);
+            assert!(spare().is_some_and(|t| t > 1), "it hurts nobody at first");
+            ticks(s, 2);
             for held in [true, false] {
                 with_world(|w| w.dims[0].cabins[0].carried.stalled = held);
                 let saved = super::cabins::to_nbt(&s.level(), BEARING);
                 with_world(|w| w.dims[0].cabins.clear());
                 super::cabins::from_nbt(&s.level(), BEARING, saved.as_ref());
                 assert_eq!(super::cabins::stall(0, BEARING), held);
+                assert_eq!(spare(), Some(create_engine::actors::SPARE_TICKS));
             }
         },
     );
