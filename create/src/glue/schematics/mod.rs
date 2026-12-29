@@ -2230,6 +2230,7 @@ fn printer_with(
     cells: &CellData,
 ) -> Printer {
     let anchor = laid.anchor;
+    let read = Cell::new(0);
     for b in &mut structure.blocks {
         let Some(nbt) = &mut b.nbt else { continue };
         let Some(state) = entries
@@ -2241,7 +2242,15 @@ fn printer_with(
         };
         let at = sch::transform(b.pos, turn.0, turn.1, [0; 3]);
         if let Some(block) = own_block(state) {
-            saved_data::adopt(lv, block, state, saturating_add(anchor, at), turn, nbt);
+            saved_data::adopt(
+                lv,
+                block,
+                state,
+                saturating_add(anchor, at),
+                turn,
+                nbt,
+                &read,
+            );
         } else if super::trains::points::is_registered_id(&state.block().name(&*lv.host)) {
             let (mirror, rotation) = turn;
             saved_data::turn_pick(Turn { mirror, rotation }, nbt);
@@ -4754,7 +4763,15 @@ mod hardening_tests {
                     let mut data = sch::Nbt::compound([("Connections", list)]);
                     let still = (Mirror::None, Rotation::None);
                     let lv = s.level();
-                    saved_data::adopt(&lv, Block::Track, state, laid.from, still, &mut data);
+                    saved_data::adopt(
+                        &lv,
+                        Block::Track,
+                        state,
+                        laid.from,
+                        still,
+                        &mut data,
+                        &Cell::new(0),
+                    );
                     let kept = data.get("Connections").map(body::to_game);
                     assert_eq!(curves_of(kept.as_ref()), std::slice::from_ref(&laid));
                     assert!(secondaries_of(kept.as_ref()).is_empty());
@@ -6060,6 +6077,62 @@ mod hardening_tests {
         );
     }
 
+    #[test]
+    fn a_print_reads_only_so_many_stacks_of_java_s_filters() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        const HATCH: &str = "create:item_hatch[facing=north,open=false,waterlogged=false]";
+        isolated_assembly(
+            "glue::schematics::hardening_tests::a_print_reads_only_so_many_stacks_of_java_s_filters",
+            || {
+                let (mut s, world) = TestServer::with_create(&[(HATCH, 0)], &[]);
+                crate::glue::world::with_test_world(world, || {
+                    let state = s.state(HATCH);
+                    let lv = s.level();
+                    let deny = Tag::compound([("create:filter_items_blacklist", Tag::Byte(1))]);
+                    let filter = Tag::compound([
+                        ("id", Tag::String("create:filter".into())),
+                        ("count", Tag::Int(1)),
+                        ("components", deny),
+                    ]);
+                    let slot = Tag::compound([("slot", Tag::Int(0)), ("item", filter.clone())]);
+                    let lists = Tag::compound([
+                        ("create:filter_items", Tag::List(vec![slot])),
+                        ("create:filter_items_blacklist", Tag::Byte(1)),
+                    ]);
+                    let listing = Tag::compound([
+                        ("id", Tag::String("create:filter".into())),
+                        ("count", Tag::Int(1)),
+                        ("components", lists),
+                    ]);
+                    for (left, filter, reads) in [
+                        (2, &listing, true),
+                        (1, &listing, false),
+                        (1, &filter, true),
+                        (0, &filter, false),
+                    ] {
+                        let read = Cell::new(saved_data::MOST_READ - left);
+                        let mut data = engine(&nbt(&[("Filter", filter.clone())]));
+                        let still = (Mirror::None, Rotation::None);
+                        let at = [0, 64, 0];
+                        saved_data::adopt(
+                            &lv,
+                            Block::ItemHatch,
+                            state,
+                            at,
+                            still,
+                            &mut data,
+                            &read,
+                        );
+                        let own = data.get("HatchFilter").and_then(|f| f.get("components"));
+                        let custom = own.and_then(|c| c.get("minecraft:custom_data"));
+                        assert_eq!(custom.is_some(), reads);
+                        assert_eq!(read.get(), saved_data::MOST_READ);
+                    }
+                });
+            },
+        );
+    }
+
     /// `transform` of what each block's settings say of places and ways, however the print turns.
     #[test]
     fn printed_settings_turn_with_the_print() {
@@ -6093,7 +6166,15 @@ mod hardening_tests {
                                 let state = s.state(state);
                                 let lv = s.level();
                                 let turn = (mirror, rotation);
-                                saved_data::adopt(&lv, block, state, [0, 64, 0], turn, &mut data);
+                                saved_data::adopt(
+                                    &lv,
+                                    block,
+                                    state,
+                                    [0, 64, 0],
+                                    turn,
+                                    &mut data,
+                                    &Cell::new(0),
+                                );
                                 let Tag::Compound(data) = body::to_game(&data) else {
                                     unreachable!()
                                 };
@@ -6429,6 +6510,7 @@ mod hardening_tests {
                             [0, 64, 0],
                             turn,
                             &mut data,
+                            &Cell::new(0),
                         );
                         let Tag::Compound(data) = body::to_game(&data) else {
                             unreachable!()
@@ -7025,7 +7107,15 @@ mod hardening_tests {
                     }
                     let mut data = engine(&nbt(&[("Item", stack), ("Material", material)]));
                     let block = Block::CopycatPanel;
-                    saved_data::adopt(&lv, block, state, [0, 64, 0], turn, &mut data);
+                    saved_data::adopt(
+                        &lv,
+                        block,
+                        state,
+                        [0, 64, 0],
+                        turn,
+                        &mut data,
+                        &Cell::new(0),
+                    );
                     let Tag::Compound(c) = body::to_game(&data) else {
                         unreachable!()
                     };

@@ -1064,6 +1064,21 @@ mod tests {
     use create_engine::fan::Heat;
 
     #[test]
+    fn a_deployer_s_slots_read_a_stack_as_java_s_create_gives_it() {
+        let worn = Tag::compound([("minecraft:damage", Tag::Int(3))]);
+        let sword = Tag::compound([
+            ("id", Tag::String("minecraft:diamond_sword".into())),
+            ("count", Tag::Int(1)),
+            ("components", worn),
+        ]);
+        let slot = [("Values", Tag::IntArray(vec![35, 1, 0])), ("Item", sword)];
+        let read = inventory_from_nbt(Some(&Tag::List(vec![Tag::compound(slot)])));
+        assert_eq!(read[0].0, 35);
+        assert_eq!(read[0].1.item, "minecraft:diamond_sword");
+        assert_eq!(read[0].1.damage, 3);
+    }
+
+    #[test]
     fn a_long_potion_in_a_basin_is_saved_whole() {
         use crate::glue::logistics::names::testing::{potion, written};
         let held = Some((tank::Fluid::of_key(&potion()).unwrap(), 250));

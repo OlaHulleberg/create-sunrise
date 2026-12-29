@@ -458,9 +458,15 @@ pub(super) fn has_settings(block: Block) -> bool {
     !printed_keys(block).is_empty() || filter_keys(block).next().is_some()
 }
 
+/// The stacks in Java's filters a print reads: the game takes up to 0.1 ms to bring one up to its
+/// own, and a small file can hold tens of thousands. A block past them prints its filters as they were
+/// saved.
+pub(super) const MOST_READ: usize = 2048;
+
 /// A template's `data` for a `block` of `state` printed at `pos`, as both the charge and the
 /// print then read it: Java's keys as the port's; a copycat's material turned with the template
-/// (`CopycatBlockEntity.transform`), and gone with its item when that doesn't give it (`read`).
+/// (`CopycatBlockEntity.transform`), and gone with its item when that doesn't give it (`read`). `read`
+/// counts the print's stacks ([`MOST_READ`]).
 pub(super) fn adopt(
     lv: &ServerLevel<'_>,
     block: Block,
@@ -468,9 +474,24 @@ pub(super) fn adopt(
     pos: [i32; 3],
     (mirror, rotation): (Mirror, Rotation),
     data: &mut Nbt,
+    read: &std::cell::Cell<usize>,
 ) {
     let host: &dyn Host = &*lv.host;
-    create_engine::java_contents::filters(block, data, &|item, old| java_item(host, item, old));
+    if read.get() < MOST_READ {
+        let saved = data.clone();
+        let too_many = std::cell::Cell::new(false);
+        create_engine::java_contents::filters(block, data, &|item, old| {
+            if read.get() >= MOST_READ {
+                too_many.set(true);
+                return None;
+            }
+            read.set(read.get() + 1);
+            java_item(host, item, old)
+        });
+        if too_many.get() {
+            *data = saved;
+        }
+    }
     create_engine::schematic_java::adopt(block, data);
     if block == Block::Track {
         return turn_curves(pos, (mirror, rotation), data);

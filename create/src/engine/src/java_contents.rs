@@ -1077,8 +1077,57 @@ fn listed(list: &Nbt, up: Upgrade<'_>) -> Nbt {
 /// `ItemStack.CODEC` with what Create keeps in it where the port keeps it. None for no stack, or one
 /// the game Create's ran on doesn't read.
 fn item(tag: &Nbt, up: Upgrade<'_>) -> Option<Nbt> {
-    let (stack, old) = ported(tag, up)?;
-    up(stack, old)
+    let (mut stack, old) = ported(tag, up)?;
+    let mut custom = Vec::new();
+    apart(&mut stack, &mut custom);
+    let mut stack = up(stack, old)?;
+    back(&mut stack, &mut custom);
+    Some(stack)
+}
+
+const APART: &str = "create:apart";
+
+/// Takes the custom data off `stack` and those it holds, a number in its place: what Create keeps
+/// there is of this game by now, and would be read again for each stack it is in.
+fn apart(stack: &mut Nbt, custom: &mut Vec<Nbt>) {
+    each_custom(stack, &mut |data| {
+        let at = Nbt::Int(custom.len() as i32);
+        custom.push(std::mem::replace(data, Nbt::compound([(APART, at)])));
+    });
+}
+
+/// Puts back what [`apart`] took.
+fn back(stack: &mut Nbt, custom: &mut [Nbt]) {
+    each_custom(stack, &mut |data| {
+        let at = data.get(APART).and_then(Nbt::int);
+        if let Some(own) = at.and_then(|at| custom.get_mut(at as usize)) {
+            *data = std::mem::replace(own, Nbt::Compound(Map::new()));
+        }
+    });
+}
+
+fn each_custom(stack: &mut Nbt, with: &mut impl FnMut(&mut Nbt)) {
+    let Nbt::Compound(stack) = stack else { return };
+    let Some(Nbt::Compound(components)) = stack.get_mut("components") else {
+        return;
+    };
+    if let Some(custom) = components.get_mut(CUSTOM) {
+        with(custom);
+    }
+    for key in HOLDS {
+        let Some(Nbt::List(list)) = components.get_mut(key) else {
+            continue;
+        };
+        for e in list {
+            if e.get("item").is_none() {
+                each_custom(e, with);
+            } else if let Nbt::Compound(slot) = e
+                && let Some(inside) = slot.get_mut("item")
+            {
+                each_custom(inside, with);
+            }
+        }
+    }
 }
 
 /// The game's own components whose value is a list of stacks, each alone or as `item` of its slot.
@@ -1382,6 +1431,36 @@ mod tests {
             Some(Nbt::List(l)) => l.clone(),
             _ => Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_package_in_packages_is_brought_up_to_this_game_once() {
+        let mut deep = stack("minecraft:diamond", 5);
+        for _ in 0..60 {
+            let slot = Nbt::compound([("slot", Nbt::Int(0)), ("item", deep)]);
+            let inside = Nbt::compound([("create:package_contents", Nbt::List(vec![slot]))]);
+            deep = with(
+                stack("create:cardboard_package_10x12", 1),
+                vec![("components", inside)],
+            );
+        }
+        fn tags(n: &Nbt) -> usize {
+            1 + match n {
+                Nbt::Compound(c) => c.values().map(tags).sum(),
+                Nbt::List(l) => l.iter().map(tags).sum(),
+                _ => 0,
+            }
+        }
+        let seen = std::cell::Cell::new(0);
+        let up = |item: Nbt, _| {
+            seen.set(seen.get() + tags(&item));
+            Some(item)
+        };
+        let read = item(&deep, &up).unwrap();
+        assert!(seen.get() < 2 * tags(&deep), "{} tags", seen.get());
+        let text = format!("{read:?}");
+        assert!(text.contains("minecraft:diamond") && !text.contains(APART));
+        assert_eq!(text.matches("create:package_contents").count(), 60);
     }
 
     #[test]

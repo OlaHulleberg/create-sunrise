@@ -3458,6 +3458,14 @@ mod saved_state_tests {
     }
 
     #[test]
+    fn what_waits_for_its_tick_is_forgotten_with_the_world() {
+        super::unmarked(0, [1, 2, 3], crate::platform::Compound::new());
+        assert!(super::is_unmarked(0, [1, 2, 3]));
+        super::clear();
+        assert!(!super::is_unmarked(0, [1, 2, 3]));
+    }
+
+    #[test]
     fn a_cannon_without_items_is_read_for_its_fuel() {
         use super::Block;
         use crate::glue::schematics::holds_javas;
