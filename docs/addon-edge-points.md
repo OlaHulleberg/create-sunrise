@@ -44,8 +44,9 @@ register_point(r, "mymod:penalty_anchor", &kind, anchor)?;
 Ids in `create:` or `minecraft:` and malformed ids are refused. A block registered twice is refused (`Duplicate`): the
 first callback stays. Blocks sharing one block entity type may each register with their own callback; Create's part is
 attached to the type once. `InvalidBlock` refuses a block (or type) that acts as one of Create's blocks, is Create's
-kinetic type, has another addon role (kinetic part or forwarder, Redstone Link, processing, spouting, rope pulley,
-pole), or whose type takes no part (one the game declares). Kinetic parts and forwarders, Redstone Links, `acts_as`
+kinetic type, has another addon role (kinetic part or forwarder, Redstone Link, rope pulley, pole), or whose type takes
+no part (one the game declares). A machine over a belt (`processing`) or a spout target can be an edge point too,
+registered in any order. Kinetic parts and forwarders, Redstone Links, `acts_as`
 and the block families refuse edge point blocks in turn.
 
 ## The callback
@@ -71,7 +72,8 @@ position binds. Create's stations, signals and observers picked there later are 
 still merge as before. A point refused, or with no track, keeps its cost and binds once the graph lets it.
 
 A structure (a bearing, a train) turns the pick with the block, as Create's `TrackTargetingBehaviour.transform` does
-for its own blocks: the addon needs no hook, and the point binds to the track it was turned to.
+for its own blocks: the addon needs no hook, and the point binds to the track it was turned to, facing the way it was
+turned. One answering `None` as it is turned does so once it answers `Some` again.
 
 A behaviour fix that came with this: the port's `Network::bind` now makes Create's own track observers with no pick
 face the trains passing them on their right, as signals do (it bound them facing the other way). Their light and look
@@ -124,7 +126,8 @@ observer filters by cargo; that isn't offered here.
 As Create's edge points, a point stays on the graph, with its pick and cost, while its chunk is unloaded. The railway
 saves a row for each (its place, its block's id, its cost, and whether it was bound) beside the observers, and its pick
 with the other picks. Read back, a row whose block is not registered as an edge point now (the addon removed) is left
-out, so it binds and charges nothing. When the block entity loads, its callback's answer corrects the saved cost and
+out, so it binds and charges nothing, and the next save is without it: with the addon back, the point is there again
+once its block entity loads. When the block entity loads, its callback's answer corrects the saved cost and
 pick. Breaking or replacing the block, or the callback answering `None`, takes the point, its pick and its cost off at
 once.
 

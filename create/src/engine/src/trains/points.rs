@@ -262,6 +262,9 @@ mod tests {
         r.ensure(none());
         r.tick(&mut Vec::new());
         assert_eq!(r.train_over(under), Some(key));
+        // An addon's point is no observer of Create's: none lights for it.
+        assert_eq!(r.observers.len(), 1);
+        assert!(!r.observers[&observer].lit);
         r.remove_point(under);
         assert!(r.train_over(under).is_none());
         r.set_point(under, BLOCK, None, cost(0, false));

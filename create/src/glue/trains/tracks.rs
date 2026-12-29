@@ -1738,6 +1738,35 @@ pub(in crate::glue) fn carry_pick(dim: usize, pos: [i32; 3], out: &mut Compound)
     }
 }
 
+/// [`carry_pick`] of the addon edge point block at `pos`, whose block entity holds `data`. One
+/// that is no point now isn't on the railway, but its pick points some way all the same: the way a
+/// structure turned it, if its data says so, else along its track.
+pub(in crate::glue) fn carry_addon_pick(
+    dim: usize,
+    pos: [i32; 3],
+    data: &Compound,
+    out: &mut Compound,
+) {
+    let place = Place { dim, pos };
+    if with_world(|w| w.railway.points.contains_key(&place)) == Some(true) {
+        return carry_pick(dim, pos, out);
+    }
+    let way = data_turned(data).or_else(|| {
+        let target = data_target(pos, data)?;
+        with_world(|w| {
+            // Without trains, signals or points, nothing had its graph built yet.
+            if w.ensure_railway() {
+                super::railway_data::mark_unsaved();
+            }
+            w.railway.way_of(dim, &target)
+        })
+        .flatten()
+    });
+    if let Some(way) = way {
+        out.insert(PREV_AXIS.into(), way_tag(way));
+    }
+}
+
 /// `TrackTargetingBehaviour.transform` on the data `own` of a block a structure turned, which
 /// carried `engine`: its track and curve are from the block, so they turn with it.
 pub fn turn_pick(

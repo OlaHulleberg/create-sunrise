@@ -448,7 +448,9 @@ pub(super) fn addon_client_settings(
     }
     let own = lv.host.block_entity(lv.level, pos)?.data(&*lv.host)?;
     let mut data = addon_settings(name, &keys, own);
-    tracks::carry_pick(lv.dim, pos, &mut data);
+    if points::is_registered_id(name) {
+        tracks::carry_addon_pick(lv.dim, pos, &data.clone(), &mut data);
+    }
     let mut left = limit;
     let fits = data.values().all(|tag| entity_data::fits(tag, &mut left));
     fits.then_some(data)

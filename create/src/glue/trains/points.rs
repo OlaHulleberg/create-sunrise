@@ -85,8 +85,6 @@ fn has_other_role(block: &str, kind: &BlockEntityTypeKey) -> bool {
         || crate::glue::contraptions::hinge::has_type(kind)
         || crate::glue::redstone::addon_links::is_registered_id(block)
         || crate::glue::redstone::addon_links::has_type(kind)
-        || crate::glue::processing::addon::process_fn(block).is_some()
-        || crate::glue::fluids::spouting::is_registered_id(block)
         || crate::glue::contraptions::ropes::is_rope_part(block)
         || crate::glue::contraptions::ropes::is_pulley_kind(kind)
         || crate::glue::contraptions::poles::is_registered(block)
@@ -485,6 +483,17 @@ mod tests {
             .build();
         let _ = KIND.set(kind);
         crate::glue::addon_parts::register_forwarder(r, "test:cross", |_| [true, false, false]);
+        // Machines over a belt and spout targets are edge points too, registered in any order.
+        let press = |id| {
+            use crate::api::processing::{Process, register_belt_processing};
+            register_belt_processing(id, |_| Process::Pass).unwrap();
+        };
+        press("mymod:press_point");
+        let spout = |id| {
+            use crate::api::spouting::{Behaviour, register_block};
+            register_block(id, Behaviour::new(|_, _, _| 0)).unwrap();
+        };
+        spout("mymod:spout_point");
         let answers = [
             ("anchor", register(r, "mymod:penalty_anchor", &kind, anchor)),
             ("toll", register(r, "mymod:toll", &kind, toll)),
@@ -497,8 +506,12 @@ mod tests {
             ),
             ("minecraft", register(r, "minecraft:rail", &kind, anchor)),
             ("forwarder", register(r, "test:cross", &kind, anchor)),
+            ("processor", register(r, "mymod:press_point", &kind, anchor)),
+            ("spout", register(r, "mymod:spout_point", &kind, anchor)),
         ];
         REGISTERED.lock().unwrap().extend(answers);
+        press("mymod:toll");
+        spout("mymod:toll");
         // Other roles refuse an edge point block, and its block entity type.
         let others = [
             (
@@ -617,6 +630,7 @@ mod tests {
                 assert_eq!(answer("anchor"), Ok(()));
                 // A second block of the type: the part is not attached again.
                 assert_eq!(answer("toll"), Ok(()));
+                assert_eq!([answer("processor"), answer("spout")], [Ok(()), Ok(())]);
                 assert!(has_type(&kind));
                 assert_eq!(
                     answer("again"),
@@ -920,7 +934,9 @@ mod tests {
                         [0, -30, 64, 1, 0, 77, 0, 1, 0, 10, 64, 1, 1, 700, 1, 1]
                     );
                     // Read back: the same points, costs and blocks, and saved alike again.
+                    take_unsaved();
                     restart(str::to_owned);
+                    assert!(!take_unsaved(), "read as saved");
                     let back = with_world(|w| w.railway.points.clone()).unwrap();
                     assert_eq!(back.len(), 2);
                     assert_eq!(back[&here(a)].block, "mymod:penalty_anchor");
@@ -943,6 +959,8 @@ mod tests {
                     });
                     let back = with_world(|w| w.railway.points.clone()).unwrap();
                     assert_eq!(back.keys().copied().collect::<Vec<_>>(), [here(a)]);
+                    // And is gone for good: its block may go before its addon is back.
+                    assert!(take_unsaved(), "saved without the toll");
                     // A railway with no points saves none.
                     with_world(|w| w.railway = Railway::default());
                     let none = with_world(|w| super::super::saved::structure_to_nbt(w)).unwrap();
