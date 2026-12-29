@@ -766,7 +766,8 @@ pub mod client {
 
     /// `KineticBlockEntityRenderer.renderRotatingBuffer`: what is drawn next, until
     /// `draw.still()`, turns about `axis` through the block's centre at `rpm`, as Create turns
-    /// its own parts, from [`rotation_offset`].
+    /// its own parts, from [`rotation_offset`]. On a moving structure that is the offset of the
+    /// block's place in it, so that its cogs mesh: `event.pos` is the anchor's there.
     pub fn spin(
         draw: &mut dyn BlockEntityDrawContext,
         pos: [i32; 3],
@@ -774,6 +775,7 @@ pub mod client {
         cog: Cog,
         rpm: f32,
     ) {
+        let pos = crate::glue::contraptions::draw::carried_at().unwrap_or(pos);
         spin_phase(draw, axis, rpm, rotation_offset(pos, axis, cog));
     }
 

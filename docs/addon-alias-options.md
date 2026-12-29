@@ -64,9 +64,16 @@ acts_as_with(
   scapes stay active. Attach your own `BlockEntityPart` before `acts_as_with` and start its tag
   from `create::api::kinetics::synced_keys` if you also send custom NBT keys.
 - **Rendering scope:** `keep_own_renderer` also skips standing display-board world text but keeps
-  Create's render bounds. On a moving contraption or train, Create draws the alias's parts and
-  actors as it does for other aliases, unless the block has a
-  [movement renderer](addon-contraptions.md#drawing-a-moving-block): then its own mod draws it alone.
+  Create's render bounds. On a moving contraption or train its own renderer draws it too, as in
+  Create, from the release after `6.0.11-0.2.13` (before, Create drew its parts there unless the
+  block had a [movement renderer](addon-contraptions.md#drawing-a-moving-block)). Turn its parts with
+  `client::spin` and end them with `client::still` and `client::keep`, as [the guide](addon-api.md) says.
+  `client::spin` meshes a cogwheel by its place in the structure; `event.pos` is the anchor's there, so a phase of
+  your own from `rotation_offset(event.pos, ..)` is the anchor's too. A bare shaft or cogwheel is drawn by its
+  renderer alone (`RenderShape.ENTITYBLOCK_ANIMATED`), its block model isn't.
+  With the game's own `draw.keep()` a piston's structure stands still in the picture while its blocks move.
+  A drill, a saw or another block whose movement draws it in Create is still drawn by Create there,
+  unless it has a movement renderer.
   Without this option, that renderer's last argument says whether Create's parts are drawn too.
 - **Limits:** Create's private internal NBT fields (such as pipe rims, fluid flow state or machine
   stroke timers) are not part of `create::api`.

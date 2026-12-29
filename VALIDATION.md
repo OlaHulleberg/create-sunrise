@@ -65,6 +65,31 @@ over the ride. Single player played all six; the server, on the last build, the 
 
 Not played: a boiler making steam while it rides, a storage interface for items, a structure block.
 
+## Other mods' renderers on moving structures (branch `fix/carried-own-renderer`), in game on Dev `814d486`
+
+Played with ports of Copycats+ (its shaft and cogwheels act as Create's and keep their own renderer; its slab doesn't act as one, and
+shares their block entity type) and Create Encased. Copycats have gold as their material. "Main" is `6f08a6ed` with a change to creative tanks only.
+
+- **Main, single player, on bearings:** the copycat shaft and both cogwheels aren't drawn while they move. With a slab on a structure
+  Copycats+ "panicked in block_entity_submit" (`RefCell already mutably borrowed`, in Create's own part), and the game drops its renderer
+  for the session.
+- **This branch, single player:** shaft, cogwheels and slab turn on bearings with their gold, beside Create Encased's cogwheel, encased shaft
+  and gearbox, and land a quarter turn on with the axis turned. On a piston they move along. No panic in the log.
+- **Dedicated server, one client:** the same on bearings, a cart contraption and an assembled (standing) train, which is taken apart again. After a
+  server restart in mid-turn the bearings' parts are drawn, and land with their gold.
+- **`draw.keep()`:** Copycats+ as it is calls the game's own, and on a piston its structure stood still in the picture while the server moved it and
+  landed it. With `client::still` and `client::keep` in the port, as the guide says, it moves (single player). Create can't undo another mod's `keep` (API_GAPS).
+- **Unit tests**, each shown to fail without its part of the fix.
+
+**After review** (branch `fix/carried-cogs`), with a small addon written from the guide, survival with 20 health, single player and a server with a joined client:
+
+- Before it, all of the above and also clockwork bearings, gantries, pulleys, elevators, cabins on a wheel, a train through a curve and (single player) a portal, another mod's drill and display board.
+  A cogwheel with its own renderer was drawn twice while it rode, with eight arms, and riding cogs didn't mesh.
+- With it, on bearings, pistons and a train through a portal: such cogs are drawn once and mesh.
+- 400 such blocks on a moving piston take 9 to 18 ms a frame, Create's own shafts or chests 2 to 3 ms; on a bearing or a cart 3 to 4 ms. The machine was busy.
+
+Not played: the branch on gantries, pulleys, elevators, clockwork bearings and wheels, and Copycats+ or Create Encased with it.
+
 ## What Create for Java saved in its blocks (branch `fix/java-contents-2`), in game on Dev `814d486`
 
 Survival with 20 health, no damage resistance (building in creative), single player and a dedicated server with a joined client, main (`f0b29715`) beside
@@ -218,6 +243,21 @@ engine on a server, a world of 0.2.12 opened here, there and here again, 324 fil
 explosions, pistons, `/clone` and casings, and clipboards and cloths broken in eleven ways: one each time.
 
 Not played: Create itself beside it, tunnel and train filters with fluid items, a hopper pulling from a drain.
+
+## Release 6.0.11-0.2.13, played before the tag, on Dev `814d486`
+
+Built as released but for the version number, beside 0.2.12 with the same scripts. Building in creative, playing in survival with 20 health; single player and a
+dedicated server with a joined client.
+
+- **Updating**: a world of 0.2.12 with 3,290 blocks and 1,534 turning parts, one of 0.2.11, sixteen moving rigs, wheels, trains and signals: nothing lost, over restarts and a kill, and back
+  to 0.2.12 and up again. Going back with cabins riding loses what is in them. A 0.2.12 game and a 0.2.13 server refuse each other, both ways.
+- **Blocks**: 605 items placed and broken and 1,944 block states set and broken in single player: no fault that 0.2.12 hasn't.
+- **Thirteen rounds of everything together with `kill -9`**: 56 of 65 checks in single player (0.2.12: 54 of 68), 52 of 65 on a server (51 of 65). The misses are goods and mobs after a kill (#1449, #1425, #1563).
+- **Riding**: as in 0.2.12 without freezes, better on lifts with freezes and slow servers. Jumping in a moving cabin drifts the player towards its edge, up to a fall.
+- **The notes' lines** that were tried are true. A schematicannon paid exactly after 12 real kills; with a save torn by hand 6 of 54 stores went wrong, 10 of 36 in 0.2.12 (#1628).
+- **Ten minutes on a server with two clients**: ticks, frames and memory as with 0.2.12. 250 steam engines in view cost 2.66 ms a frame (0.90 in 0.2.12), girders 1.25 (0.81) (#1629).
+
+Not played: other mods' fluid items in drains and filters and what is new for addons, on this build; large bogeys' belts and a track's outline; a free half hour by hand.
 
 ## Riding on moving structures (#1421, #1470, #1457, #1462, #1317, #1469), in game on Dev `814d486`
 

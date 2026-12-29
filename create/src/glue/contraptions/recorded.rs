@@ -10,6 +10,7 @@
 //! changes the light), the view is the one it was given ([`Recorder::seen`]), and text is measured
 //! through the host. `keep` does nothing here.
 
+use super::draw::Under;
 use crate::glue::pipelines::{Pose, face_uvs};
 use crate::platform::{
     BlockEntityDrawContext, BlockEntityDrawRefusal, BlockState, ClientHost, CubeFace,
@@ -109,7 +110,8 @@ enum Command {
         bounds: [f32; 6],
         options: FluidBoxOptions,
     },
-    BlockEntity(Box<SceneBlockEntity>),
+    /// A block entity, and the turn it is under if it rides a structure.
+    BlockEntity(Box<(SceneBlockEntity, Option<Under>)>),
 }
 
 /// What a draw appended, in order.
@@ -228,9 +230,14 @@ impl Recording {
                     bounds,
                     options,
                 } => draw.fluid_box(stack, *bounds, *options),
-                Command::BlockEntity(entity) => {
-                    let _ = draw.block_entity(entity);
-                }
+                Command::BlockEntity(ridden) => match &**ridden {
+                    (entity, None) => {
+                        let _ = draw.block_entity(entity);
+                    }
+                    (entity, Some(under)) => under.play(draw, |draw| {
+                        let _ = draw.block_entity(entity);
+                    }),
+                },
             }
         }
     }
@@ -600,8 +607,10 @@ impl BlockEntityDrawContext for Recorder<'_> {
         });
     }
     fn block_entity(&mut self, entity: &SceneBlockEntity) -> Result<(), BlockEntityDrawRefusal> {
-        self.commands
-            .push(Command::BlockEntity(Box::new(entity.clone())));
+        self.commands.push(Command::BlockEntity(Box::new((
+            entity.clone(),
+            Under::now(),
+        ))));
         Ok(())
     }
 }
@@ -654,6 +663,15 @@ impl Recording {
     /// Each command and its plain arguments, for comparing recordings.
     pub(crate) fn lines(&self) -> Vec<String> {
         self.0.iter().map(Command::describe).collect()
+    }
+
+    /// Whether each of its block entities rides a structure.
+    pub(super) fn riders(&self) -> Vec<bool> {
+        let rides = |c: &Command| match c {
+            Command::BlockEntity(ridden) => Some(ridden.1.is_some()),
+            _ => None,
+        };
+        self.0.iter().filter_map(rides).collect()
     }
 }
 
