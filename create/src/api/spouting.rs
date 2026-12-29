@@ -180,8 +180,9 @@ impl ItemFillResult {
 /// holds the item and, once it is locked, the spout idle and the tank holding `drain`, starts the
 /// spout's 20-tick cycle. At the commit, fifteen ticks later, the callbacks are asked in order
 /// again, and the first to answer is asked with `simulate = false` for the replacement item and
-/// the fluid to drain. Returning `None` lets the item pass, and a panic counts as `None` and
-/// drops the registration. The callback runs on the server thread and must change nothing; it
+/// the fluid to drain. Returning `None` lets the item pass, but at the commit an item on a depot
+/// stays and the next cycle starts, as long as `simulate = true` is answered. A panic counts as
+/// `None` and drops the registration. The callback runs on the server thread and must change nothing; it
 /// can read tags, components, recipes and other `create::api` reads through `ItemFill::host`.
 pub type ItemFillFn = fn(&ItemFill<'_>, bool) -> Option<ItemFillResult>;
 

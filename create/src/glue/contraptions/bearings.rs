@@ -954,17 +954,19 @@ pub(super) fn tick_bearing_actors(lv: &mut ServerLevel<'_>) {
         let now = lv.game_time();
         for (pos, blocks, extras) in fresh {
             let rpm = speed(dim, pos);
+            let mut carried =
+                actors::with_extras(actors::bearing_actors(&*lv.host, &blocks), &extras);
+            carried.stalled = carried.actors.iter().any(|a| a.stall);
             with_world(|w| {
                 let per_rpm = w.config().windmill_sails_per_rpm;
                 let d = &mut w.dims[dim];
-                if d.windmills
-                    .get_mut(&pos)
-                    .is_some_and(|m| m.goes_on(now, rpm, per_rpm))
-                {
-                    d.windmill_changes.push(pos);
+                if let Some(m) = d.windmills.get_mut(&pos) {
+                    m.stalled = carried.stalled;
+                    if m.goes_on(now, rpm, per_rpm) {
+                        d.windmill_changes.push(pos);
+                    }
                 }
             });
-            let carried = actors::with_extras(actors::bearing_actors(&*lv.host, &blocks), &extras);
             if carried.actors.is_empty() && carried.controls.is_empty() {
                 continue;
             }
@@ -1034,9 +1036,27 @@ pub(super) fn tick_bearing_actors(lv: &mut ServerLevel<'_>) {
             });
         }
         BEARING_CARRIED.with_borrow_mut(|c| c.insert((dim, pos), carried));
-        if stalled || delta != 0.0 {
+        if stalled {
             super::moved_on(lv, pos);
         }
+    }
+    let turning = with_world(|w| {
+        let d = &mut w.dims[dim];
+        let mut turning = Vec::new();
+        for (p, m) in &mut d.windmills {
+            if m.left(now) {
+                d.windmill_changes.push(*p);
+            } else if m.turn.rpm != 0.0
+                && (m.kind != BearingKind::Hinge
+                    || m.turn.angle_at(now) != m.turn.angle_at((now - 1).max(m.turn.since)))
+            {
+                turning.push(*p);
+            }
+        }
+        turning
+    });
+    for pos in turning.unwrap_or_default() {
+        super::moved_on(lv, pos);
     }
 }
 
@@ -2547,11 +2567,10 @@ pub(super) fn windmills_to_nbt(
                 actors::extras_to_nbt(&mut c, &w.extras);
                 turning_actors(&mut c, lv.dim(), *p);
                 structure_to_nbt(lv, &mut c, &w.blocks);
-                // Its column is written when its turn changes, not each tick: the turn as it
-                // follows from then (the angle, game time and speed it was set at, and its
-                // sequenced limit, `SequencedAngleLimit`), so a load finds both where they are
-                // at the save's game time. A windmill's as much as a mechanical bearing's
-                // (`write` saves `Angle` for either). The game time is two words, low then high.
+                // Its angle as of its last tick, with that game time, its speed and what is left
+                // of its sequenced limit (`SequencedAngleLimit`): a load goes on from there. A
+                // windmill's as much as a mechanical bearing's (`write` saves `Angle` for
+                // either). The game time is two words, low then high.
                 turn_numbers(&mut c, w.turn);
                 // Its kind of bearing: 0 windmill, 1 mechanical bearing, 2 addon hinge
                 // (`sails[3]`, an older save's `isWindmill` bool).
@@ -2584,7 +2603,12 @@ fn turn_numbers(c: &mut Compound, t: Turn) {
         ]),
     );
     super::limit_to_nbt(c, t.limit);
+    c.insert(STANDS.into(), Tag::Byte(1));
 }
+
+/// Saved with a turn whose angle is the one the structure had as it was saved, and which goes on
+/// from there. 0.2.12 and older saved a turn as it was last set, without this.
+const STANDS: &str = "Stands";
 
 /// The turn of the bearing at `pos` as it is now, into its saved structure.
 pub(super) fn live_turn(dim: usize, pos: [i32; 3], c: &mut Compound) {
@@ -2933,12 +2957,17 @@ pub(super) fn windmills_from_nbt(
             let turn = match saved_turn {
                 Some([angle, lo, hi, rpm]) => {
                     let since = (i64::from(hi) << 32) | i64::from(lo as u32);
-                    Turn {
+                    // An older version's turn may be long out of date: it is brought to where
+                    // that version would show it.
+                    let stands = c.contains_key(&STANDS.into());
+                    let mut turn = Turn {
                         angle: crate::glue::f32_from_int_bits(angle),
-                        since: since.min(now),
+                        since: if stands { now } else { since.min(now) },
                         rpm: crate::glue::f32_from_int_bits(rpm),
                         limit,
-                    }
+                    };
+                    turn.settle(now);
+                    turn
                 }
                 None => Turn {
                     angle: crate::glue::f32_from_int_bits(angle),
@@ -2947,6 +2976,7 @@ pub(super) fn windmills_from_nbt(
                     limit,
                 },
             };
+            let extras = actors::extras_from_nbt(&*lv.host, c);
             Some((
                 pos,
                 create_engine::world::Windmill {
@@ -2955,8 +2985,9 @@ pub(super) fn windmills_from_nbt(
                     clockwise: clockwise != 0,
                     kind,
                     turn,
-                    stalled: false,
-                    extras: actors::extras_from_nbt(&*lv.host, c),
+                    // `AbstractContraptionEntity.readAdditional`'s `Stalled`.
+                    stalled: extras.contexts.iter().any(|(_, c)| c.stall),
+                    extras,
                     hinge,
                 },
             ))
@@ -3505,7 +3536,7 @@ mod nbt_tests {
                 let stone = num(s.state(STONE));
                 let lv = s.level();
                 let key = [4, 5, 6];
-                let saved = Windmill {
+                let mut saved = Windmill {
                     blocks: vec![([0, 1, 0], stone), ([0, 2, 0], stone)],
                     sails: 9,
                     clockwise: false,
@@ -3556,8 +3587,26 @@ mod nbt_tests {
                     );
                 }
 
-                let data = Compound::from([("windmills".into(), tag)]);
-                assert_eq!(windmills_from_nbt(&lv, &data), vec![(key, saved)]);
+                let data = Compound::from([("windmills".into(), tag.clone())]);
+                let mut again = saved.clone();
+                again.turn.since = lv.game_time();
+                assert_eq!(windmills_from_nbt(&lv, &data), vec![(key, again.clone())]);
+
+                // 0.2.12's says when it was set: it goes on from where 0.2.12 would show it.
+                let old = |c: &Compound| {
+                    let list = Tag::List(vec![Tag::Compound(c.clone())]);
+                    Compound::from([("windmills".into(), list)])
+                };
+                let mut c = entry.clone();
+                c.remove(&STANDS.into());
+                let mut shown = saved.clone();
+                shown.turn.settle(lv.game_time());
+                assert_ne!(shown.turn.angle, saved.turn.angle);
+                assert_eq!(windmills_from_nbt(&lv, &old(&c)), vec![(key, shown)]);
+                c.remove(&crate::glue::contraptions::SEQUENCED_LIMIT.into());
+                saved.turn.limit = None;
+                saved.turn.settle(lv.game_time());
+                assert_eq!(windmills_from_nbt(&lv, &old(&c)), vec![(key, saved)]);
             },
         );
     }
@@ -4087,6 +4136,58 @@ mod stop_tests {
                         (Some(slime), Some(stone), Some(air)),
                         "set down at the quarter of 43.2"
                     );
+                });
+            },
+        );
+    }
+
+    /// #1403: `MechanicalBearingBlockEntity.tick` turns a structure only while it ticks.
+    #[test]
+    fn a_structure_stands_while_its_bearing_is_away_or_does_not_tick() {
+        isolated_assembly(
+            "glue::contraptions::bearings::stop_tests::a_structure_stands_while_its_bearing_is_away_or_does_not_tick",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                with_test_world(world, || {
+                    let ids = placed(&mut s);
+                    let tick = |s: &mut TestServer| {
+                        s.game_time += 1;
+                        super::tick_bearing_actors(&mut s.level());
+                        tick_bearings(&mut s.level());
+                    };
+                    for _ in 0..5 {
+                        tick(&mut s);
+                    }
+                    let angle = |s: &mut TestServer| turn().angle_at(s.level().game_time());
+                    let step = create_engine::kinetics::convert_to_angular(16.0);
+                    let was = angle(&mut s);
+                    assert!((was - 5.0 * step).abs() < 1e-3, "{was}");
+
+                    // Loaded, and not ticking: it stands, for its clients too.
+                    for _ in 0..50 {
+                        s.game_time += 1;
+                        super::tick_bearing_actors(&mut s.level());
+                    }
+                    assert_eq!((angle(&mut s), turn().rpm), (was, 0.0));
+                    tick(&mut s);
+                    assert_eq!((angle(&mut s), turn().rpm), (was + step, 16.0));
+
+                    // Away.
+                    let was = angle(&mut s);
+                    let mut data = Compound::new();
+                    chunk_save(&s.level(), CHUNK, &mut data);
+                    with_world(|w| w.column_unloaded(0, CHUNK[0], CHUNK[1]));
+                    super::tick_bearing_actors(&mut s.level());
+                    s.game_time += 1000;
+                    chunk_load(&mut s.level(), &data);
+                    with_world(|w| {
+                        w.block_loaded(0, BEARING, ids[1]);
+                        w.apply_block_change(0, MOTOR, 0, ids[0], false);
+                        w.tick(0, &mut Vec::new());
+                    });
+                    assert_eq!(angle(&mut s), was);
+                    tick(&mut s);
+                    assert_eq!((angle(&mut s), turn().rpm), (was + step, 16.0));
                 });
             },
         );

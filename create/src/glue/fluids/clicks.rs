@@ -134,6 +134,23 @@ pub(crate) fn filling(item: &str, fluid: Fluid) -> Option<(u32, String)> {
     Some((need, out?.item))
 }
 
+/// `GenericItemFilling.fillItem` by hand of one of `held` (`asked` as the recipes look it up) from
+/// a tank with `have` of `fluid`: how much that takes, and what the one becomes. `held` itself
+/// stays as it is. None when it takes none, or more than there is.
+pub(crate) fn filled(
+    lv: &mut ServerLevel<'_>,
+    asked: &str,
+    held: &ItemStack,
+    fluid: Fluid,
+    have: u32,
+) -> Option<(u32, Option<ItemStack>)> {
+    if let Some((need, out)) = filling(asked, fluid) {
+        return (need <= have).then(|| (need, stack(lv, &out, 1)));
+    }
+    let need = item_tanks::takes(lv.host, held, fluid, have)?;
+    Some((need, item_tanks::fill(lv.host, held, fluid, need)?))
+}
+
 /// `GenericItemFilling.canItemBeFilled`: an empty bucket or a glass bottle.
 pub(crate) fn can_be_filled(item: &str) -> bool {
     create_engine::spout::fillable(item, &[])
@@ -261,15 +278,14 @@ fn use_tank(
         .flatten()
     };
     if let Some((fluid, have)) = contents
-        && let Some((need, out)) = filling(&asked, fluid)
-        && need <= have
+        && let Some((need, out)) = filled(lv, &asked, held, fluid, have)
     {
         if creative_tank {
             with_world(|w| w.set_creative_fluid(dim, pos, None));
         } else {
             with_world(|w| w.drain_tank(dim, pos, need));
         }
-        if !creative && let Some(out) = stack(lv, &out, 1) {
+        if !creative && let Some(out) = out {
             items::give_back(lv.host, player, out);
         }
         bucket_sound(lv, pos, fluid, true);

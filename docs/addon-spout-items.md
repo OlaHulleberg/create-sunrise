@@ -9,6 +9,10 @@ Create's own filling always runs first: `create:filling` recipes, a sequenced as
 step, glass bottles and empty buckets. A dynamic item-filling callback is asked only when Create
 passes an item on a belt or depot under a spout.
 
+An item that has a fluid handler (`ITEM_FLUIDS`), such as a canister, needs no callback: it is filled
+through its handler, by spouts and by hand from basins and creative tanks, with as much as it takes.
+The handler is asked last, when no callback answers for the item.
+
 ## Registering a callback
 
 Call `register_item_filling(id, callback)` from `Hooks::register` on the server (or on both sides;
@@ -92,8 +96,11 @@ callback. That first answer decides:
    `simulate = false`. Its answer drains `drain` from the tank and replaces one item with `output`;
    the spout's cycle runs out over the remaining ticks. A `drain` above what is in the tank then
    (in either answer) drains nothing and makes nothing: the item stays held, and the next cycle
-   starts once there is enough. If the commit answers `None` or an ill-formed result (or panics),
-   nothing drains and no item is made: the item is released and the cycle runs out.
+   starts once there is enough. If the commit answers `None` or an ill-formed result, nothing
+   drains and no item is made. On a depot the item stays and the spout tries it again: a new
+   20-tick cycle starts, with its sound, for as long as the callback answers `simulate = true`. On
+   a belt the item goes on. So answer `None` to `simulate = true` too for an item you won't fill. A
+   callback that panics is dropped and not asked again.
 
 The `simulate = true` path is asked often (as an item arrives, each idle tick it is held and at
 the commit), so it must be cheap and change nothing. The commit is asked with the fluid and stack
@@ -149,7 +156,7 @@ does; there is no fluid.
 
 - **Create first:** `create:filling` recipes, sequenced assembly filling steps, glass bottles
   (water, tea, potions) and empty buckets are handled by Create's own spout code and never reach
-  addon callbacks. An item at a sequenced assembly filling step is left to that step even if the
+  addon callbacks. The item's own fluid handler comes after them. An item at a sequenced assembly filling step is left to that step even if the
   spout holds another fluid. Callbacks only see items Create's own path passed.
 - **One item in, one item out:** `output` must hold one item; fill results cannot duplicate or
   split an item, and only one item of a stack is filled per cycle.

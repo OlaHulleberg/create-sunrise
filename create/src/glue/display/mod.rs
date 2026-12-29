@@ -787,6 +787,20 @@ fn controller_of(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<[i32; 3]> {
     (is == Some(true)).then_some(at)
 }
 
+/// Another block at `pos`: the lines reserved there were the old one's.
+pub(crate) fn target_changed(
+    dim: usize,
+    pos: [i32; 3],
+    old: crate::platform::BlockState,
+    new: crate::platform::BlockState,
+) {
+    if old.block() != new.block()
+        && with_world(|w| w.dims[dim].displays.target_gone(pos)) == Some(true)
+    {
+        persist::mark_pos_unsaved(dim, pos);
+    }
+}
+
 /// `DisplayTarget.reserve`, saved with the target.
 fn reserve_line(dim: usize, target: [i32; 3], line: i32, link: [i32; 3]) {
     if with_world(|w| w.dims[dim].displays.reserve(target, line, link)) == Some(true) {
@@ -3290,7 +3304,7 @@ fn load_entity(dim: usize, pos: [i32; 3], block: create_engine::Block, tag: &Com
                     },
                     panels_of(&ints("LinkedGauges")),
                 );
-                d.links.insert(pos, link);
+                d.link_read(pos, link);
                 // Saved with the link by an older version: the target's own come first.
                 for r in ints("Reserved").as_chunks::<4>().0 {
                     let target = [r[0], r[1], r[2]];
@@ -3760,6 +3774,8 @@ mod tests {
                     let old = Compound::from([("DisplayLink".into(), Tag::Compound(old))]);
                     with_world(|w| w.dims[0].displays.reserve(board, 3, other));
                     load_entity(0, by, Block::DisplayLink, &old);
+                    let waits = with_world(|w| w.dims[0].displays.fresh.contains(&by));
+                    assert_eq!(waits, Some(true), "read with it, and looked at from now on");
                     assert!(reserved(&mut s, board, 1));
                     let at = |line| {
                         with_world(|w| w.dims[0].displays.reserved.get(&(board, line)).copied())
@@ -3769,6 +3785,19 @@ mod tests {
                     forget();
                     Display.chunk_load(&mut s.level(), [0, 0], &saved);
                     assert_eq!((at(1), at(3)), (Some(Some(by)), Some(Some(other))));
+
+                    let [stood, other_block, air] =
+                        ["mymod:board", LINK_UP, "minecraft:air"].map(|b| s.state(b));
+                    target_changed(0, board, stood, stood);
+                    target_changed(0, by, stood, air);
+                    assert_eq!((at(1), at(3)), (Some(Some(by)), Some(Some(other))));
+                    for new in [other_block, air] {
+                        persist::clear();
+                        target_changed(0, board, stood, new);
+                        assert_eq!((at(1), at(3)), (Some(None), Some(None)), "another block");
+                        assert!(persist::marked(0, board));
+                        with_world(|w| w.dims[0].displays.reserve(board, 1, by));
+                    }
 
                     s.place(by, "minecraft:air");
                     persist::clear();

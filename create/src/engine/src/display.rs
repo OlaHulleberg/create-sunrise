@@ -2866,6 +2866,20 @@ impl Displays {
         self.checks.push(pos);
     }
 
+    /// `DisplayLinkBlockEntity.read`: `link` is what the one at `pos` holds now, its source read as
+    /// long after the last time as its interval asks (`refreshTicks` goes on).
+    pub fn link_read(&mut self, pos: [i32; 3], mut link: Link) {
+        if let Some(was) = self.links.get(&pos)
+            && let (Some(due), Some(old), Some(new)) = (was.due, was.source, link.source)
+        {
+            let due = due - old.refresh_ticks() + new.refresh_ticks();
+            link.due = Some(due);
+            self.due.insert((due, pos));
+        }
+        self.links.insert(pos, link);
+        self.fresh.push(pos);
+    }
+
     pub fn link_removed(&mut self, pos: [i32; 3]) {
         self.links.remove(&pos);
     }
@@ -2982,6 +2996,14 @@ impl Displays {
     /// target.
     pub fn reserve(&mut self, target: [i32; 3], line: i32, link: [i32; 3]) -> bool {
         line != 0 && self.reserved.insert((target, line), link) != Some(link)
+    }
+
+    /// The block entity at `target` is gone, and the lines reserved in its data with it. True when
+    /// it had any.
+    pub fn target_gone(&mut self, target: [i32; 3]) -> bool {
+        let had = self.reserved.len();
+        self.reserved.retain(|(p, _), _| *p != target);
+        self.reserved.len() < had
     }
 
     /// The lines reserved at the targets of a column, to save with it: (target, line, link).
@@ -4830,6 +4852,35 @@ mod tests {
             assert_eq!(bounds, ([2.0, 64.0, 0.25], [5.0, 65.0, 0.75]));
         }
         assert_eq!(row_bounds(at([1, 2, 3]), [1, 2, 3], &[]), at([1, 2, 3]));
+    }
+
+    /// #1571: a link given other data (`/data merge`) goes on being read when it would have been.
+    #[test]
+    fn a_link_read_again_is_still_due() {
+        let of = |source| Link {
+            source: Some(source),
+            ..Link::default()
+        };
+        let (often, seldom) = (Source::StopWatch, Source::KineticStress);
+        let (soon, later) = (often.refresh_ticks(), seldom.refresh_ticks());
+        assert!(soon < later);
+        let (a, b, c) = ([0; 3], [1; 3], [2; 3]);
+        let mut d = Displays::default();
+        for (pos, source) in [(a, seldom), (b, often)] {
+            d.links.insert(pos, of(source));
+            d.schedule(pos, 0);
+        }
+        // Read again and again before its time, it is not put off.
+        for now in 1..5 {
+            d.link_read(a, of(seldom));
+            assert!(d.take_due(now).is_empty());
+        }
+        d.link_read(b, of(seldom));
+        d.link_read(c, of(often));
+        d.take_due(5);
+        assert_eq!(d.take_due(soon), [] as [[i32; 3]; 0]);
+        assert_eq!(d.take_due(5 + soon), [c]);
+        assert_eq!(d.take_due(later), [a, b]);
     }
 
     #[test]

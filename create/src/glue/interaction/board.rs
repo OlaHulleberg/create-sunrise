@@ -71,7 +71,20 @@ thread_local! {
     static HOLD: RefCell<Option<Held>> = const { RefCell::new(None) };
     static BOARD: RefCell<Option<OpenBoard>> = const { RefCell::new(None) };
     /// Values of the value boxes this client has seen set, by block.
-    static VALUES: RefCell<Kept<i32>> = RefCell::new(Kept::default());
+    static VALUES: RefCell<Kept<Seen>> = RefCell::new(Kept::default());
+}
+
+/// A setting the server told, and of what: another block or another level at its place has its own.
+struct Seen {
+    value: i32,
+    of: Option<Place>,
+}
+
+type Place = (crate::platform::DimensionKey, crate::platform::BlockKey);
+
+fn place(host: &dyn ClientHost, pos: [i32; 3]) -> Option<Place> {
+    let level = host.level(host.dimension())?;
+    Some((level.dimension(), level.block_state(host, pos)?.block()))
 }
 
 /// The client left its world.
@@ -82,8 +95,26 @@ pub(super) fn reset() {
 }
 
 /// The value the server last told for the value box at `pos`.
-pub(super) fn seen(pos: [i32; 3]) -> Option<i32> {
-    VALUES.with_borrow(|m| m.get(&pos).copied())
+pub(crate) fn seen(host: &dyn ClientHost, pos: [i32; 3]) -> Option<i32> {
+    VALUES.with_borrow(|m| {
+        let seen = m.get(&pos)?;
+        (seen.of == place(host, pos)).then_some(seen.value)
+    })
+}
+
+/// Another block entity came at `pos`.
+pub(crate) fn forget(pos: [i32; 3]) {
+    VALUES.with_borrow_mut(|m| m.remove(&pos));
+}
+
+/// Keeps the values of the places `there` says still have a block entity.
+pub(crate) fn retain(there: &dyn Fn([i32; 3]) -> bool) {
+    VALUES.with_borrow_mut(|m| {
+        let gone: Vec<_> = m.keys().copied().filter(|pos| !there(*pos)).collect();
+        for pos in gone {
+            m.remove(&pos);
+        }
+    });
 }
 
 /// The engine id of the block at `pos` of the level this client shows (0 for any other).
@@ -94,7 +125,7 @@ pub(super) fn block_at(host: &dyn ClientHost, pos: [i32; 3]) -> u32 {
 }
 
 /// A setting the server sent: the value box and an open board or held press show it.
-pub(super) fn values_from_server(data: &[u8]) {
+pub(super) fn values_from_server(host: &dyn ClientHost, data: &[u8]) {
     let w: Vec<i32> = data
         .as_chunks::<4>()
         .0
@@ -108,7 +139,11 @@ pub(super) fn values_from_server(data: &[u8]) {
         return;
     }
     let pos = [x, y, z];
-    VALUES.with_borrow_mut(|m| m.insert(pos, v, 0));
+    let seen = Seen {
+        value: v,
+        of: place(host, pos),
+    };
+    VALUES.with_borrow_mut(|m| m.insert(pos, seen, 0));
     // The setting a held press or an open board waits for (`getValueSettings`).
     HOLD.with_borrow_mut(|h| {
         if let Some(h) = h.as_mut().filter(|h| h.pos == pos) {
@@ -433,7 +468,7 @@ fn board_of(host: &dyn ClientHost, pos: [i32; 3], known: bool) -> Option<OpenBoa
     let state = block_at(host, pos);
     let (block, facing) =
         super::super::client_table(host, |t| t.get(state).map(|(b, i)| (b, i.facing))).flatten()?;
-    let seen = seen(pos);
+    let seen = seen(host, pos);
     let chassis = |title| board::chassis(title, config::told().max_chassis_range);
     let (b, names) = match block {
         B::CreativeMotor => (board::MOTOR, &[][..]),
@@ -1220,11 +1255,11 @@ pub(super) mod tests {
                     // A setting from the server moves the pick and is remembered for the text.
                     BOARD.with_borrow_mut(|b| *b = Some(open));
                     let data = values::encode(&[pos[0], pos[1], pos[2], 16]);
-                    values_from_server(&data);
+                    values_from_server(&client, &data);
                     BOARD.with_borrow(|b| {
                         assert_eq!(b.as_ref().unwrap().pick, Settings { row: 0, value: 8 });
                     });
-                    assert_eq!(seen(pos), Some(16));
+                    assert_eq!(seen(&client, pos), Some(16));
                     BOARD.with_borrow_mut(|b| *b = None);
                     // Options: an icons board of them, and the picked one's icon.
                     let mode = [6, 64, 3];

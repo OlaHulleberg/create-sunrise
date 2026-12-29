@@ -503,6 +503,12 @@ impl Train {
         true
     }
 
+    /// `cancelStall`: no actor holds it any more, and it doesn't go on at the speed it had.
+    pub(super) fn cancel_stall(&mut self) {
+        self.stalled = false;
+        self.speed_before_stall = None;
+    }
+
     /// `Train.crash`: it stops navigating; not derailed yet, it bounces back at up to half a
     /// block a tick and leaves the track.
     pub fn crash(&mut self) {

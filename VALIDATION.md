@@ -47,7 +47,80 @@ drops picked up and counted; "before" is the build reviewed (`6af48cac`) with th
   `create:safe_nbt` by a data pack, a basin's overflow and a saw's stack come along, whose names are the same here, and so does what the port itself saved. The same on
   main (`af868a19`) in all three ways and both modes, and as Create does with a tagged block.
 
+- **Re-check**, played by somebody else in both modes: a 0.2.12 world with 50 kinds of block, compared key by key on disk through this branch, a kill and 0.2.12 again,
+  lost, doubled and misread nothing; what lies beside a larger vault falls once through unloads, kills and a moving structure; 10,240 blocks load as fast as on main.
+  An 18.7 KB schematic of 36 funnels, their filters listing packages nested 50 deep, held the server for 7.6 s. With a limit of 2048 stacks for the filters of one print no delay is logged.
+  That the limit also holds within a single block came after and has a unit test only.
+
 Not played: a world that Create for Java saved itself, Create itself beside it, blocks of addons, two players. Not read: what #1493 lists, as the railway and moving structures.
+
+## Spouts, hoppers, deployers' hands and blocks on structures (branch `fix/small-f1`), in game on Dev `814d486`
+
+Survival with 20 health and no effects, scenes built in creative and with commands; single player and a dedicated server with a joined client, main
+`af868a19` beside this branch with the same scripts. Items were counted on both.
+
+- **Other mods' fluid items (#1615)**, with a small test mod's canister, a flask that takes one amount only and an item that panics: under a spout, on a basin
+  and on a creative tank, single and three in a stack, empty, partly full, full and with another fluid. Main fills none, this branch all that have room, one
+  at a time, with nothing lost or doubled. A bucket and iron ingots are as before.
+- **The material checklist on a clipboard (#1615)** opened in English and German: main has the blocks in English in both, this branch in the reader's language.
+- **Hoppers (#1571)** over, west and north of 22 of Create's blocks, and a hopper under each. An item drain, an andesite tunnel and a stock ticker take from
+  them now, on main they don't. The other 19 are the same on both. A drain fed with water buckets, honey, canisters, iron and an item that panics empties
+  what it can and passes the rest on, all counted.
+- **A display link after `/data merge` (#1571)**: on main its sign stays blank, on this branch it shows the speed.
+- **A brass tunnel with the filter "holds lava" (#1571)** on the side a belt enters: three canisters of lava go through and three of water wait before it, on
+  both. The canisters had levels no filter had seen before.
+- **Deployers holding a dyed chestplate, a potion, a tipped arrow and an enchanted sword (#1235)**, given and taken back by hand: main draws the plain item,
+  this branch the item with its colour and glint. Each came back once.
+- **Nine blocks of the game on a piston (#1239)**: a decorated pot vanishes on main while it moves and stands now, without its patterns. A shelf and a campfire look
+  empty while they move, on both (API_GAPS). Chiseled bookshelf, brewing stand, lectern, sign, creeper head and chest look right on both. What they hold is
+  the same after landing.
+
+Each of the 2411 tests of `create` was run alone (#1281): seven needed another to run first, now none does.
+
+Not played: Create itself beside it, the clipboard's tip and the addon boxes of #1286 (tests only), a replaced sign's lines, train conditions with fluid items.
+
+## Working blocks and bearings on moving structures (#1403, #1310, #1246, #1398, #1463, #1508, #1459), in game on Dev `814d486`
+
+Survival, 20 health, no damage resistance; scenes were built in creative. Main (`af868a19`) beside this branch with the
+same scripts, in single player and on a dedicated server with a joined client unless said otherwise. The final build
+played the bearings, wheel, harvesters, snow, pigs, clipboards and rides; the rest was played on the builds before it.
+
+- **Bearings away from everyone (#1403)**, 1 rpm, about 700 ticks: on main the structure is 196 to 210 degrees further when
+  somebody comes back, on this branch 6 to 17 (the ticks its chunk still ran). One held by a drill on obsidian stays
+  where it is on both. After reopening the world a mechanical bearing and a windmill go on from the angle they had. So does
+  a small test mod's hinge (this branch, server). The hands of a clockwork bearing are covered by tests only.
+- **A wheel with two cabins (#1403)**, away and back and the world reopened: it goes on from its angle, the cabins stay level and
+  in step, and a player rides in one before, between and after.
+- **Riding an arm of 90 blocks out from its bearing** (server): to its end unhurt with view distance 10. With view distance
+  4 the structure is gone for the player 64 blocks out and they fall, on main too, as no entity is sent further than
+  the view distance. A bearing turns as long as its chunk is loaded, which reaches further (14 chunks at view distance
+  10, at least 8 at 4), so a rider never sees it stop.
+- **A world of 0.2.12** with a mechanical bearing, another with a drill and a train standing at its station, opened here and once more
+  in 0.2.12: the bearings go on from the angle 0.2.12 showed, there and back.
+- **Harvesters (#1310)** on pistons over wheat, wheat in the dark, nether wart on soul sand and on stone, beetroots and
+  berries, six of each: on stone main plants warts again, which stay or pop off, this branch plants none. The harvest
+  in the chest is the same. Of the six in the dark both replant the three with light enough. Cocoa and other mods'
+  crops by test only.
+- **Snow under a plough (#1398)**: no snowballs on main, 18 from six blocks of it on this branch. What a drill breaks can be picked up at once
+  (delay 10 on main).
+- **Pigs in front of a new cart with a drill (#1398)**, stepped tick by tick, single player: on main those 2 and 3 blocks
+  ahead are hit 2 and 6 ticks after the cart takes the drill up, on this branch not. Later ones are hit as before.
+- **An interface at one clock hand (#1463)**, 32 dirt in one hand's chest and 32 diamonds in the other's: on main diamonds
+  come out too, on this branch only the dirt.
+- **A stalled train moved with a wrench (#1463)**: on main it stands about 6 seconds on the new track and still digs a
+  block at the old place, on this branch it leaves at once and digs none.
+- **A derailed train with a schedule (#1508)**, put back with a wrench, goes on to its station on both (main on the server
+  only). That the schedule rests meanwhile is covered by engine tests.
+- **A cart with one harvester (#1246)**, main in single player, 16 runs of 12 crops (each side, both ways, taken up standing
+  and rolling): always the row Create's rule gives, as the structure turns to face the way the cart goes.
+- **Clipboards with nothing at their support (#1459)**, twelve (each way to hang, blank and written), pushed by pistons in
+  the air: all stay where they land, the written ones with their pages, on both (main in single player only).
+
+- **After review**, played by the reviewer, mostly in creative: clock hands and a windmill go on from their angle after their
+  chunk was away and after a kill, cocoa is planted again, a 0.2.12 world with a windmill, clock, stalled arm and moving train goes on here and back.
+  A harvester spoiled ripe pitcher crops; with the fix 10 of 10 gave their plant (single player only).
+
+Not played: Create itself beside it, the bell's sound by ear, ten ticks' peace on a train, two players on one structure.
 
 ## Drains, words on displays, brackets, drops and the schematicannon (branch `fix/small-e3`), in game on Dev `814d486`
 

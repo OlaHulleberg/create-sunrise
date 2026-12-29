@@ -535,6 +535,20 @@ pub fn cog(block: Block, info: &StateInfo) -> Option<(bool, Axis)> {
     })
 }
 
+/// Whether `block` stands only clear of other cogs (`CogWheelBlock.canSurvive`,
+/// `EncasedCogwheelBlock.canSurvive`); a pump and whatever else has a cog stands anywhere.
+pub fn needs_cog_room(block: Block) -> bool {
+    matches!(
+        block,
+        Block::Cogwheel
+            | Block::LargeCogwheel
+            | Block::AndesiteEncasedCogwheel
+            | Block::BrassEncasedCogwheel
+            | Block::AndesiteEncasedLargeCogwheel
+            | Block::BrassEncasedLargeCogwheel
+    )
+}
+
 /// `DirectionalAxisKineticBlock.getRotationAxis`: the first or second axis other than the
 /// facing's.
 pub fn directional_axis(facing: Dir, along_first: bool) -> Axis {

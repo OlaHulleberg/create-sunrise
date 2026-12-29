@@ -494,6 +494,17 @@ pub(crate) fn saved(lv: &ServerLevel<'_>, pos: [i32; 3], data: &mut Compound) {
     }
 }
 
+/// The hinge at `pos` turned: its chunk's save takes where its structure is then
+/// ([`write_held`]). False where there is no hinge.
+pub(super) fn went_on(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> bool {
+    ANY.load(Ordering::Acquire)
+        && is_block_at(lv, pos)
+        && lv
+            .host
+            .block_entity(lv.level, pos)
+            .is_some_and(|e| e.set_changed(&mut *lv.host).is_ok())
+}
+
 /// The structure the hinge at `pos` holds now into `tag`. What it was saved with stays where
 /// that is yet to be read.
 fn write_held(names: &dyn Names, pos: [i32; 3], tag: &mut Compound) {
@@ -501,7 +512,10 @@ fn write_held(names: &dyn Names, pos: [i32; 3], tag: &mut Compound) {
     if is_unread(dim, pos) {
         return;
     }
-    let held = hinge_at(dim, pos).map(|w| {
+    let held = hinge_at(dim, pos).map(|mut w| {
+        if let Some(now) = CLOCK.with_borrow(|c| c.get(&dim).copied()) {
+            w.turn.settle(now);
+        }
         let windmills = bearings::windmills_to_nbt(names, &[(pos, w)]);
         Tag::Compound(Compound::from([("windmills".into(), windmills)]))
     });

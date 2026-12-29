@@ -714,23 +714,26 @@ fn client_predicates_see_the_value_the_server_sent() {
         "glue::interaction::addon_settings::tests::client_predicates_see_the_value_the_server_sent",
         || {
             const STATE: &str = "setprobe:threshold";
+            const OTHER: &str = "setprobe:other_threshold";
             static KIND: OnceLock<BlockEntityTypeKey> = OnceLock::new();
+            static STRANGE: OnceLock<BlockEntityTypeKey> = OnceLock::new();
             fn high(query: &ValueQuery<'_>) -> bool {
                 query.value >= 10
             }
             fn setup(r: &mut dyn Registrar) {
                 r.block_key(STATE);
-                let kind = r.block_entity_type(STATE).blocks(&[STATE]).build();
+                r.block_key(OTHER);
+                let kind = r.block_entity_type(STATE).blocks(&[STATE, OTHER]).build();
                 let _ = KIND.set(kind);
-                register_scroll_value(
-                    r,
-                    STATE,
-                    &kind,
-                    ScrollValueSpec::new("Threshold", 0, 20, 4, 2).with_active(high),
-                )
-                .unwrap();
+                let strange = r.block_entity_type(OTHER).blocks(&[STATE]).build();
+                let _ = STRANGE.set(strange);
+                for (block, start) in [(STATE, 4), (OTHER, 6)] {
+                    let spec = ScrollValueSpec::new("Threshold", 0, 20, start, 2);
+                    register_scroll_value(r, block, &kind, spec.with_active(high)).unwrap();
+                }
             }
-            let (mut s, world) = TestServer::with_extra_states(&[], &[(STATE, 0)], setup);
+            let (mut s, world) =
+                TestServer::with_extra_states(&[], &[(STATE, 0), (OTHER, 0)], setup);
             let pos = [2, 64, 2];
             let kind = *KIND.get().unwrap();
             with_test_world(world, || {
@@ -761,8 +764,20 @@ fn client_predicates_see_the_value_the_server_sent() {
                 // The value packet carries the stored 12: the predicate sees it and the board
                 // opens on its column.
                 let packet = |v: i32| super::super::values::encode(&[pos[0], pos[1], pos[2], v]);
-                super::super::board::values_from_server(&packet(12));
+                // `clipboard_read` refuses an inactive box: the tip offers no paste there.
+                let copied = [("Value".into(), Tag::Int(6)), ("Row".into(), Tag::Int(0))];
+                let copied = Tag::Compound(Compound::from(copied));
+                let copied = Compound::from([(entry.spec.clipboard_key.as_str().into(), copied)]);
+                let pastes = |client: &TestClient| {
+                    let host: &dyn Host = client;
+                    let level = host.level(host.dimension()).unwrap();
+                    let told = super::super::board::seen(client, pos);
+                    clipboard_pastes_at(client, level, pos, told, &copied)
+                };
+                assert!(!pastes(&client));
+                super::super::board::values_from_server(&client, &packet(12));
                 assert_eq!(client_value(&client, pos, &entry), 12);
+                assert!(pastes(&client));
                 assert_eq!(
                     entry.pick(client_value(&client, pos, &entry)),
                     Settings { row: 0, value: 6 }
@@ -771,12 +786,34 @@ fn client_predicates_see_the_value_the_server_sent() {
                     client_box_under(&client, pos, Dir::South.offset(), point, false).is_some()
                 );
                 // A value off the spec's grid is clamped and snapped as the server would.
-                super::super::board::values_from_server(&packet(13));
+                super::super::board::values_from_server(&client, &packet(13));
                 assert_eq!(client_value(&client, pos, &entry), 12);
-                super::super::board::values_from_server(&packet(8));
+                super::super::board::values_from_server(&client, &packet(8));
                 assert!(
                     client_box_under(&client, pos, Dir::South.offset(), point, false).is_none()
                 );
+                // Another block at its place has its own value, and one whose block entity is of
+                // another type has none.
+                let mut client = client;
+                super::super::board::values_from_server(&client, &packet(12));
+                client.server.with_entity(pos, OTHER, kind, Compound::new());
+                let entry = board_entry(&client, pos).unwrap();
+                assert_eq!(client_value(&client, pos, &entry), 6);
+                client.server.with_entity(pos, STATE, kind, Compound::new());
+                super::super::board::forget(pos);
+                let entry = board_entry(&client, pos).unwrap();
+                assert_eq!(client_value(&client, pos, &entry), 4);
+                super::super::board::values_from_server(&client, &packet(12));
+                super::super::board::retain(&|_| true);
+                assert_eq!(client_value(&client, pos, &entry), 12);
+                client.server.set_entity_kind(pos, *STRANGE.get().unwrap());
+                assert!(board_entry(&client, pos).is_none());
+                assert!(
+                    client_box_under(&client, pos, Dir::South.offset(), point, false).is_none()
+                );
+                assert!(!pastes(&client));
+                super::super::board::retain(&|_| false);
+                assert_eq!(super::super::board::seen(&client, pos), None);
                 super::super::board::reset();
             });
         },

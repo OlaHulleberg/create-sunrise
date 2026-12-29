@@ -379,6 +379,32 @@ struct Open {
     opened: std::time::Instant,
     /// The screen's size in GUI pixels when last drawn, for clicks.
     size: [f32; 2],
+    /// The entries with names in them: as this client reads them, and as they came.
+    names: Vec<(String, String)>,
+}
+
+impl Open {
+    fn of(host: &dyn ClientHost, mut open: cb::Open) -> Open {
+        let names = read_names(host, &mut open.content);
+        Open {
+            editor: Editor::open(open.content),
+            slot: open.slot,
+            pos: open.pos,
+            dragging: false,
+            opened: std::time::Instant::now(),
+            size: [0.0, 0.0],
+            names,
+        }
+    }
+
+    /// `ClipboardEditPacket`: the pages as they are now.
+    fn edit(self) -> cb::Edit {
+        cb::Edit {
+            slot: self.slot,
+            pos: self.pos,
+            content: with_names(self.editor.close(), &self.names),
+        }
+    }
 }
 
 /// What the client does at its next tick, the screen hooks having only a read-only client.
@@ -406,35 +432,46 @@ pub(super) fn server_message(host: &mut dyn ClientHost, channel: &str, data: &[u
     let Some(open) = cb::Open::decode(data) else {
         return true;
     };
+    let open = Open::of(host, open);
     // `ScreenOpener.open`: the screen before closes first (and sends its pages).
     if let Some(old) = OPEN.with_borrow_mut(Option::take) {
         send_edit(host, old);
         host.mod_screen_close(MOD);
     }
-    OPEN.with_borrow_mut(|o| {
-        *o = Some(Open {
-            editor: Editor::open(open.content),
-            slot: open.slot,
-            pos: open.pos,
-            dragging: false,
-            opened: std::time::Instant::now(),
-            size: [0.0, 0.0],
-        })
-    });
+    OPEN.set(Some(open));
     if !host.mod_screen_open(MOD) {
         OPEN.with_borrow_mut(|o| *o = None);
     }
     true
 }
 
+/// Puts the names in the entries in this client's language: each entry that had any, then and
+/// before.
+fn read_names(host: &dyn ClientHost, content: &mut Content) -> Vec<(String, String)> {
+    let mut names = Vec::new();
+    for entry in content.pages.iter_mut().flatten() {
+        let read = super::client::read_names(host, &entry.text);
+        if read != entry.text {
+            names.push((read.clone(), std::mem::replace(&mut entry.text, read)));
+        }
+    }
+    names
+}
+
+/// The entries left as they were have their names again, for the next reader.
+fn with_names(content: Option<Content>, names: &[(String, String)]) -> Option<Content> {
+    let mut content = content?;
+    for entry in content.pages.iter_mut().flatten() {
+        if let Some((_, came)) = names.iter().find(|(read, _)| *read == entry.text) {
+            entry.text.clone_from(came);
+        }
+    }
+    Some(content)
+}
+
 /// `removed`: the pages sent to the server (`ClipboardEditPacket`).
 fn send_edit(host: &mut dyn ClientHost, open: Open) {
-    let edit = cb::Edit {
-        slot: open.slot,
-        pos: open.pos,
-        content: open.editor.close(),
-    };
-    net::send_to_server(host, cb::CHANNEL, &edit.encode());
+    net::send_to_server(host, cb::CHANNEL, &open.edit().encode());
 }
 
 /// The waiting close and pages, at the client's tick.
@@ -590,13 +627,37 @@ pub(super) fn screen_closing(host: &dyn ClientHost, screen: &ScreenView<'_>) {
         return;
     }
     if let Some(open) = OPEN.with_borrow_mut(Option::take) {
-        let edit = cb::Edit {
-            slot: open.slot,
-            pos: open.pos,
-            content: open.editor.close(),
-        };
-        LATER.with_borrow_mut(|l| l.send.push(edit));
+        LATER.with_borrow_mut(|l| l.send.push(open.edit()));
     }
+}
+
+/// What the client reads of `content` on its screen, and what it sends as the screen closes.
+#[cfg(test)]
+pub(crate) fn read_and_closed(
+    host: &dyn ClientHost,
+    content: Content,
+) -> (Content, Option<Content>) {
+    let (slot, pos) = (0, None);
+    let open = Open::of(host, cb::Open { slot, pos, content });
+    let read = open.editor.clone().close().unwrap();
+    OPEN.set(Some(open));
+    screen_closing(
+        host,
+        &crate::platform::__private::built::ScreenView {
+            id: "mod",
+            mod_screen: Some(MOD),
+            menu: None,
+            title: None,
+            rect: [0.0; 4],
+            slots: 0,
+            mouse: [0.0; 2],
+            partial_tick: 0.0,
+            regions: &[],
+        }
+        .into(),
+    );
+    let sent = LATER.take().send.pop().unwrap();
+    (read, sent.content)
 }
 
 fn text_argb(draw: &mut dyn DrawContext, s: &str, at: [f32; 2], argb: u32) {

@@ -295,8 +295,14 @@ fn the_rotation_wheel_turns_nothing_in_use() {
     let heads = facing("mechanical_piston_head", ",type=normal");
     let cogs = ["x", "y", "z"].map(|a| &*format!("create:cogwheel[axis={a}]").leak());
     let large = ["x", "y", "z"].map(|a| &*format!("create:large_cogwheel[axis={a}]").leak());
+    let pumps = facing("mechanical_pump", "");
+    let encased = ["x", "y", "z"].map(|a| {
+        &*format!("create:andesite_encased_cogwheel[axis={a},bottom_shaft=false,top_shaft=false]")
+            .leak()
+    });
     let mut states: Vec<(&str, u16)> = Vec::new();
-    for sides in [bearings, poles, heads] {
+    states.extend(encased.into_iter().zip(0..));
+    for sides in [bearings, poles, heads, pumps] {
         states.extend(sides.into_iter().zip(0..));
     }
     for axes in [cogs, large] {
@@ -349,6 +355,27 @@ fn the_rotation_wheel_turns_nothing_in_use() {
             place(s, beside, large[2]);
             let picked = "create:cogwheel axis y";
             asks(s, cogs[0], picked, cogs[1], "a large cog is beside it");
+
+            // Only a cogwheel asks for room (`CogWheelBlock.canSurvive`).
+            for ([from, to], picked, turns) in [
+                (
+                    [pumps[0], pumps[2]],
+                    "create:mechanical_pump facing north",
+                    true,
+                ),
+                (
+                    [encased[0], encased[1]],
+                    "create:andesite_encased_cogwheel axis y",
+                    false,
+                ),
+            ] {
+                place(s, NEAR, from);
+                place(s, beside, large[2]);
+                ask(s, WRENCH, NEAR, picked);
+                assert_eq!(has(s, NEAR, to), turns, "{picked}");
+                clear(s, beside);
+                clear(s, NEAR);
+            }
 
             place(s, NEAR, cogs[0]);
             s.falls.push(s.state(cogs[1]));

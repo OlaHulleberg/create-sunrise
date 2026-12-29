@@ -187,6 +187,9 @@ fn turn(
 fn fits(lv: &ServerLevel<'_>, pos: [i32; 3], next: BlockState) -> bool {
     let cog = with_world(|w| {
         let (block, info) = w.table.get(states::id(next)?)?;
+        if !create_engine::parts::needs_cog_room(block) {
+            return None;
+        }
         let (large, axis) = create_engine::parts::cog(block, info)?;
         Some(w.valid_cog_position(lv.dim, pos, large, axis))
     });

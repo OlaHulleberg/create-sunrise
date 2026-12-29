@@ -144,7 +144,7 @@ fn ring(lv: &mut ServerLevel<'_>, pos: [i32; 3], side: Dir) -> bool {
         super::souls::rung(lv.dim, pos);
         lv.block_sound("create:haunted_bell_use", pos, 4.0, 1.0);
     } else {
-        lv.block_sound("create:peculiar_bell_use", pos, 1.0, 1.0);
+        lv.block_sound("create:peculiar_bell_use", pos, 2.0, 0.94);
     }
     true
 }

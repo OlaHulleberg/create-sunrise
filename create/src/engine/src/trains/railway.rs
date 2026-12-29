@@ -28,6 +28,9 @@ pub const DEFAULT_STATION_NAME: &str = "Track Station";
 pub struct Railway {
     /// The server's settings, given to each train as they tick.
     pub paces: Paces,
+    /// The trains whose stall was cancelled (`Train.cancelStall`), for the glue to have their
+    /// actors let go too.
+    pub unstalled: Vec<u32>,
     pub(super) assembly_length: AssemblyLength,
     pub tracks: HashMap<Place, TrackShape>,
     /// What other mods' track among them is laid from ([`Railway::lay_track`],
@@ -630,9 +633,13 @@ impl Railway {
                 conductor: t.has_conductor(true) || t.has_conductor(false),
             };
             let probes = std::mem::take(&mut t.probes);
-            let order =
+            // `ScheduleRuntime.tick`: nothing while `train.derailed`.
+            let order = if t.train.derailed {
+                Order::Nothing
+            } else {
                 t.runtime
-                    .tick_with(&schedule, t.train.nav.is_some(), inputs, &probes, known);
+                    .tick_with(&schedule, t.train.nav.is_some(), inputs, &probes, known)
+            };
             t.probes = probes;
             // Whoever holds the throttle drives, also with the schedule resumed by somebody else: it
             // looks for its way once they let go. (Create's sets off each tick and pulls against them.)
@@ -1251,6 +1258,50 @@ mod tests {
             ensure(&mut r);
             assert_eq!(r.trains[a].train.off_track(), crashed);
         }
+    }
+
+    /// `ScheduleRuntime.tick`: nothing `if (train.derailed)`.
+    #[test]
+    fn a_derailed_train_s_schedule_rests_and_goes_on_once_it_is_back() {
+        use crate::schedule::{Entry, Schedule, State};
+        let mut r = straight(600);
+        for (x, name) in [(300, "Near"), (500, "Far")] {
+            r.add_station(at([x, 64, 1]));
+            r.stations.insert(at([x, 64, 1]), name.into());
+        }
+        ensure(&mut r);
+        let a = assemble(&mut r, &[[20, 64, 0]], EAST);
+        r.trains[a].conductors = vec![[true, true]];
+        let schedule = Schedule {
+            entries: vec![Entry::station("Near", Vec::new())],
+            cyclic: false,
+            saved_progress: 0,
+        };
+        r.trains[a].set_schedule(schedule, false);
+        let mut events = Vec::new();
+        for _ in 0..60 {
+            r.tick(&mut events);
+        }
+        assert_eq!(r.trains[a].runtime.state, State::InTransit);
+        assert!(r.trains[a].train.derail_by_stress(5.0));
+        for _ in 0..300 {
+            if r.trains[a].train.speed == 0.0 {
+                break;
+            }
+            r.tick(&mut events);
+        }
+        let rested = r.trains[a].runtime.clone();
+        for _ in 0..200 {
+            r.tick(&mut events);
+        }
+        assert_eq!(r.trains[a].runtime, rested);
+        let id = r.trains[a].id;
+        assert!(r.relocate(id, at([40, 64, 0]), EAST));
+        let arrives = (0..2000).any(|_| {
+            r.tick(&mut events);
+            r.trains[a].train.at_station == Some(at([300, 64, 1]))
+        });
+        assert!(arrives);
     }
 
     #[test]
