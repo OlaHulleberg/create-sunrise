@@ -259,7 +259,7 @@ pub enum SpeedLevel {
 }
 
 /// How far a part turns what it drives before it stops (`SequenceContext.fromGearshift`): Create's
-/// bearings (an angle), pistons, pulleys, elevators and gantry carriages (a distance) stop there
+/// bearings (an angle), pistons, rope pulleys and gantry carriages (a distance) stop there
 /// exactly, rather than wherever they are when the part stops.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]

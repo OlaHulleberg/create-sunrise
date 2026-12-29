@@ -515,6 +515,13 @@ handle does; a second one turns as long without a sequence. In single player and
 
 Not played: an elevator, an overstressed turn, a handle on a contraption.
 
+**After review** (branch `fix/part-sequence-end`): a part that gave a sequence and then gives none no longer keeps the old one: after a turn of
+45 degrees a plain run of 40 ticks (384 degrees) runs on, where the bearing stopped after 45 before. Played in survival with 20 health and
+no effects, in single player and on a dedicated server with a joined client. In the review of the first branch also: two handles on one
+network, a turn overstressed on the way (the handle's ticks go on meanwhile, so it ends short), a handle carried by a piston, 150 ms delay
+(server), and an elevator (in creative), which takes no sequence, as in Create. Create's valve handle and sequenced gearshift turn as on
+main. Not played: schematics and blueprints, a world of 0.2.12.
+
 ## Addon API: track types (branch `feat/api-track-types`), in game on Dev `814d486`
 
 A track material names its type and a bogey the types it runs on and looks for its way over (`TrackMaterial.trackType`,

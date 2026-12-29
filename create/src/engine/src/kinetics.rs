@@ -1285,6 +1285,14 @@ impl Kinetics {
         if old.generated != part.generated || (old.capacity == 0.0 && part.capacity != 0.0) {
             self.addon_generated.push(pos);
         }
+        if old.context == SequenceContextSource::Owned
+            && part.context == SequenceContextSource::Inherited
+        {
+            // Its own sequence is gone: `copySequenceContextFrom` its source, if it has one.
+            let source = self.resolve_source(self.nodes[id as usize].state.source);
+            self.nodes[id as usize].state.seq =
+                source.and_then(|source| self.nodes[source as usize].state.seq);
+        }
         let figures = |p: Part| Part {
             generated: 0.0,
             capacity: 0.0,
