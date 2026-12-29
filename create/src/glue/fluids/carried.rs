@@ -20,6 +20,8 @@ const DRAIN: &str = "DrainTank";
 const DRAIN_ITEM: &str = "DrainHeld";
 const PIPE_FILTER: &str = "PipeFilter";
 const CREATIVE: &str = "CreativeFluid";
+/// Kept only for a creative tank whose windows are off.
+const CREATIVE_WINDOW: &str = "CreativeWindow";
 
 /// A tank's fluid and amount under `key` (a potion's key beside it: `super::put_fluid_keys`).
 fn put_tank(out: &mut Compound, key: &str, f: Option<(Fluid, u32)>) {
@@ -86,6 +88,9 @@ pub(super) fn carry_out(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, out: 
                 if let Some(Some(f)) = d.plumbing.creative.get(&pos).copied() {
                     let code = put_fluid(out, CREATIVE, Some(f));
                     out.insert(CREATIVE.into(), Tag::Int(code));
+                }
+                if d.creative_tanks.get(pos).is_some_and(|(_, m)| !m.window) {
+                    out.insert(CREATIVE_WINDOW.into(), Tag::Byte(0));
                 }
             }
             Block::HosePulley => {
@@ -169,6 +174,9 @@ pub(super) fn carry_in(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, data: 
         Block::CreativeFluidTank => {
             if let fluid @ Some(_) = creative_fluid(data) {
                 with_world(|w| w.read_creative_tank(dim, pos, fluid, None));
+            }
+            if data.contains_key(&CREATIVE_WINDOW.into()) {
+                with_world(|w| w.read_creative_window(dim, pos, false));
             }
         }
         Block::HosePulley => {
@@ -349,6 +357,92 @@ mod tests {
                         assert_eq!(hose(at), Some((2.25, tank)), "{name} refused");
                         s.place(at, AIR);
                         with_world(|w| w.apply_block_change(0, at, pulley, air, false));
+                    }
+                });
+            },
+        );
+    }
+
+    /// `FluidTankBlockEntity.write`'s `Window` and the fluid ride with a creative tank, whichever
+    /// comes first where it lands: the notice of its blocks or what they held.
+    #[test]
+    fn a_creative_tank_rides_with_its_windows_and_fluid() {
+        use crate::glue::contraptions::actors;
+        use crate::glue::states;
+        use crate::glue::trains::test_server::{AIR, TestServer, isolated_assembly};
+        isolated_assembly(
+            "glue::fluids::carried::tests::a_creative_tank_rides_with_its_windows_and_fluid",
+            || {
+                const TANK: &str = "create:creative_fluid_tank[bottom=true,shape=window,top=true]";
+                const KEY: [i32; 3] = [1, 70, 1];
+                const SQUARE: [[i32; 3]; 4] = [[0, 0, 0], [1, 0, 0], [0, 0, 1], [1, 0, 1]];
+                let (mut s, world) = TestServer::with_create(&[(TANK, 0)], &[]);
+                crate::glue::world::with_test_world(world, || {
+                    crate::glue::world::note_level(s.level().level, 0);
+                    let [air, tank] = [AIR, TANK].map(|n| states::id_or_none(s.state(n)));
+                    let formed = |p: [i32; 3]| {
+                        with_world(|w| {
+                            w.tick_fluid_entities(0, |_| None);
+                            let (c, m) = w.creative_tank(0, p)?;
+                            Some((c, m.width, m.window, m.tank.fluid))
+                        })
+                        .flatten()
+                    };
+                    for window in [false, true] {
+                        for told_first in [false, true] {
+                            let from = SQUARE.map(|o| [4 + o[0], 64, 4 + o[2]]);
+                            let to = |o: [i32; 3]| [9 + o[0], 64 + o[1], 4 + o[2]];
+                            for p in from {
+                                s.place(p, TANK);
+                                with_world(|w| w.apply_block_change(0, p, air, tank, false));
+                            }
+                            formed(from[0]);
+                            with_world(|w| {
+                                w.read_creative_tank(0, from[0], Some(Fluid::Lava), None);
+                                w.read_creative_window(0, from[0], window);
+                            });
+                            let was = (from[0], 2, window, Some(Fluid::Lava));
+                            assert_eq!(formed(from[3]), Some(was));
+
+                            let blocks = SQUARE.map(|o| (o, 0));
+                            actors::carry_storage(&mut s.level(), KEY, from[0], &blocks);
+                            for p in from {
+                                s.place(p, AIR);
+                                with_world(|w| w.apply_block_change(0, p, tank, air, false));
+                            }
+                            let saved = actors::storage_to_nbt(&s.level(), KEY);
+                            actors::storage_from_nbt(&s.level(), KEY, saved.as_ref());
+                            let shown = actors::shown_entities(&s.level(), KEY);
+                            for o in SQUARE {
+                                let of = shown[&o].get(&"CreateVault".into());
+                                let told = Tag::IntArray(from[0].to_vec());
+                                assert_eq!(of, Some(&told), "clients join it by its controller");
+                            }
+
+                            for o in SQUARE {
+                                s.place(to(o), TANK);
+                            }
+                            let tell = || {
+                                for o in SQUARE {
+                                    with_world(|w| {
+                                        w.apply_block_change(0, to(o), air, tank, false);
+                                    });
+                                }
+                            };
+                            if told_first {
+                                tell();
+                            }
+                            actors::release_storage(&mut s.level(), KEY, to, |_| true);
+                            if !told_first {
+                                tell();
+                            }
+                            let lands = (to(SQUARE[0]), 2, window, Some(Fluid::Lava));
+                            assert_eq!(formed(to(SQUARE[3])), Some(lands), "{told_first}");
+                            for o in SQUARE {
+                                s.place(to(o), AIR);
+                                with_world(|w| w.apply_block_change(0, to(o), tank, air, false));
+                            }
+                        }
                     }
                 });
             },

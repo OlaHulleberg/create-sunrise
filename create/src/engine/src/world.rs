@@ -2415,6 +2415,7 @@ impl CreateWorld {
         }
         let d = &mut self.dims[dim];
         if block == Block::CreativeFluidTank && !d.creative_tanks.parts.contains_key(&pos) {
+            d.plumbing.creative_windows.remove(&pos);
             let fluid = d.plumbing.creative.get(&pos).copied().flatten();
             let saved = d.creative_tank_saved.remove(&pos).map(|mut m| {
                 m.tank.fluid = fluid;
@@ -2981,6 +2982,10 @@ impl CreateWorld {
             self.creative_tanks_touched(dim, true);
             if let Some(fluid) = staged {
                 self.set_creative_fluid(dim, pos, fluid);
+            }
+            let window = self.dims[dim].plumbing.creative_windows.remove(&pos);
+            if let Some(window) = window.filter(|_| is_creative) {
+                self.read_creative_window(dim, pos, window);
             }
         }
         // Track, a station or a signal gone (placed ones are added by `place`).
@@ -6597,12 +6602,14 @@ impl CreateWorld {
     }
 
     /// `FluidTankBlockEntity.read` of a placed creative tank's `Window`: the tank it leads shows
-    /// its windows or hides them.
+    /// its windows or hides them. One not found yet takes it when it is.
     pub fn read_creative_window(&mut self, dim: usize, pos: [i32; 3], window: bool) {
         let d = &mut self.dims[dim];
-        if let Some(part) = d.creative_tanks.parts.get_mut(&pos) {
-            part.window = window;
-        }
+        let Some(part) = d.creative_tanks.parts.get_mut(&pos) else {
+            d.plumbing.creative_windows.insert(pos, window);
+            return;
+        };
+        part.window = window;
         if let Some(m) = d.creative_tanks.multis.get_mut(&pos)
             && m.window != window
         {
