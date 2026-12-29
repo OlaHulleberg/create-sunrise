@@ -131,9 +131,10 @@ impl std::error::Error for ActsAsError {}
 #[derive(Clone, Debug, Default)]
 #[non_exhaustive]
 pub struct AliasOptions {
-    /// Keep the standing block's own block-entity renderer instead of Create's draws.
-    /// Create still supplies render bounds, kinetic update tags, overstress effects and sound
-    /// scapes, and draws its parts when the block rides a contraption or train.
+    /// Keep the block's own block-entity renderer instead of Create's draws, standing and on a
+    /// moving structure. Create still supplies render bounds, kinetic update tags, overstress
+    /// effects and sound scapes, and still draws a block whose movement draws it in Create (a
+    /// drill, a saw) as it moves.
     pub keep_own_renderer: bool,
     /// Block id to write instead of Create's default block when Create uncases or converts the
     /// block with a wrench (supported for encased shafts, encased cogwheels, encased large
@@ -166,7 +167,8 @@ impl AliasOptions {
         Self::default()
     }
 
-    /// Keep the standing block's own block-entity renderer instead of Create's draws.
+    /// Keep the block's own block-entity renderer instead of Create's draws, standing and on a
+    /// moving structure.
     pub fn keep_own_renderer(mut self) -> Self {
         self.keep_own_renderer = true;
         self
