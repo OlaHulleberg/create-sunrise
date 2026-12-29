@@ -19,7 +19,11 @@ pub use state::{SavedKineticState, SavedNetwork};
 
 use crate::block_entity_order::{BlockEntityOrder, View};
 use crate::pos::{saturating_add as add, saturating_sub as sub};
-use std::collections::{HashMap, HashSet};
+
+/// Maps whose order is the same in every run: Java's walk theirs by identity hash.
+type HashMap<K, V> = std::collections::HashMap<K, V, SameOrder>;
+type HashSet<T> = std::collections::HashSet<T, SameOrder>;
+type SameOrder = std::hash::BuildHasherDefault<std::hash::DefaultHasher>;
 
 /// What a server's settings say of every network (`CKinetics`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -643,7 +647,7 @@ pub struct Kinetics {
     /// A column came since `open` was looked at.
     columns_came: bool,
     changed: Vec<u32>,
-    saved_dirty: HashSet<[i32; 3]>,
+    saved_dirty: std::collections::HashSet<[i32; 3]>,
     /// What the parts read since the journal was last taken have in their block entities.
     restored: HashMap<[i32; 3], SavedKineticState>,
     pending_events: Vec<Event>,
@@ -738,7 +742,7 @@ impl Kinetics {
     }
 
     /// Positions whose persistent kinetic fields changed, without scanning idle parts.
-    pub fn take_saved_changes(&mut self) -> HashSet<[i32; 3]> {
+    pub fn take_saved_changes(&mut self) -> std::collections::HashSet<[i32; 3]> {
         std::mem::take(&mut self.saved_dirty)
     }
 
@@ -2035,6 +2039,35 @@ impl Kinetics {
         began
     }
 
+    /// The node of the part at `pos`.
+    pub(crate) fn node_at(&self, pos: [i32; 3]) -> Option<u32> {
+        self.at.get(&pos).copied()
+    }
+
+    /// `KineticBlockEntity.tick` of the part `id` at `pos` when it changes nothing there or in
+    /// another, which is done with here. False, and nothing done, when it may.
+    pub(crate) fn tick_idle(&mut self, id: u32, pos: [i32; 3]) -> bool {
+        let waits = !self.came.is_empty()
+            || self.networks.has_dirty() && self.networks.is_entity_dirty(id, &self.nodes)
+            || !self.speed_notifications.is_empty();
+        let n = &mut self.nodes[id as usize];
+        if waits
+            || !n.live
+            || n.pos != pos
+            || n.load_origin == LoadOrigin::Legacy
+            || n.addon_unsaved
+            || n.state.lifecycle.is_new()
+            || n.state.update_speed
+            || n.state.validate_pending
+            || n.state.reactivate_source
+            || n.state.chain_signal.is_some()
+        {
+            return false;
+        }
+        n.state.lifecycle = state::Lifecycle::Ticked(self.base_pass + 1);
+        true
+    }
+
     /// The rest of the base ticks [`Kinetics::begin_registered_base`] began.
     pub fn finish_registered_base(&mut self) {
         let mut events = Vec::new();
@@ -2247,7 +2280,7 @@ impl Kinetics {
         let mut stats = SolveStats::default();
         self.walking = false;
         self.base_pass += 1;
-        let mut touched_nets = HashSet::new();
+        let mut touched_nets = HashSet::default();
         let mut changed = std::mem::take(&mut self.changed);
         for &id in &changed {
             let n = &mut self.nodes[id as usize];

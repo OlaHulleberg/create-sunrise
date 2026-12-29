@@ -4,7 +4,7 @@
 //! something changed.
 
 use crate::Block;
-use crate::block_entity_order::{BlockEntityOrder, View, Walk};
+use crate::block_entity_order::{BlockEntityOrder, Idle, Segments, View, Walk};
 use crate::config::{Server, Stress};
 use crate::kinetics::{Event, Kinetics, SolveStats};
 use crate::parts::{Settings, StateInfo, is_generating, is_kinetic, parts, parts_with};
@@ -12,7 +12,48 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 fn entity_view(block: Block) -> Option<View> {
-    matches!(block, Block::Chute | Block::SmartChute).then_some(View::Chute)
+    match block {
+        Block::Chute | Block::SmartChute => Some(View::Chute),
+        Block::FluidPipe
+        | Block::EncasedFluidPipe
+        | Block::GlassFluidPipe
+        | Block::SmartFluidPipe
+        | Block::FluidValve
+        | Block::MechanicalPump => Some(View::Pipe),
+        _ => None,
+    }
+}
+
+/// Kinetic blocks whose block entity does nothing at its turn past `KineticBlockEntity.tick`
+/// ([`BlockEntityTicks::turn`]); a belt's segment, unless it is the controller.
+fn only_turns(block: Block) -> bool {
+    matches!(
+        block,
+        Block::Belt
+            | Block::Shaft
+            | Block::AndesiteEncasedShaft
+            | Block::BrassEncasedShaft
+            | Block::MetalGirderEncasedShaft
+            | Block::PoweredShaft
+            | Block::GantryShaft
+            | Block::Cogwheel
+            | Block::LargeCogwheel
+            | Block::AndesiteEncasedCogwheel
+            | Block::BrassEncasedCogwheel
+            | Block::AndesiteEncasedLargeCogwheel
+            | Block::BrassEncasedLargeCogwheel
+            | Block::Gearbox
+            | Block::Gearshift
+            | Block::Clutch
+            | Block::EncasedChainDrive
+            | Block::AdjustableChainGearshift
+            | Block::ChainConveyor
+            | Block::RotationSpeedController
+            | Block::CreativeMotor
+            | Block::Flywheel
+            | Block::Speedometer
+            | Block::Stressometer
+    )
 }
 
 /// Whether Create keeps the block entity when `old` is replaced by `new`: the same block, or one
@@ -259,7 +300,7 @@ pub struct Dimension {
     pub press_changes: Vec<[i32; 3]>,
     /// Belts by controller, and each segment's controller.
     pub belts: HashMap<[i32; 3], Belt>,
-    pub belt_of: HashMap<[i32; 3], [i32; 3]>,
+    pub belt_of: Segments<[i32; 3]>,
     /// Belts whose items or shape clients must see again.
     pub belt_changes: Vec<[i32; 3]>,
     /// Controllers whose persisted inventory changed since publication.
@@ -295,7 +336,7 @@ pub struct Dimension {
     /// Segments whose `beltLength` is not 0 with no belt formed here: restored before the rest
     /// of their saved chain, or left standing when part of it unloaded. `BeltBlockEntity.tick`
     /// runs no `initBelt` for them.
-    belt_waiting: std::collections::HashSet<[i32; 3]>,
+    belt_waiting: Segments<()>,
     /// The cells a landing could not write, for each belt segment it wrote, until the segment's
     /// first `initBelt`: the blocks `Contraption.addBlocksToWorld` skips, never belts.
     belt_landed: HashMap<[i32; 3], std::sync::Arc<std::collections::HashSet<[i32; 3]>>>,
@@ -1536,11 +1577,15 @@ impl BlockEntityTicks {
                         world.dims[self.dim].kinetics.level_walked();
                         return None;
                     };
+                    if world.dims[self.dim].tick_idle(&self.entities, p) {
+                        continue;
+                    }
                     let state = world.dims[self.dim].states.get(&p).copied();
                     if state.is_none() && !world.dims[self.dim].kinetics.has_part(p) {
                         continue;
                     }
-                    if state.and_then(|s| world.table.get(s)).map(|(b, _)| b) == Some(Block::Belt) {
+                    let block = state.and_then(|s| world.table.get(s)).map(|(b, _)| b);
+                    if block == Some(Block::Belt) {
                         // `BeltBlockEntity.tick` runs `initBelt` before its `super.tick()`.
                         let ejected = world.dims[self.dim].belt_drops.len();
                         if let Some(at) = world.init_belt(self.dim, p) {
@@ -1552,6 +1597,9 @@ impl BlockEntityTicks {
                             self.resume = Some((p, Stage::Initialized));
                             return Some(EntityTurn::BeltEjected);
                         }
+                    }
+                    if block.is_some_and(only_turns) {
+                        world.dims[self.dim].note_idle(&self.entities, p, block);
                     }
                     (p, Stage::Kinetic)
                 }
@@ -1844,6 +1892,34 @@ pub fn dimension_index(id: &str) -> Option<usize> {
 }
 
 impl Dimension {
+    /// Notes the kinetic entity the walk is at, one of those that [`only_turns`], so that its next
+    /// turns are taken by [`Self::tick_idle`].
+    fn note_idle(&mut self, walk: &Walk, pos: [i32; 3], block: Option<Block>) {
+        let carried = self.belt_of.get(&pos).is_some_and(|c| *c != pos)
+            && !self.belt_waiting.contains_key(&pos)
+            && !self.belts.contains_key(&pos);
+        let belts = (block == Some(Block::Belt)).then(|| self.belt_segments_changed());
+        let idle = self.kinetics.node_at(pos).map(|node| Idle { node, belts });
+        self.block_entities
+            .note_idle(walk, idle.filter(|_| belts.is_none() || carried));
+    }
+
+    fn belt_segments_changed(&self) -> u64 {
+        self.belt_of.changes() + self.belt_waiting.changes()
+    }
+
+    /// The whole turn of the entity the walk is at when nothing comes of it: a shaft, a cogwheel or
+    /// a segment its belt carries along, with nothing new in its network. False, and nothing done,
+    /// when something may.
+    fn tick_idle(&mut self, walk: &Walk, pos: [i32; 3]) -> bool {
+        self.crusher_checks.is_empty()
+            && self.block_entities.idle(walk).is_some_and(|idle| {
+                idle.belts
+                    .is_none_or(|at| at == self.belt_segments_changed())
+                    && self.kinetics.tick_idle(idle.node, pos)
+            })
+    }
+
     /// The server's settings, for what of them the level's parts keep.
     fn configure(&mut self, config: &Arc<Server>) {
         self.config = config.clone();
@@ -4045,7 +4121,7 @@ impl CreateWorld {
             d.belt_saved
                 .retain(|p, _| (p[0] >> 4, p[2] >> 4) != (cx, cz));
             d.belt_waiting
-                .retain(|p| (p[0] >> 4, p[2] >> 4) != (cx, cz));
+                .retain(|p, _| (p[0] >> 4, p[2] >> 4) != (cx, cz));
             d.belt_cuts
                 .retain(|(cut, _)| (cut[0] >> 4, cut[2] >> 4) != (cx, cz));
             d.belt_stale
@@ -4076,7 +4152,7 @@ impl CreateWorld {
                         }
                         d.belt_of.remove(p);
                         if (p[0] >> 4, p[2] >> 4) != (cx, cz) {
-                            d.belt_waiting.insert(*p);
+                            d.belt_waiting.insert(*p, ());
                             d.belt_stale.entry(*p).or_insert(crate::belt::SavedSegment {
                                 controller: c,
                                 index: index as i32,
@@ -4105,7 +4181,7 @@ impl CreateWorld {
                 }
                 let stays = (c[0] >> 4, c[2] >> 4) != (cx, cz);
                 if !stays && stale.contains_key(p) {
-                    waiting.insert(*p);
+                    waiting.insert(*p, ());
                 }
                 stays
             });
@@ -5770,7 +5846,7 @@ impl CreateWorld {
     /// `super.tick()` ([`BlockEntityTicks`]). The cell to break with its drops
     /// (`world.destroyBlock(pos, true)`), for the host.
     fn init_belt(&mut self, dim: usize, pos: [i32; 3]) -> Option<[i32; 3]> {
-        if self.dims[dim].belt_waiting.contains(&pos) {
+        if self.dims[dim].belt_waiting.contains_key(&pos) {
             if !self.saved_too_short(dim, pos) {
                 return None;
             }
@@ -6321,7 +6397,7 @@ impl CreateWorld {
             d.belt_of.insert(pos, saved.controller);
         } else if !formed {
             d.belt_of.remove(&pos);
-            d.belt_waiting.insert(pos);
+            d.belt_waiting.insert(pos, ());
         }
         if !formed {
             d.belt_stale.insert(pos, saved);
@@ -6381,10 +6457,10 @@ impl CreateWorld {
         let d = &mut self.dims[dim];
         for (index, p) in chain.iter().enumerate() {
             // A segment whose own block entity names another controller keeps it.
-            let own = if d.belt_waiting.contains(p) {
+            let own = if d.belt_waiting.contains_key(p) {
                 d.belt_stale.get(p).map_or(controller, |s| s.controller)
             } else {
-                *d.belt_of.entry(*p).or_insert(controller)
+                d.belt_of.get(p).copied().unwrap_or(controller)
             };
             if own != controller {
                 continue;
@@ -9071,25 +9147,11 @@ impl CreateWorld {
 
     /// Pipe behaviours tick in Level.blockEntityTickers registration order.
     pub fn fluid_transport_positions(&self, dim: usize) -> Vec<[i32; 3]> {
-        let d = &self.dims[dim];
-        let mut walk = d.block_entities.walk(View::All);
-        let mut out = Vec::new();
-        while let Some(pos) = walk.next(&d.block_entities) {
-            if self.block_at(dim, pos).is_some_and(|b| {
-                matches!(
-                    b,
-                    Block::FluidPipe
-                        | Block::EncasedFluidPipe
-                        | Block::GlassFluidPipe
-                        | Block::SmartFluidPipe
-                        | Block::FluidValve
-                        | Block::MechanicalPump
-                )
-            }) {
-                out.push(pos);
-            }
-        }
-        out
+        let order = &self.dims[dim].block_entities;
+        let mut walk = order.walk(View::Pipe);
+        std::iter::from_fn(|| walk.next(order))
+            .filter(|pos| self.block_at(dim, *pos).and_then(entity_view) == Some(View::Pipe))
+            .collect()
     }
 
     /// A valve, smart pipe, hose pulley, creative tank, whistle or extension placed, loaded or
@@ -10608,6 +10670,194 @@ mod tests {
         assert_eq!(chain.first(), Some(&at));
         assert_eq!(chain.last(), Some(&[29_999_999, 2031, -29_999_001]));
         assert!(d.kinetics.has_part(at));
+    }
+
+    /// Passing over the shafts, cogwheels and segments with nothing to do changes nothing: two
+    /// worlds are built up, cut, turned, stopped, unloaded and loaded alike, and one of them looks
+    /// at every block entity in full in each tick.
+    #[test]
+    fn a_walk_that_passes_over_idle_entities_ends_as_a_full_one() {
+        const AREA: i32 = 20;
+        let states = || {
+            let axis = |name, axis| (name, vec![("axis", axis)]);
+            let belt = |part| {
+                let facing = ("facing", "south");
+                let props = vec![facing, ("slope", "horizontal"), ("part", part)];
+                ("create:belt", props)
+            };
+            let names = [
+                ("create:creative_motor", vec![("facing", "east")]),
+                belt("start"),
+                belt("middle"),
+                belt("end"),
+                axis("create:shaft", "x"),
+                axis("create:shaft", "z"),
+                axis("create:cogwheel", "x"),
+                axis("create:large_cogwheel", "x"),
+                axis("create:gearbox", "y"),
+            ];
+            let table = StateTable::new(10, names.iter().map(|(n, p)| (*n, p.iter().copied())));
+            let mut w = near_columns_loaded(CreateWorld::new(table));
+            w.column_loaded(0, 0, 2);
+            w
+        };
+        let set = |w: &mut CreateWorld, at, new| {
+            let old = w.dims[0].states.get(&at).copied().unwrap_or(0);
+            if old != new {
+                w.block_changed(0, at, old, new);
+            }
+        };
+        let walk = |w: &mut CreateWorld, now| {
+            let mut log = Vec::new();
+            let mut turns = w.block_entity_ticks(0, now);
+            while let Some(turn) = turns.next(w) {
+                log.push(format!("{turn:?}"));
+                match turn {
+                    EntityTurn::DestroyBelt(at) => set(w, at, 0),
+                    EntityTurn::Breaks(events) => {
+                        for event in events {
+                            if let Event::Break { pos } = event {
+                                set(w, pos, 0);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                crate::belt::break_cascade(&mut BeltBreakGround(
+                    w,
+                    |w: &mut CreateWorld, b: BeltBreak| set(w, b.pos, 0),
+                ));
+            }
+            let mut events = Vec::new();
+            w.tick(0, &mut events);
+            log.push(format!("{events:?}"));
+            for event in events {
+                if let Event::Break { pos } = event {
+                    set(w, pos, 0);
+                }
+            }
+            log
+        };
+        let (mut seed, mut passed, mut turning) = (7_u64, 0, 0);
+        let mut random = |n: i32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as i32
+        };
+        for _ in 0..60 {
+            let mut worlds = [states(), states()];
+            for now in 0..160 {
+                let kind = random(12);
+                let at = [random(5), 8 + random(2), random(AREA)];
+                let (length, state) = (2 + random(12), 14 + random(5) as u32);
+                let rpm = [0.0, 16.0, -32.0, 256.0][random(4) as usize];
+                for w in &mut worlds {
+                    match kind {
+                        0..=2 => {
+                            for i in 0..length {
+                                let part = if i == 0 {
+                                    BELT_START
+                                } else if i == length - 1 {
+                                    BELT_END
+                                } else {
+                                    BELT_MIDDLE
+                                };
+                                set(w, [at[0], at[1], at[2] + i], part);
+                            }
+                        }
+                        3 | 4 => {
+                            set(w, at, 10);
+                            w.set_motor(0, at, rpm);
+                        }
+                        5 | 6 => set(w, at, state),
+                        7 => set(w, at, 0),
+                        8 if w.state_at(0, at) == Some(10) => {
+                            w.set_motor(0, at, rpm);
+                        }
+                        9 if length < 4 => {
+                            let column = [0, 1, 2][at[2] as usize % 3];
+                            let there: Vec<_> = (w.dims[0].states.iter())
+                                .filter(|(p, _)| (p[0] >> 4, p[2] >> 4) == (0, column))
+                                .map(|(p, s)| (*p, *s))
+                                .collect();
+                            let mut there: Vec<_> = there
+                                .into_iter()
+                                .map(|(p, s)| (p, s, w.saved_belt_segment(0, p)))
+                                .collect();
+                            there.sort_by_key(|(p, ..)| *p);
+                            w.column_unloaded(0, 0, column);
+                            w.column_loaded(0, 0, column);
+                            for (p, s, saved) in there {
+                                w.block_loaded(0, p, s);
+                                if let Some(saved) = saved {
+                                    w.restore_belt_segment(0, p, saved);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                worlds[1].dims[0].block_entities.forget_idle();
+                let logs = worlds.each_mut().map(|w| walk(w, now));
+                assert_eq!(logs[0], logs[1], "tick {now}");
+                let ends = worlds.each_ref().map(|w| {
+                    let d = &w.dims[0];
+                    let mut all: Vec<_> = (d.states.iter())
+                        .map(|(p, s)| {
+                            let kinetics = (w.speed(0, *p), d.kinetics.network(*p));
+                            let belt = (
+                                d.belt_of.get(p).copied(),
+                                d.belts.get(p).map(|b| b.chain.clone()),
+                            );
+                            (*p, *s, kinetics, belt)
+                        })
+                        .collect();
+                    all.sort_by_key(|at| at.0);
+                    all
+                });
+                assert_eq!(ends[0], ends[1], "tick {now}");
+                passed += worlds[0].dims[0].block_entities.idle_count();
+                turning += ends[0]
+                    .iter()
+                    .filter(|p| p.2.0.is_some_and(|s| s != 0.0))
+                    .count();
+            }
+        }
+        assert!(passed > 10_000 && turning > 10_000, "{passed} {turning}");
+    }
+
+    #[test]
+    fn pipes_are_walked_in_the_order_of_all_block_entities() {
+        const PIPES: [&str; 6] = [
+            "create:fluid_pipe",
+            "create:glass_fluid_pipe",
+            "create:encased_fluid_pipe",
+            "create:smart_fluid_pipe",
+            "create:fluid_valve",
+            "create:mechanical_pump",
+        ];
+        let names = PIPES.into_iter().chain(["create:shaft", "create:chute"]);
+        let mut w = near_columns_loaded(CreateWorld::new(StateTable::new(
+            10,
+            names.map(|name| (name, None::<(&str, &str)>.into_iter())),
+        )));
+        let mut now = [0; 24];
+        for step in 0..200_u32 {
+            let x = (step * 7 % 24) as usize;
+            let next = [10, 16, 13, 0, 11, 15, 17, 14, 12][(step * 5 % 9) as usize];
+            w.block_changed(0, [x as i32, 8, 0], now[x], next);
+            now[x] = next;
+            let mut walk = w.dims[0].block_entities.walk(View::All);
+            let all: Vec<_> = std::iter::from_fn(|| walk.next(&w.dims[0].block_entities))
+                .filter(|p| (10..16).contains(&now[p[0] as usize]))
+                .collect();
+            assert_eq!(
+                all.len(),
+                now.iter().filter(|s| (10..16).contains(*s)).count()
+            );
+            assert_eq!(w.fluid_transport_positions(0), all);
+        }
     }
 
     /// The block entity walk as a host takes it: `initBelt`'s destroys break the cell (the
