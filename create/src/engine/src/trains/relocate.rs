@@ -100,9 +100,7 @@ impl Railway {
         train.at_station = None;
         train.manual = None;
         train.reserved.clear();
-        // `cancelStall`.
-        train.stalled = false;
-        train.speed_before_stall = None;
+        train.cancel_stall();
         // Back on the track (`train.derailed = false`, `train.graph = graph`).
         train.bound = true;
         train.derailed = false;
@@ -113,6 +111,7 @@ impl Railway {
         train.status.successful_migration();
         t.runtime.interrupted();
         t.fresh = true;
+        self.unstalled.push(id);
         self.signals_dirty = true;
         // `collectInitiallyOccupiedSignalBlocks`.
         self.occupy_observers(|t| t.id == id);
@@ -267,6 +266,20 @@ mod tests {
         let a = assemble(&mut r, &[[8, 64, 0], [4, 64, 0]], EAST);
         assert!(!r.relocate(r.trains[a].id, at([37, 64, 0]), EAST));
         assert!(r.relocate(r.trains[a].id, at([30, 64, 0]), EAST));
+    }
+
+    #[test]
+    fn a_stalled_train_relocates_and_its_actors_are_to_let_go() {
+        let mut r = straight(100);
+        r.ensure(std::iter::once((0, &Curves::default())));
+        let a = assemble(&mut r, &[[8, 64, 0]], EAST);
+        let id = r.trains[a].id;
+        r.trains[a].train.stalled = true;
+        r.trains[a].train.speed_before_stall = Some(0.7);
+        assert!(r.relocate(id, at([40, 64, 0]), EAST));
+        let t = &r.trains[a].train;
+        assert_eq!((t.stalled, t.speed_before_stall), (false, None));
+        assert_eq!(r.unstalled, [id]);
     }
 
     #[test]

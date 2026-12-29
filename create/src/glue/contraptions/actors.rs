@@ -4139,16 +4139,21 @@ fn stop_actors(lv: &mut ServerLevel<'_>, key: [i32; 3], list: &mut [Actor]) {
         super::addon::stop(lv, key, a);
         let mut effects = Vec::new();
         a.stop(&mut effects);
-        for e in effects {
-            match e {
-                Effect::Crack(p, stage) => {
-                    lv.level
-                        .set_break_progress(&mut *lv.host, a.breaker_id, p, stage);
-                }
-                Effect::ContactLeft(p) => contact_left(lv, p),
-                Effect::Toll(p, bell) => toll(lv, p, bell),
-                _ => {}
+        leave_off(lv, a.breaker_id, effects);
+    }
+}
+
+/// What the actor `breaker` leaves in the world as it stops or is let go of.
+fn leave_off(lv: &mut ServerLevel<'_>, breaker: i32, effects: Vec<Effect>) {
+    for e in effects {
+        match e {
+            Effect::Crack(p, stage) => {
+                lv.level
+                    .set_break_progress(&mut *lv.host, breaker, p, stage);
             }
+            Effect::ContactLeft(p) => contact_left(lv, p),
+            Effect::Toll(p, bell) => toll(lv, p, bell),
+            _ => {}
         }
     }
 }
@@ -4507,7 +4512,7 @@ fn collect_at(
         at,
         [m[0] * scale, (m[1] + 0.5) * scale, m[2] * scale],
         stack,
-        10,
+        0,
     );
 }
 
@@ -4643,6 +4648,18 @@ pub(crate) fn stop_with(
     with_blocks_lent(dim, key, blocks, carried, |carried| stop(lv, key, carried)).1
 }
 
+/// `Train.cancelStall` for the actors of the carriage under `key`: none holds it any more, and
+/// what they were breaking is left as it was.
+pub(crate) fn cancel_stall(lv: &mut ServerLevel<'_>, key: [i32; 3], carried: &mut Carried) {
+    for a in &mut carried.actors {
+        let mut effects = Vec::new();
+        a.cancel_stall(&mut effects);
+        leave_off(lv, a.breaker_id, effects);
+    }
+    cancel_deployers(lv, key, carried);
+    carried.stalled = false;
+}
+
 /// `DeployerMovementBehaviour.cancelStall` as contraption `key` stops: what its deployers'
 /// fake players were breaking is left as it was, their cracks gone.
 fn cancel_deployers(lv: &mut ServerLevel<'_>, key: [i32; 3], carried: &Carried) {
@@ -4734,7 +4751,7 @@ fn reached(lv: &ServerLevel<'_>, p: [i32; 3]) -> Option<(String, Props, actors::
         lv.state_in_tag(state, "minecraft:flowers") || lv.state_in_tag(state, "minecraft:saplings");
     let age = prop(&props, "age")
         .and_then(|v| v.parse::<u8>().ok())
-        .zip(actors::age_max(&name));
+        .zip(actors::age_max(&name).or_else(|| oldest(&*lv.host, state)));
     let r = actors::Reached {
         plant: actors::plant_of(&name, bush),
         age,
@@ -4774,6 +4791,7 @@ fn tick_each(
     pose: impl Fn(&mut Actor) -> ([f64; 3], Dir),
 ) -> bool {
     let mut stalled = false;
+    let spares = carried.spares();
     for i in 0..carried.actors.len() {
         let mut effects = Vec::new();
         let a = &mut carried.actors[i];
@@ -4799,6 +4817,9 @@ fn tick_each(
             &Reader { lv, key, shared },
             &mut effects,
         );
+        if spares {
+            effects.retain(|e| !matches!(e, Effect::Entities { .. }));
+        }
         if !effects.is_empty() {
             let a = carried.actors[i].clone();
             for e in effects {
@@ -4852,11 +4873,13 @@ fn apply(lv: &mut ServerLevel<'_>, key: [i32; 3], a: &Actor, e: Effect) -> Optio
                         || lv.state_in_tag(s, "minecraft:needs_stone_tool")
                         || lv.state_in_tag(s, "minecraft:needs_diamond_tool")
                 });
-            let shovel = snow
-                .then(|| stack_of(lv, "minecraft:iron_shovel"))
-                .flatten();
-            let drops = break_block(lv, p, shovel.as_ref());
-            for stack in drops {
+            // Snow gives snowballs only to somebody (`LootContextParams.THIS_ENTITY`).
+            let snowballs = snow
+                .then(|| Some((stack_of(lv, "minecraft:iron_shovel")?, plough_player(lv)?)))
+                .flatten()
+                .map(|(shovel, plough)| crate::glue::drops::of_block(lv, p, &shovel, plough));
+            let drops = break_block(lv, p, None);
+            for stack in drops.into_iter().chain(snowballs.into_iter().flatten()) {
                 if a.kind == Kind::Roller && (no_harvest || lv.random_float() < 0.5) {
                     continue;
                 }
@@ -5634,7 +5657,7 @@ fn till(lv: &mut ServerLevel<'_>, p: [i32; 3]) {
     let Some(hoe) = stack_of(lv, "minecraft:diamond_hoe") else {
         return;
     };
-    let Some(player) = lv.host.fake_player(lv.level, PLOUGH_PLAYER, "Plough") else {
+    let Some(player) = plough_player(lv) else {
         return;
     };
     let top = [
@@ -5661,6 +5684,19 @@ fn till(lv: &mut ServerLevel<'_>, p: [i32; 3]) {
 /// The UUID of the plough's fake player.
 const PLOUGH_PLAYER: u128 = 0x9e2f_aded_cafe_4ec2_c314_dad1_29ae_971e;
 
+fn plough_player(lv: &mut ServerLevel<'_>) -> Option<crate::platform::PlayerRef> {
+    lv.host.fake_player(lv.level, PLOUGH_PLAYER, "Plough")
+}
+
+/// The highest `age` of the block of `state`, as its definition has them.
+fn oldest(host: &dyn crate::platform::Host, state: crate::platform::BlockState) -> Option<u8> {
+    use crate::platform::BlockMetadata as _;
+    let states = host.block_states();
+    let properties = states.state_definition(state.block()).ok()?;
+    let ages = properties.iter().find(|p| p.name == "age")?.values;
+    ages.iter().filter_map(|v| v.parse().ok()).max()
+}
+
 /// `HarvesterMovementBehaviour.visitNewPosition` on the server.
 fn harvest(lv: &mut ServerLevel<'_>, key: [i32; 3], a: &Actor, p: [i32; 3]) {
     let Some((name, props, reached)) = reached(lv, p) else {
@@ -5673,8 +5709,14 @@ fn harvest(lv: &mut ServerLevel<'_>, key: [i32; 3], a: &Actor, p: [i32; 3]) {
     };
     let cut = actors::cut(&reached, rules.harvester_replants);
     let tool = shears.then(|| stack_of(lv, "minecraft:shears")).flatten();
+    let own = lv
+        .block_state(p)
+        .and_then(|s| super::own_item(&*lv.host, s))
+        .map(|i| i.name(&*lv.host));
     let drops = break_block(lv, p, tool.as_ref());
-    let mut seed = actors::planted_by(&name).filter(|_| replant);
+    let mut seed = actors::planted_by(&name)
+        .or(own.as_deref())
+        .filter(|_| replant);
     for stack in drops {
         let mut stack = Some(stack);
         if let Some(s) = &stack
@@ -5702,7 +5744,13 @@ fn harvest(lv: &mut ServerLevel<'_>, key: [i32; 3], a: &Actor, p: [i32; 3]) {
             })
             .collect();
         let p2: Vec<(&str, &str)> = p2.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-        if let Some(id) = super::state_with(&*lv.host, &name, &p2) {
+        // `cutCrop.canSurvive(world, pos) ? cutCrop : AIR`. The lower half of a plant of two goes
+        // with its upper half (`DoublePlantBlock.updateShape`), here only after this.
+        if !p2.contains(&("half", "upper"))
+            && let Some(id) = super::state_with(&*lv.host, &name, &p2)
+            && let Some(state) = super::unnum(id)
+            && lv.level.can_survive(&*lv.host, p, state) == Ok(true)
+        {
             lv.set_num(p, id, update_all());
         }
     }
@@ -5807,6 +5855,11 @@ fn tick_interface(lv: &ServerLevel<'_>, key: [i32; 3], a: &mut Actor, position: 
             world.found.push(e);
         }
     }
+    a.interface.part = match super::lifts::hand_of(dim, key, a.local) {
+        None => 0,
+        Some(super::lifts::Hand::First) => 1,
+        Some(super::lifts::Hand::Minute) => 2,
+    };
     let stalled = a.tick_interface(position, &mut world, key);
     with_world(|w| {
         let d = &mut w.dims[dim];
@@ -5838,6 +5891,32 @@ fn interface_connected(lv: &ServerLevel<'_>, pos: [i32; 3], kind: Block) -> Opti
         return None;
     }
     with_world(|w| w.dims[lv.dim].psis.get(&pos)?.can_transfer()).flatten()
+}
+
+/// The blocks whose storage the interface at `pos` reaches, where it is connected to one hand of a
+/// clock, which is a contraption of its own; None for all its contraption carries.
+pub(super) fn interface_reach(dim: usize, pos: [i32; 3]) -> Option<HashSet<[i32; 3]>> {
+    use super::lifts::{Hand, hand_blocks};
+    let s = with_world(|w| w.dims[dim].psis.get(&pos).copied()).flatten()?;
+    let hand = match s.part {
+        1 => Hand::First,
+        2 => Hand::Minute,
+        _ => return None,
+    };
+    hand_blocks(dim, s.connected?, hand)
+}
+
+/// Which of the carried tanks ([`carried_tanks`]) of contraption `key` are of its blocks `reach`.
+pub(super) fn tanks_within(
+    dim: usize,
+    key: [i32; 3],
+    reach: Option<&HashSet<[i32; 3]>>,
+) -> Vec<usize> {
+    let tanks = carried_tanks_at(dim, key).into_iter().enumerate();
+    tanks
+        .filter(|(_, (o, _))| reach.is_none_or(|r| r.contains(o)))
+        .map(|(i, _)| i)
+        .collect()
 }
 
 /// The fluid tanks contraption `key` carries (`MountedStorageManager.getFluids`: Create's
@@ -5936,8 +6015,10 @@ pub fn pfi_tanks(
     };
     Some(
         carried_tanks_option(lv.dim, key).map_or_else(empty, |tanks| {
-            tanks
-                .iter()
+            let reach = interface_reach(lv.dim, pos);
+            tanks_within(lv.dim, key, reach.as_ref())
+                .into_iter()
+                .map(|i| &tanks[i])
                 .filter(|m| m.reached(kind))
                 .map(|m| {
                     let view = m.mounted();
@@ -5965,8 +6046,9 @@ pub fn pfi_offer(
         return Some(None);
     };
     let offer = carried_tanks_option(lv.dim, key).and_then(|tanks| {
-        let view: Vec<create_engine::mounted_fluids::MountedTank> =
-            tanks.iter().map(CarriedTank::mounted).collect();
+        let reach = interface_reach(lv.dim, pos);
+        let mine = tanks_within(lv.dim, key, reach.as_ref());
+        let view: Vec<_> = mine.iter().map(|i| tanks[*i].mounted()).collect();
         create_engine::mounted_fluids::offer(&view, only, amount, kind)
     });
     Some(offer)
@@ -5998,11 +6080,12 @@ pub fn pfi_drain(
     let Some(mut tanks) = carried_tanks_option(lv.dim, key) else {
         return 0;
     };
-    let mut views: Vec<_> = tanks.iter().map(CarriedTank::mounted).collect();
+    let mine = tanks_within(lv.dim, key, interface_reach(lv.dim, pos).as_ref());
+    let mut views: Vec<_> = mine.iter().map(|i| tanks[*i].mounted()).collect();
     let took = create_engine::mounted_fluids::drain(&mut views, fluid, amount, kind);
     if took > 0 {
-        for (tank, view) in tanks.iter_mut().zip(&views) {
-            tank.set_contents(view.tank);
+        for (i, view) in mine.iter().zip(&views) {
+            tanks[*i].set_contents(view.tank);
         }
         set_carried_tanks(lv.dim, key, &tanks);
         tanks_changed(lv.dim, key);
@@ -6037,13 +6120,14 @@ pub fn pfi_fill_action(
     let Some(mut tanks) = carried_tanks_option(lv.dim, key) else {
         return Some(0);
     };
-    let mut views: Vec<_> = tanks.iter().map(CarriedTank::mounted).collect();
+    let mine = tanks_within(lv.dim, key, interface_reach(lv.dim, pos).as_ref());
+    let mut views: Vec<_> = mine.iter().map(|i| tanks[*i].mounted()).collect();
     let took = create_engine::mounted_fluids::fill(&mut views, fluid, amount, kind, |i| {
-        super::mounted_fluids::accepts_tank(&*lv.host, &tanks[i], fluid)
+        super::mounted_fluids::accepts_tank(&*lv.host, &tanks[mine[i]], fluid)
     });
     if execute && took > 0 {
-        for (tank, view) in tanks.iter_mut().zip(&views) {
-            tank.set_contents(view.tank);
+        for (i, view) in mine.iter().zip(&views) {
+            tanks[*i].set_contents(view.tank);
         }
         set_carried_tanks(lv.dim, key, &tanks);
         tanks_changed(lv.dim, key);
@@ -8002,6 +8086,183 @@ pub(super) fn run_command(host: &mut dyn ServerHost, event: &mut CommandCall<'_>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A harvester cuts what stands at the spot; the block there after, and what it gave.
+    fn harvested(
+        s: &mut crate::glue::trains::test_server::TestServer,
+        crop: &str,
+        gives: (&str, u32),
+    ) -> (String, Vec<(String, u32)>) {
+        const AT: [i32; 3] = [4, 64, 4];
+        let (state, gift) = (s.state(crop), s.stack(gives.0, gives.1));
+        s.place(AT, crop);
+        s.hollow.insert(state);
+        s.block_loot.insert(state, gift);
+        s.dropped_items.clear();
+        s.dropped.clear();
+        let mut by = Actor::new([0; 3], Kind::Harvester, Dir::North, -1);
+        by.position = Some([4.5, 64.5, 4.5]);
+        harvest(&mut s.level(), [100, 64, 100], &by, AT);
+        let left = s.level().block_state(AT).unwrap();
+        let left = s.level().host.block_state_string(left).unwrap();
+        let items = s.dropped_items.iter().map(|d| d.1.clone());
+        (left, items.zip(s.dropped.iter().map(|d| d.1)).collect())
+    }
+
+    /// `cutCrop.canSurvive(world, pos) ? cutCrop : AIR`: the seed is out of the drops either way.
+    #[test]
+    fn a_harvester_plants_again_only_what_can_stand_there() {
+        use crate::glue::trains::test_server::{AIR, TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+        const CROPS: [(&str, &str, &str); 6] = [
+            (
+                "minecraft:wheat[age=7]",
+                "minecraft:wheat[age=0]",
+                "minecraft:wheat_seeds",
+            ),
+            (
+                "minecraft:beetroots[age=3]",
+                "minecraft:beetroots[age=0]",
+                "minecraft:beetroot_seeds",
+            ),
+            (
+                "minecraft:nether_wart[age=3]",
+                "minecraft:nether_wart[age=0]",
+                "minecraft:nether_wart",
+            ),
+            (
+                "minecraft:cocoa[age=2,facing=north]",
+                "minecraft:cocoa[age=0,facing=north]",
+                "minecraft:cocoa_beans",
+            ),
+            (
+                "minecraft:sweet_berry_bush[age=3]",
+                "minecraft:sweet_berry_bush[age=1]",
+                "minecraft:sweet_berries",
+            ),
+            ("example:rice[age=5]", "example:rice[age=0]", "example:rice"),
+        ];
+        isolated_assembly(
+            "glue::contraptions::actors::tests::a_harvester_plants_again_only_what_can_stand_there",
+            || {
+                let mut states: Vec<(&'static str, u16)> = CROPS
+                    .iter()
+                    .flat_map(|(ripe, cut, _)| [(*cut, 0), (*ripe, 1)])
+                    .collect();
+                states.extend([
+                    ("minecraft:pitcher_crop[age=0,half=upper]", 0),
+                    ("minecraft:pitcher_crop[age=4,half=lower]", 1),
+                    ("minecraft:pitcher_crop[age=4,half=upper]", 2),
+                ]);
+                let mut items = CROPS.map(|c| c.2).to_vec();
+                items.push("minecraft:pitcher_pod");
+                let (mut s, world) =
+                    TestServer::with_extra_states_and_items(&states, &items, |r| {
+                        for (ripe, _, _) in CROPS {
+                            r.block_key(states::split(ripe).0);
+                        }
+                        r.block_key("minecraft:pitcher_crop");
+                    });
+                let rice = (s.state("example:rice[age=0]"), s.stack("example:rice", 1));
+                s.block_items.push((rice.0.block(), rice.1.item()));
+                with_test_world(world, || {
+                    for (ripe, cut, seed) in CROPS {
+                        let one_less = vec![(seed.to_owned(), 2)];
+                        let done = harvested(&mut s, ripe, (seed, 3));
+                        assert_eq!(done, (cut.to_owned(), one_less.clone()));
+                        let young = s.state(cut);
+                        s.falls.push(young);
+                        let done = harvested(&mut s, ripe, (seed, 3));
+                        assert_eq!(done, (AIR.to_owned(), one_less), "too dark");
+                    }
+                    // Its lower half is still there, and goes after.
+                    s.place([4, 63, 4], "minecraft:pitcher_crop[age=4,half=lower]");
+                    let upper = "minecraft:pitcher_crop[age=4,half=upper]";
+                    let (left, _) = harvested(&mut s, upper, ("minecraft:pitcher_pod", 1));
+                    assert_eq!(left, AIR);
+                });
+            },
+        );
+    }
+
+    /// Snow gives its drops to `PloughBlock.PloughFakePlayer`; every breaker breaks as nobody.
+    /// `MovementBehaviour.dropItem` sets no pickup delay.
+    #[test]
+    fn a_plough_gives_snowballs_and_what_a_breaker_drops_is_there_to_take_at_once() {
+        use crate::glue::trains::test_server::{STONE, TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+        const SNOW: &str = "minecraft:snow[layers=3]";
+        const AT: [i32; 3] = [4, 64, 4];
+        isolated_assembly(
+            "glue::contraptions::actors::tests::a_plough_gives_snowballs_and_what_a_breaker_drops_is_there_to_take_at_once",
+            || {
+                let (mut s, world) = TestServer::with_extra_states_and_items(
+                    &[(SNOW, 2)],
+                    &["minecraft:snowball", "minecraft:iron_shovel"],
+                    |r| {
+                        r.block_key("minecraft:snow");
+                    },
+                );
+                with_test_world(world, || {
+                    let (state, gift) = (s.state(STONE), s.stack(STONE, 3));
+                    s.block_loot.insert(state, gift);
+                    for (kind, block, gives) in [
+                        (Kind::Plough, SNOW, Some("minecraft:snowball")),
+                        (Kind::Plough, STONE, Some(STONE)),
+                        (Kind::Drill, STONE, Some(STONE)),
+                        (Kind::Drill, SNOW, None),
+                    ] {
+                        s.place(AT, block);
+                        let mut by = Actor::new([0; 3], kind, Dir::North, -1);
+                        by.position = Some([4.5, 64.5, 4.5]);
+                        apply(&mut s.level(), [100, 64, 100], &by, Effect::Destroy(AT));
+                        assert_eq!(s.broken_by.pop(), Some(None), "{kind:?} {block}");
+                        let dropped = s.dropped_stacks.pop();
+                        let wanted = gives.map(|g| s.stack(g, 1).item());
+                        assert_eq!(dropped.map(|d| d.item()), wanted, "{kind:?} {block}");
+                        assert_eq!(s.pickup_delays.pop(), gives.map(|_| 0));
+                    }
+                });
+            },
+        );
+    }
+
+    /// `OrientedContraptionEntity.nonDamageTicks`.
+    #[test]
+    fn a_new_structure_on_a_cart_hurts_nobody_for_ten_ticks() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+        use crate::platform::prelude::PlayersHost as _;
+        isolated_assembly(
+            "glue::contraptions::actors::tests::a_new_structure_on_a_cart_hurts_nobody_for_ten_ticks",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                s.fake.join(1, 101);
+                s.standing.push((1, [4.5, 64.0, 4.5]));
+                s.in_reach = vec![s.player(1).unwrap().entity()];
+                with_test_world(world, || {
+                    // The tick in which the drill hurts who stands in each cell it comes to.
+                    let mut first = |spare_ticks| {
+                        let mut carried = Carried {
+                            actors: vec![Actor::new([0; 3], Kind::Drill, Dir::East, -1)],
+                            spare_ticks,
+                            ..Carried::default()
+                        };
+                        s.hurts.clear();
+                        (1..30).find(|n| {
+                            let at = [f64::from(3 + n % 2) + 0.5, 64.5, 4.5];
+                            tick_each(&mut s.level(), [100, 64, 100], &mut carried, |_| {
+                                (at, Dir::East)
+                            });
+                            !s.hurts.is_empty()
+                        })
+                    };
+                    let spared = [0, actors::SPARE_TICKS].map(&mut first).map(Option::unwrap);
+                    assert!(spared[0] < 4 && (10..13).contains(&spared[1]), "{spared:?}");
+                });
+            },
+        );
+    }
 
     #[test]
     fn addon_storage_rides_only_with_its_registered_entity() {

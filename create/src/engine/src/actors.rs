@@ -269,9 +269,21 @@ pub struct Carried {
     /// What a save said its actors were in the middle of, by offset, until they are found again
     /// from its blocks.
     pub contexts: Vec<([i32; 3], Context)>,
+    /// The ticks for which it hurts nobody yet (`OrientedContraptionEntity.nonDamageTicks`).
+    pub spare_ticks: u8,
 }
 
+/// `OrientedContraptionEntity.nonDamageTicks` of a structure on a cart or a train as it comes into
+/// the world.
+pub const SPARE_TICKS: u8 = 10;
+
 impl Carried {
+    /// Whether it still hurts nobody in this tick of its own, which counts.
+    pub fn spares(&mut self) -> bool {
+        self.spare_ticks = self.spare_ticks.saturating_sub(1);
+        self.spare_ticks > 0
+    }
+
     /// Its actors, found again, go on where their save left them.
     pub fn resume(&mut self, contexts: &[([i32; 3], Context)]) {
         for (o, c) in contexts {
@@ -1380,6 +1392,21 @@ impl Actor {
             self.timer = 0;
         }
         self.stall = false;
+    }
+
+    /// `MovementBehaviour.cancelStall`: it holds its structure no more. A block breaker leaves
+    /// what it was breaking, an interface its connection, a contact the one it powered.
+    pub fn cancel_stall(&mut self, effects: &mut Vec<Effect>) {
+        self.stall = false;
+        if let Some(b) = self.breaking.take() {
+            effects.push(Effect::Crack(b.pos, -1));
+        }
+        self.interface.working = None;
+        if self.kind == Kind::Contact
+            && let Some(last) = self.reference.take()
+        {
+            effects.push(Effect::ContactLeft(last));
+        }
     }
 
     /// `Contraption.stop` for this actor: its `stopMoving`, then its context forgets where it was

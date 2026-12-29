@@ -376,6 +376,8 @@ pub(in crate::glue) struct TestServer {
     pub(in crate::glue) writes: Vec<([i32; 3], BlockState, BlockUpdateFlags)>,
     /// The blocks broken with `destroy_block`, in order: where, and whether it dropped.
     pub(in crate::glue) destroyed: Vec<([i32; 3], bool)>,
+    /// Who broke each of them.
+    pub(in crate::glue) broken_by: Vec<Option<EntityRef>>,
     /// The states with no collision shape; every other state is a full cube.
     pub(in crate::glue) hollow: HashSet<BlockState>,
     /// The states that are full, occluding cubes.
@@ -401,6 +403,8 @@ pub(in crate::glue) struct TestServer {
     pub(in crate::glue) block_loot: HashMap<BlockState, ItemStack>,
     /// Each stack spawned as an item entity, whole (components and all).
     pub(in crate::glue) dropped_stacks: Vec<ItemStack>,
+    /// The ticks for which nobody picks each of them up.
+    pub(in crate::glue) pickup_delays: Vec<i32>,
     /// A mod cancels every toss: the player has the stack back (`player_drop_stack`).
     pub(in crate::glue) tosses_cancelled: bool,
     /// When set, each item spawned in the level is also an entity of the fake level, handed
@@ -710,6 +714,7 @@ impl TestServer {
             fitted: Vec::new(),
             writes: Vec::new(),
             destroyed: Vec::new(),
+            broken_by: Vec::new(),
             hollow: HashSet::new(),
             solid: HashSet::new(),
             destroy_speeds: HashMap::new(),
@@ -721,6 +726,7 @@ impl TestServer {
             dropped_motions: Vec::new(),
             block_loot: HashMap::new(),
             dropped_stacks: Vec::new(),
+            pickup_delays: Vec::new(),
             tosses_cancelled: false,
             item_entities: None,
             loose_items: Vec::new(),
@@ -3139,6 +3145,24 @@ impl BlockStatesBackend for TestServer {
             .ok_or(BlockStateError::UnknownBlock)
     }
 
+    /// The properties of the states of `block` a test names.
+    fn block_metadata_state_definition(
+        &self,
+        block: BlockKey,
+    ) -> Result<crate::platform::StateProperties<'_>, BlockStateError> {
+        let mut found = std::collections::BTreeMap::<String, Vec<String>>::new();
+        for (text, _) in self.states.iter().filter(|(_, s)| s.block() == block) {
+            for (k, v) in states::split(text).1 {
+                let values = found.entry(k.to_owned()).or_default();
+                if !values.iter().any(|x| x == v) {
+                    values.push(v.to_owned());
+                }
+            }
+        }
+        let found: Vec<_> = found.into_iter().collect();
+        Ok(crate::platform::StateProperties::of(found.leak()))
+    }
+
     fn block_states_of(&self, block: BlockKey) -> Option<BlockStateRange> {
         let first = self.block_state_default(block)?;
         let len = self
@@ -3610,9 +3634,10 @@ impl LevelDatapacksBackendMut for TestServer {
         table: &str,
         _: [f64; 3],
         _: Option<&ItemStack>,
-        _: Option<EntityRef>,
+        entity: Option<EntityRef>,
     ) -> Result<Option<Vec<ItemStack>>, StackWriteError> {
         let item = match table {
+            "minecraft:blocks/snow" if entity.is_some() => "minecraft:snowball",
             "create:blocks/belt" => "create:belt_connector",
             "create:blocks/red_table_cloth" => "create:red_table_cloth",
             _ => return Ok(None),
@@ -4311,7 +4336,7 @@ impl LevelBlocksBackendMut for TestServer {
         pos: [i32; 3],
         drop: bool,
         _: Option<&ItemStack>,
-        _: Option<EntityRef>,
+        by: Option<EntityRef>,
         _: bool,
     ) -> Result<Option<Vec<ItemStack>>, StackWriteError> {
         let (Some(old), Some(air)) = (self.level_block_state(level, pos), self.block_state_id(AIR))
@@ -4322,6 +4347,7 @@ impl LevelBlocksBackendMut for TestServer {
             return Ok(None);
         }
         self.destroyed.push((pos, drop));
+        self.broken_by.push(by);
         if drop
             && let Some(name) = self.block_state_string(old)
             && let Some(block) = states::split(&name).0.strip_prefix("create:")
@@ -4734,9 +4760,10 @@ impl LevelEntitiesBackendMut for TestServer {
         z: f64,
         stack: ItemStack,
         motion: [f64; 3],
-        _: i32,
+        pickup_delay: i32,
     ) -> Result<Option<EntityRef>, StackWriteError> {
         self.in_stack_size(&stack)?;
+        self.pickup_delays.push(pickup_delay);
         self.dropped.push(([x, y, z], stack.count()));
         self.dropped_motions.push(motion);
         self.dropped_stacks.push(stack.clone());
@@ -5550,6 +5577,11 @@ impl EntityRidingBackend for TestServer {
         self.mounted
             .and_then(|(rider, cart)| (rider == entity).then_some(cart))
             .or_else(|| self.live_mob(entity)?.vehicle)
+    }
+
+    fn entity_root_vehicle(&self, entity: EntityRef) -> Option<EntityRef> {
+        let under = |e: &EntityRef| self.entity_vehicle(*e);
+        std::iter::successors(Some(entity), under).last()
     }
 
     fn entity_visit_passengers(
