@@ -91,7 +91,7 @@ fn options(host: &dyn ClientHost) -> Vec<Vec<String>> {
 }
 
 /// `text` with each [`display::name`] in the client's language.
-fn read_names(host: &dyn ClientHost, text: &str) -> String {
+pub(super) fn read_names(host: &dyn ClientHost, text: &str) -> String {
     display::read_names(text, |of, args| match of.strip_prefix('#') {
         Some(fluid) => Some(host.fluid_name(fluid)),
         None if args.is_empty() => host.translate(of),

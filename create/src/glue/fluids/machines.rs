@@ -7,7 +7,7 @@ use super::super::processing::{self, recipe_forms, recipes, stacks};
 use super::super::redstone::analog_touched;
 use super::super::server::ServerLevel;
 use super::super::world::with_world;
-use super::saved;
+use super::{item_tanks, saved};
 use crate::api::spouting::{ItemFill, ItemFillResult};
 use crate::glue::logistics::names;
 use crate::glue::names::Named as _;
@@ -140,7 +140,12 @@ pub(crate) fn spout_on_depot(lv: &mut ServerLevel<'_>, depot: [i32; 3]) {
         }
     })
     .flatten();
-    if matches!(filled, Some(spout::OnBelt::Pass)) && held_empty(lv, pos, &s, || held_stack.clone())
+    if matches!(filled, Some(spout::OnBelt::Pass))
+        && (held_empty(lv, pos, &s, || held_stack.clone())
+            || (s.fluid.is_none()
+                && held_stack
+                    .as_ref()
+                    .is_some_and(|h| item_tanks::has_room(lv.host, h))))
     {
         let held = spout::OnBelt::Hold;
         spout::apply_to_depot(&mut held_state, &held);
@@ -150,14 +155,12 @@ pub(crate) fn spout_on_depot(lv: &mut ServerLevel<'_>, depot: [i32; 3]) {
     if matches!(filled, Some(spout::OnBelt::Pass))
         && let Some(stack) = held_stack.as_ref()
         && let Some(next) = addon_item_fill(lv, pos, &mut s, stack, was_locked)
+            .or_else(|| own_tank_fill(lv, &mut s, stack, was_locked))
     {
-        let result = match next {
-            AddonFill::Hold => spout::OnBelt::Hold,
-            AddonFill::Fill { key, output } => {
-                dynamic_output = Some(output);
-                spout::OnBelt::Fill(Some((key, 1)))
-            }
-        };
+        let result = next.on_belt();
+        if let AddonFill::Fill(made) = next {
+            dynamic_output = made.map(|(_, output)| output);
+        }
         spout::apply_to_depot(&mut held_state, &result);
         filled = Some(result);
     }
@@ -188,7 +191,10 @@ pub(crate) fn spout_on_depot(lv: &mut ServerLevel<'_>, depot: [i32; 3]) {
             // A result this game can't make is refused: only one that isn't there uses one up.
             let out_stack = match (dynamic_output, &out) {
                 (None, Some((item, n))) => stack_of(&*lv.host, item, 1).map(|s| Some((s, *n))),
-                (dynamic, _) => Some(dynamic.map(|s| (s, 1))),
+                (dynamic, _) => Some(dynamic.map(|s| {
+                    let n = s.count().min(255) as u8;
+                    (s, n)
+                })),
             };
             let emptied = out.is_none() && held.count() == 1;
             let filled = out_stack.and_then(|out| fill_held(lv.host, entity, &held, out));
@@ -322,17 +328,20 @@ pub(super) fn spout_on_belt(
     {
         result = OnBelt::Hold;
     }
-    // The stack is built only when an addon can be asked about it.
+    // The stack is built only when an addon or the item itself can be asked about it.
     if result == OnBelt::Pass
-        && super::spouting::has_item_fillers()
-        && s.fluid.is_some_and(|(_, available)| available > 0)
+        && (super::spouting::has_item_fillers() || item_tanks::has_handler(&id))
         && let Some(stack) = crate::glue::logistics::belt_stack(lv, item)
-        && let Some(next) = addon_item_fill(lv, above, &mut s, &stack, locked)
     {
-        result = match next {
-            AddonFill::Hold => OnBelt::Hold,
-            AddonFill::Fill { key, .. } => OnBelt::Fill(Some((key, 1))),
-        };
+        if s.fluid.is_none() {
+            if item_tanks::has_room(lv.host, &stack) {
+                result = OnBelt::Hold;
+            }
+        } else if let Some(next) = addon_item_fill(lv, above, &mut s, &stack, locked)
+            .or_else(|| own_tank_fill(lv, &mut s, &stack, locked))
+        {
+            result = next.on_belt();
+        }
     }
     // `SpoutBlockEntity.whenItemHeld`: `SPOUTING` as a fill starts.
     if before.processing == -1 && s.processing != -1 {
@@ -386,10 +395,47 @@ pub(super) fn spout_on_belt(
 }
 
 /// What a registered dynamic item-filling callback (`create::api::spouting::register_item_filling`)
-/// answered for an item after Create's own filling passed.
+/// answered for an item after Create's own filling passed, or the item's own fluid handler.
 enum AddonFill {
     Hold,
-    Fill { key: String, output: ItemStack },
+    /// One is filled: its key and stack. None when that uses it up.
+    Fill(Option<(String, ItemStack)>),
+}
+
+impl AddonFill {
+    fn on_belt(&self) -> spout::OnBelt {
+        match self {
+            AddonFill::Hold => spout::OnBelt::Hold,
+            AddonFill::Fill(made) => spout::OnBelt::Fill(
+                (made.as_ref()).map(|(key, output)| (key.clone(), output.count().min(255) as u8)),
+            ),
+        }
+    }
+}
+
+/// `GenericItemFilling` of an item with a fluid handler of its own, asked last: how much of the
+/// spout's fluid one takes, and at the commit tick one filled with it.
+fn own_tank_fill(
+    lv: &mut ServerLevel<'_>,
+    s: &mut spout::Spout,
+    stack: &ItemStack,
+    locked: bool,
+) -> Option<AddonFill> {
+    let (fluid, available) = s.fluid?;
+    let need = item_tanks::takes(lv.host, stack, fluid, available)?;
+    if spout::addon_step(s, need, locked) == spout::AddonStep::Hold {
+        return Some(AddonFill::Hold);
+    }
+    let made = item_tanks::fill(lv.host, stack, fluid, need)?;
+    if !spout::drain_addon_fill(s, need) {
+        return Some(AddonFill::Hold);
+    }
+    Some(AddonFill::Fill(made.map(|made| {
+        (
+            crate::glue::logistics::items::key_of(&*lv.host, &made),
+            made,
+        )
+    })))
 }
 
 /// A dynamic item-filling callback's answer as Create takes it: it drains something and makes
@@ -470,10 +516,7 @@ fn addon_item_fill(
                 return Some(AddonFill::Hold);
             }
             let key = crate::glue::logistics::items::key_of(&*lv.host, &result.output);
-            Some(AddonFill::Fill {
-                key,
-                output: result.output,
-            })
+            Some(AddonFill::Fill(Some((key, result.output))))
         }
     }
 }
@@ -552,11 +595,11 @@ fn held_emptying(
     execute: bool,
 ) -> Vec<(String, create_engine::drain::Emptying)> {
     let known = super::clicks::emptying(item).or_else(|| {
-        if !super::item_tanks::has_handler(create_engine::arm::item_id(item)) {
+        if !item_tanks::has_handler(create_engine::arm::item_id(item)) {
             return None;
         }
         let stack = stack_of(&*lv.host, item, 1)?;
-        super::item_tanks::empty(lv.host, &stack, execute)
+        item_tanks::empty(lv.host, &stack, execute)
     });
     known.map(|e| (item.to_owned(), e)).into_iter().collect()
 }
@@ -2070,11 +2113,15 @@ mod data_tests {
     //! Items with data of their own under a spout and on an item drain.
 
     use super::*;
+    use crate::glue::fluids::item_tanks::tests::{BOMB, CANISTER, filled, know, register};
     use crate::glue::logistics::belt_stack;
     use crate::glue::logistics::items::{key_of, with_count};
     use crate::glue::logistics::names::testing;
     use crate::glue::trains::test_server::{TestServer, isolated_assembly};
     use crate::glue::world::with_test_world;
+    use crate::platform::ModEntry;
+    use crate::platform::prelude::*;
+    use crate::platform::{Hooks, Registrar, RegistrationContext};
     use create_engine::kinetics::Dir;
     use create_engine::processing::Output;
     use create_engine::tank::{Bottle, Fluid, Ingredient, Potion};
@@ -2090,6 +2137,15 @@ mod data_tests {
     const GRASS: &str = "minecraft:grass_block";
     const HONEY: &str = "minecraft:honey_bottle";
 
+    struct Canisters;
+
+    #[crate::platform::__subscriptions]
+    impl Hooks for Canisters {
+        fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
+            register(r);
+        }
+    }
+
     fn fluids(name: &str, run: fn(&mut TestServer)) {
         isolated_assembly(
             &format!("glue::fluids::machines::data_tests::{name}"),
@@ -2103,9 +2159,13 @@ mod data_tests {
                     GRASS,
                     "minecraft:water_bucket",
                     "minecraft:honey_bottle",
+                    CANISTER,
+                    BOMB,
                 ];
                 let blocks = [("create:spout", 0), ("create:depot", 0)];
-                let (mut s, world) = TestServer::with_create(&blocks, &items);
+                let canisters = ModEntry::new("tankprobe", Box::new(Canisters));
+                let (mut s, world) =
+                    TestServer::with_create_and_addon(&blocks, &items, Some(canisters));
                 with_test_world(world, || {
                     s.whole_transactions = true;
                     recipes::install_emptying(&[("minecraft:honey_bottle", Fluid::Honey)]);
@@ -2538,6 +2598,125 @@ mod data_tests {
                 assert_eq!(d.fluid, Some((fluid, amount)));
                 assert_eq!(d.held.map(|h| h.item).as_deref(), becomes);
             }
+        });
+    }
+
+    /// #1615: `GenericItemFilling` fills whatever tells it takes the fluid, one of a stack at a
+    /// time, with as much as it takes.
+    #[test]
+    fn a_spout_fills_another_mods_fluid_items() {
+        fluids("a_spout_fills_another_mods_fluid_items", |s| {
+            know(s);
+            let empty = |s: &TestServer, n| s.stack(CANISTER, n);
+            let lava = |s: &TestServer, n| filled(s, CANISTER, 1, "minecraft:lava", n);
+            let water = filled(s, CANISTER, 1, "minecraft:water", 300);
+            let part = filled(s, CANISTER, 3, "minecraft:lava", 3700);
+            for (stack, made, rest, over) in [
+                (empty(s, 1), lava(s, 1000), None, 0),
+                (empty(s, 3), lava(s, 1000), Some(empty(s, 2)), 0),
+                (part.clone(), lava(s, 4000), with_count(&part, 2), 700),
+            ] {
+                for over_one in [over_a_belt, over_a_depot] {
+                    set_spout(Fluid::Lava);
+                    let done = over_one(s, &stack);
+                    assert_eq!(done, Some((vec![made.clone()], rest.clone())), "{stack:?}");
+                    assert_eq!(left(), over, "{stack:?}");
+                }
+            }
+            for stack in [water, lava(s, 4000)] {
+                for over_one in [over_a_belt, over_a_depot] {
+                    set_spout(Fluid::Lava);
+                    assert_eq!(over_one(s, &stack), None, "{stack:?}");
+                    assert_eq!(left(), 1000, "{stack:?}");
+                }
+            }
+        });
+    }
+
+    /// `canItemBeFilled` under an empty spout: a tank with room.
+    #[test]
+    fn an_empty_spout_holds_a_canister_with_room() {
+        fluids("an_empty_spout_holds_a_canister_with_room", |s| {
+            know(s);
+            with_world(|w| w.dims[0].spouts.insert(SPOUT, spout::Spout::default()));
+            for (amount, held) in [(0, true), (3999, true), (4000, false)] {
+                let stack = match amount {
+                    0 => s.stack(CANISTER, 1),
+                    n => filled(s, CANISTER, 1, "minecraft:lava", n),
+                };
+                let mut item = belt::Item::new(key_of(s, &stack), 1, 0, false);
+                let does = spout_on_belt(&mut s.level(), SPOUT, &mut item, false).unwrap();
+                assert_eq!(does == belt::Process::Hold, held, "{amount}");
+                s.put_slot(DEPOT, 0, Some(stack));
+                let on = create_engine::depot::Held::new(0, false);
+                with_world(|w| w.dims[0].depots.insert(DEPOT, Some(on)));
+                spout_on_depot(&mut s.level(), DEPOT);
+                let locked = with_world(|w| w.dims[0].depots[&DEPOT].unwrap().locked);
+                assert_eq!(locked, Some(held), "{amount}");
+            }
+        });
+    }
+
+    #[test]
+    fn a_fluid_item_that_panics_under_a_spout_passes() {
+        use crate::glue::addon_calls::Role;
+        fluids("a_fluid_item_that_panics_under_a_spout_passes", |s| {
+            know(s);
+            let bomb = s.stack(BOMB, 2);
+            set_spout(Fluid::Lava);
+            assert_eq!(over_a_belt(s, &bomb), None);
+            assert_eq!(left(), 1000);
+            assert!(Role::FluidItem.dropped(BOMB));
+            assert_eq!(over_a_depot(s, &bomb), None);
+            assert_eq!(s.level().slot(DEPOT, 0), Some(bomb));
+        });
+    }
+
+    /// `FluidHelper.tryFillItemFromBE`: by hand from a basin and a creative tank.
+    #[test]
+    fn a_click_fills_another_mods_fluid_item() {
+        const PLAYER: u128 = 0xA11CE;
+        fluids("a_click_fills_another_mods_fluid_item", |s| {
+            use super::super::clicks::filled as by_hand;
+            know(s);
+            s.join(PLAYER);
+            let three = s.stack(CANISTER, 3);
+            let lava = |s: &TestServer, n| Some(filled(s, CANISTER, 1, "minecraft:lava", n));
+            for (have, need) in [(700, 700), (9000, 4000), (u32::MAX, 4000)] {
+                let made = by_hand(&mut s.level(), CANISTER, &three, Fluid::Lava, have);
+                assert_eq!(made, Some((need, lava(s, need as i32))));
+            }
+            let full = lava(s, 4000).unwrap();
+            assert_eq!(
+                by_hand(&mut s.level(), CANISTER, &full, Fluid::Lava, 9),
+                None
+            );
+            let bucket = s.stack(BUCKET, 1);
+            assert_eq!(
+                by_hand(&mut s.level(), BUCKET, &bucket, Fluid::Water, 999),
+                None
+            );
+            const BASIN: [i32; 3] = [8, 64, 0];
+            s.container(BASIN, "create:basin", create_engine::basin::SLOTS);
+            let mut tanks = create_engine::basin::Tanks::default();
+            tanks.output[0] = Some((Fluid::Lava, 700));
+            tanks.input[0] = Some((Fluid::Water, 500));
+            with_world(|w| w.set_basin_fluids(0, BASIN, tanks));
+            s.act(PLAYER, Some(&three));
+            let player = s.players().acting_player().unwrap();
+            let hand = crate::platform::Hand::Main;
+            let used = crate::glue::processing::basin::use_basin(
+                &mut s.level(),
+                BASIN,
+                player,
+                hand,
+                Some(&three),
+            );
+            assert!(used);
+            tanks.output[0] = None;
+            assert_eq!(crate::glue::processing::basin::basin_tanks(0, BASIN), tanks);
+            let has = [(CANISTER.to_owned(), 2), (CANISTER.to_owned(), 1)];
+            assert_eq!(s.carried(PLAYER), has);
         });
     }
 }

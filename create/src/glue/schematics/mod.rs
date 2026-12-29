@@ -3450,16 +3450,16 @@ fn text_tag(text: &str, color: Option<&str>, extra: Vec<Tag>) -> Tag {
     Tag::Compound(c)
 }
 
-/// An item's name key (`getDescriptionId`: a block's item is named as its block).
+/// An item's name key (`getDescriptionId`).
 fn description_id(host: &dyn Host, item: &str) -> String {
-    let (ns, path) = item.split_once(':').unwrap_or(("minecraft", item));
-    let block = packages::body::item_key(host, item).and_then(|k| host.item_block(k));
-    if block.is_some() {
-        format!("block.{ns}.{path}")
-    } else {
-        format!("item.{ns}.{path}")
+    let named = packages::body::new_stack(host, item, 1).and_then(|s| host.hover_name(&s).ok());
+    match named.map(|name| name.content.clone()) {
+        Some(crate::platform::text::TextContent::Translatable { key, .. }) => key.to_string(),
+        _ => super::display::item_name(item),
     }
 }
+
+const NOT_LOADED: &str = "create.materialChecklist.blocksNotLoaded";
 
 /// `MaterialChecklist.entry` for a book: the item's name (hovering shows it) in blue, or green
 /// with a tick when done, then the count and the stacks it makes.
@@ -3508,10 +3508,7 @@ fn checklist_book(host: &dyn Host, c: &cn::Checklist) -> Option<ItemStack> {
     let mut pages: Vec<Tag> = Vec::new();
     if c.not_loaded {
         let mut t = Compound::new();
-        t.insert(
-            "translate".into(),
-            Tag::String("create.materialChecklist.blocksNotLoaded".into()),
-        );
+        t.insert("translate".into(), Tag::String(NOT_LOADED.into()));
         pages.push(text_tag("\n\u{a7}c", None, vec![Tag::Compound(t)]));
     }
     // Sorted by the English name (the server has no other: `display::item_name`).
@@ -3580,12 +3577,17 @@ fn checklist_clipboard(host: &dyn Host, c: &cn::Checklist) -> Option<ItemStack> 
     const PER_PAGE: usize = 7;
     // Sorted by the English name (the server has no other: `display::item_name`).
     let name = super::display::item_name;
+    // Each reader's game names the item (`Component.translatable`).
+    let shown = |item: &str| {
+        let key = description_id(host, item);
+        create_engine::display::name(&key, &name(item))
+    };
     let mut pages = Vec::new();
     let mut page = Vec::new();
     if c.not_loaded {
         page.push(Entry {
             checked: false,
-            text: "create.materialChecklist.blocksNotLoaded".to_owned(),
+            text: super::display::with_names(host, |l| l.get(NOT_LOADED)),
             icon: None,
         });
     }
@@ -3605,7 +3607,7 @@ fn checklist_clipboard(host: &dyn Host, c: &cn::Checklist) -> Option<ItemStack> 
             written += 1;
             page.push(Entry {
                 checked: finished,
-                text: format!("{}\n x{n} | {}\u{25A4} +{}", name(item), n / 64, n % 64),
+                text: format!("{}\n x{n} | {}\u{25A4} +{}", shown(item), n / 64, n % 64),
                 icon: Some((item.clone(), if finished { 0 } else { *n as i32 })),
             });
         }
@@ -7597,6 +7599,50 @@ mod hardening_tests {
                 }
             },
         );
+    }
+
+    /// `MaterialChecklist.entry`: a component named by the item's key, in the book and on the
+    /// clipboard, which each client reads in its own language and hands back as it came.
+    #[test]
+    fn a_checklist_names_its_items_for_each_reader() {
+        use super::super::display::clipboard;
+        let (mut s, _) = crate::glue::trains::test_server::TestServer::with_extra_states_and_items(
+            &[],
+            &[
+                "minecraft:redstone",
+                "minecraft:written_book",
+                "create:clipboard",
+            ],
+            |_| {},
+        );
+        s.keyed_names = true;
+        let list = cn::Checklist {
+            required: [("minecraft:redstone".to_owned(), 70)].into(),
+            not_loaded: true,
+            ..Default::default()
+        };
+        let clip = checklist_clipboard(&s, &list).unwrap();
+        let came = clipboard::content(&clip);
+        let (content, back) = clipboard::read_and_closed(&s, came.clone());
+        let texts = |c: &create_engine::clipboard::Content| -> Vec<String> {
+            c.pages.iter().flatten().map(|e| e.text.clone()).collect()
+        };
+        let entry = "\n x70 | 1\u{25A4} +6";
+        assert_eq!(
+            texts(&content),
+            [
+                NOT_LOADED.to_owned(),
+                format!("item.minecraft.redstone{entry}")
+            ]
+        );
+        let plain = create_engine::display::plain(&texts(&came)[1]);
+        assert_eq!(plain, format!("Redstone{entry}"));
+        assert_eq!(texts(&back.unwrap()), texts(&came));
+        let book = checklist_entry(&s, "minecraft:redstone", 70, true);
+        assert!(format!("{book:?}").contains(&format!(
+            "{:?}",
+            Tag::String("item.minecraft.redstone".into())
+        )));
     }
 
     #[test]

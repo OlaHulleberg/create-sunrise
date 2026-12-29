@@ -9,6 +9,10 @@ Create's own filling always runs first: `create:filling` recipes, a sequenced as
 step, glass bottles and empty buckets. A dynamic item-filling callback is asked only when Create
 passes an item on a belt or depot under a spout.
 
+An item that has a fluid handler (`ITEM_FLUIDS`), such as a canister, needs no callback: it is filled
+through its handler, by spouts and by hand from basins and creative tanks, with as much as it takes.
+The handler is asked last, when no callback answers for the item.
+
 ## Registering a callback
 
 Call `register_item_filling(id, callback)` from `Hooks::register` on the server (or on both sides;
@@ -149,7 +153,7 @@ does; there is no fluid.
 
 - **Create first:** `create:filling` recipes, sequenced assembly filling steps, glass bottles
   (water, tea, potions) and empty buckets are handled by Create's own spout code and never reach
-  addon callbacks. An item at a sequenced assembly filling step is left to that step even if the
+  addon callbacks. The item's own fluid handler comes after them. An item at a sequenced assembly filling step is left to that step even if the
   spout holds another fluid. Callbacks only see items Create's own path passed.
 - **One item in, one item out:** `output` must hold one item; fill results cannot duplicate or
   split an item, and only one item of a stack is filled per cycle.
