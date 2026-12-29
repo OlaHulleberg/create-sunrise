@@ -1517,6 +1517,7 @@ impl belt::Surroundings for BeltSide<'_, '_> {
         }
         let behind = create_engine::funnel::behind(pos, f.facing);
         let stack = belt_stack(self.lv, item)?;
+        crate::glue::items::filters::ask_about(self.lv.host, &stack);
         // `filtering.test`: a brass funnel lets only what its filter passes in.
         if !super::funnel::funnel_passes(self.lv, pos, &stack) {
             return Some(item.count);

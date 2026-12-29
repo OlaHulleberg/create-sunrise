@@ -217,6 +217,7 @@ pub(super) fn drain_of(c: &Compound) -> create_engine::drain::Drain {
         held,
         processing: processing_ticks(c),
         fluid: fluid_tank_of(c),
+        pouring: None,
     }
 }
 

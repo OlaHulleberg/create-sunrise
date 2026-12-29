@@ -70,7 +70,13 @@ fn cell(level: &dyn LevelHost, p: [i32; 3], toward: Dir) -> Cell {
     };
     let axis = |a: Option<Axis>| a.map_or(Cell::Solid, |a| Cell::Axis(a, Gate::Open));
     match block {
-        Block::FluidPipe => Cell::Pipe(sides(level, state)),
+        Block::FluidPipe => {
+            let data = level
+                .block_entity(p)
+                .and_then(|e| level.block_entity_data(e));
+            let bracket = data.is_some_and(|d| crate::glue::decor::shows_bracket(&d));
+            fluids::joined_pipe(sides(level, state), bracket)
+        }
         Block::EncasedFluidPipe => Cell::Encased(sides(level, state)),
         Block::MechanicalPump => info.facing.map_or(Cell::Solid, Cell::Pump),
         Block::FluidTank

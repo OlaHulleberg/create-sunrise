@@ -606,7 +606,7 @@ pub fn prepare_arrivals(
     all.sort_by(|a, b| {
         a.compare_ticks()
             .cmp(&b.compare_ticks())
-            .then_with(|| a.train.cmp(&b.train))
+            .then_with(|| plain(&a.train).cmp(&plain(&b.train)))
     });
     all.truncate(max);
     all
@@ -931,21 +931,81 @@ pub const NAME: char = '\u{E002}';
 pub const NAMED: char = '\u{E003}';
 /// Ends a name.
 pub const NAME_END: char = '\u{E004}';
+/// Starts each text filled into a name, between its key and `NAMED`.
+pub const ARG: char = '\u{E005}';
+/// Names inside names past this are read as the server wrote them.
+const NAME_DEPTH: usize = 8;
 
 /// `text`, the server's, as the name of `of`: a translation key, or `#` and a fluid's id.
 pub fn name(of: &str, text: &str) -> String {
-    format!("{NAME}{of}{NAMED}{text}{NAME_END}")
+    name_with(of, &[], text)
 }
 
-/// `text` with each name in it as `read` gives it, else as the server wrote it.
-pub fn read_names(text: &str, read: impl Fn(&str) -> Option<String>) -> String {
+/// [`name`] with `args` filled in, names themselves or plain.
+pub fn name_with(of: &str, args: &[&str], text: &str) -> String {
+    let args: String = args.iter().map(|a| format!("{ARG}{a}")).collect();
+    format!("{NAME}{of}{args}{NAMED}{text}{NAME_END}")
+}
+
+/// The name `text` starts after its `NAME` with (its key, what is filled in, the server's
+/// words) and the rest behind its end.
+fn split_name(text: &str) -> (&str, Vec<&str>, &str, &str) {
+    let mut depth = 0;
+    let (mut starts, mut named, mut end) = (Vec::new(), None, None);
+    for (i, c) in text.char_indices() {
+        match c {
+            NAME => depth += 1,
+            NAME_END if depth == 0 => {
+                end = Some(i);
+                break;
+            }
+            NAME_END => depth -= 1,
+            ARG if depth == 0 && named.is_none() => starts.push(i),
+            NAMED if depth == 0 && named.is_none() => named = Some(i),
+            _ => {}
+        }
+    }
+    let (inside, rest) = match end {
+        Some(i) => (&text[..i], &text[i + NAME_END.len_utf8()..]),
+        None => (text, ""),
+    };
+    let Some(named) = named else {
+        return ("", Vec::new(), inside, rest);
+    };
+    let of = &text[..starts.first().copied().unwrap_or(named)];
+    let ends = starts.iter().skip(1).copied().chain([named]);
+    let args = (starts.iter().zip(ends))
+        .map(|(from, to)| &text[from + ARG.len_utf8()..to])
+        .collect();
+    (of, args, &inside[named + NAMED.len_utf8()..], rest)
+}
+
+/// `text` with each name in it as `read` gives it from its key and what is filled in (already
+/// read), else as the server wrote it.
+pub fn read_names(text: &str, read: impl Fn(&str, &[String]) -> Option<String>) -> String {
+    read_names_in(text, &read, NAME_DEPTH)
+}
+
+fn read_names_in(
+    text: &str,
+    read: &dyn Fn(&str, &[String]) -> Option<String>,
+    depth: usize,
+) -> String {
     let mut out = String::new();
     let mut rest = text;
     while let Some((before, after)) = rest.split_once(NAME) {
         out.push_str(before);
-        let (name, after) = after.split_once(NAME_END).unwrap_or((after, ""));
-        let (of, text) = name.split_once(NAMED).unwrap_or(("", name));
-        out.push_str(&read(of).unwrap_or_else(|| text.to_owned()));
+        let (of, args, text, after) = split_name(after);
+        let own = (depth > 0)
+            .then(|| {
+                let args: Vec<String> = args
+                    .iter()
+                    .map(|a| read_names_in(a, read, depth - 1))
+                    .collect();
+                read(of, &args)
+            })
+            .flatten();
+        out.push_str(&own.unwrap_or_else(|| unmarked(text)));
         rest = after;
     }
     out.push_str(rest);
@@ -955,7 +1015,7 @@ pub fn read_names(text: &str, read: impl Fn(&str) -> Option<String>) -> String {
 /// `text` without the marks of its runs and names: what a player or another mod wrote.
 pub fn unmarked(text: &str) -> String {
     text.chars()
-        .filter(|c| !(COLOUR..=NAME_END).contains(c))
+        .filter(|c| !(COLOUR..=ARG).contains(c))
         .collect()
 }
 
@@ -977,7 +1037,7 @@ pub fn addon_lines(lines: Vec<String>, rows: usize, columns: usize) -> Vec<Strin
 /// `text`'s runs, its names in the server's language: each piece and its colour (None: the
 /// text's own).
 pub fn spans(text: &str) -> Vec<(String, Option<u32>)> {
-    runs(&read_names(text, |_| None))
+    runs(&read_names(text, |_, _| None))
 }
 
 fn runs(text: &str) -> Vec<(String, Option<u32>)> {
@@ -1005,6 +1065,58 @@ fn runs(text: &str) -> Vec<(String, Option<u32>)> {
         }
     }
     flush(&mut piece, colour, &mut out);
+    out
+}
+
+/// A piece of a text whose reader's own game reads the names (a book's page).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Part {
+    Text {
+        text: String,
+        colour: Option<u32>,
+    },
+    /// A [`name_with`]: `text` is the server's.
+    Name {
+        of: String,
+        args: Vec<String>,
+        text: String,
+        colour: Option<u32>,
+    },
+}
+
+/// `text` in [`Part`]s; what is filled in is marked text of its own.
+pub fn parts(text: &str) -> Vec<Part> {
+    let mut out = Vec::new();
+    let mut colour = None;
+    let mut rest = text;
+    while !rest.is_empty() {
+        let at = rest.find([COLOUR, END, NAME]).unwrap_or(rest.len());
+        if at > 0 {
+            let text = unmarked(&rest[..at]);
+            out.push(Part::Text { text, colour });
+        }
+        let mut after = rest[at..].chars();
+        let mark = after.next();
+        rest = after.as_str();
+        match mark {
+            Some(COLOUR) => {
+                let hex: String = after.by_ref().take(6).collect();
+                colour = u32::from_str_radix(&hex, 16).ok();
+                rest = after.as_str();
+            }
+            Some(NAME) => {
+                let (of, args, text, end) = split_name(rest);
+                out.push(Part::Name {
+                    of: of.to_owned(),
+                    args: args.into_iter().map(str::to_owned).collect(),
+                    text: plain(text),
+                    colour,
+                });
+                rest = end;
+            }
+            _ => colour = None,
+        }
+    }
     out
 }
 
@@ -1089,12 +1201,14 @@ pub fn boiler_text(
         .iter()
         .map(|(l, _)| lang.get(&format!("create.boiler.{l}")))
         .collect();
-    let width = labels.iter().map(|l| l.chars().count()).max().unwrap_or(0);
+    // `labelWidth`: of the server's words.
+    let length = |l: &String| plain(l).chars().count();
+    let width = labels.iter().map(length).max().unwrap_or(0);
     let mut flap = vec![vec![
         lang.format("create.boiler.status", &[&b.level_text(lang)]),
     ]];
     for ((_, level), label) in b.rows().iter().zip(&labels) {
-        let pad = " ".repeat(width - label.chars().count());
+        let pad = " ".repeat(width - length(label));
         flap.push(vec![format!("{pad}{label}"), b.blocks(*level)]);
     }
     let bar = flap[1][1].chars().count() as f32;
@@ -1269,7 +1383,10 @@ pub fn provide_line(
         (Source::ItemNames, Reading::Names(names)) => Some(names.concat()),
         (Source::NixieTube, Reading::Nixie(text)) => {
             // `Integer.valueOf(line)`: a sign, then decimal digits that fit an int.
-            if text.as_deref().is_some_and(|t| t.parse::<i32>().is_ok()) {
+            if text
+                .as_deref()
+                .is_some_and(|t| plain(t).parse::<i32>().is_ok())
+            {
                 kind = LineKind::Number;
             }
             text.clone()
@@ -2285,7 +2402,7 @@ pub fn accept_flap_text(
             let label = text
                 .get(1)
                 .and_then(|r| r.first())
-                .map_or(0, |l| l.chars().count() as i32);
+                .map_or(0, |l| plain(l).chars().count() as i32);
             load_boiler_layout(layout, i, own, label, max, max_list);
         } else if source == Source::StationSummary {
             load_summary_layout(layout, config, x_size);
@@ -4926,7 +5043,7 @@ mod tests {
         assert_eq!(plain(&row), "12 Honey ");
         assert_eq!(truncate(&row, 6), format!("12 {}", coloured("Hon", GREEN)));
         let kept = uncoloured(&row);
-        let read = |of: &str| (of == "#create:honey").then(|| "Honig".to_owned());
+        let read = |of: &str, _: &[String]| (of == "#create:honey").then(|| "Honig".to_owned());
         assert_eq!(read_names(&kept, read), "12 Honig ");
         assert_eq!(read_names(&name("other", "Other"), read), "Other");
         let cut = format!("{NAME}a{NAMED}b");
@@ -4938,6 +5055,70 @@ mod tests {
             redstone: 0,
         };
         assert_eq!(tube.displayed(), ("n".into(), "e".into()));
+    }
+
+    #[test]
+    fn what_is_filled_into_a_name_is_read_with_it() {
+        let head = name("block.head", "Head");
+        let whose = name_with("head.named", &["Notch", &head], "Notch's Head");
+        assert_eq!(plain(&whose), "Notch's Head");
+        let read = |of: &str, args: &[String]| match of {
+            "block.head" => Some("Kopf".to_owned()),
+            "head.named" => Some(format!("{} von {}", args[1], args[0])),
+            _ => None,
+        };
+        assert_eq!(
+            read_names(&format!("1 {whose}!"), read),
+            "1 Kopf von Notch!"
+        );
+        let text = |t: &str, colour| Part::Text {
+            text: t.to_owned(),
+            colour,
+        };
+        let part = Part::Name {
+            of: "head.named".into(),
+            args: vec!["Notch".into(), head.clone()],
+            text: "Notch's Head".into(),
+            colour: Some(GREEN),
+        };
+        assert_eq!(
+            parts(&format!("1 {}!", coloured(&whose, GREEN))),
+            [text("1 ", None), part, text("!", None)]
+        );
+        // Names in names without end are the server's words, not a deep call.
+        let mut deep = "x".to_owned();
+        for _ in 0..100 {
+            deep = name_with("head.named", &["y", &deep], "server");
+        }
+        assert!(read_names(&deep, read).contains("server"));
+    }
+
+    #[test]
+    fn a_translated_boiler_s_labels_line_up() {
+        let named = Lang {
+            resolve: &|key, args| {
+                let args: Vec<String> = args.iter().map(|a| plain(a)).collect();
+                let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                name_with(key, &args, &Lang::EN_US.format(key, &args))
+            },
+        };
+        let boiler = BoilerView {
+            passive: false,
+            active_heat: 4,
+            for_size: 4,
+            for_water: 4,
+        };
+        let stats = Stats {
+            rows: 4,
+            columns: 30,
+        };
+        let rows = |lang| boiler_text(Some(&boiler), Target::Board, stats, lang).1;
+        let plain_rows = |rows: Vec<Vec<String>>| -> Vec<Vec<String>> {
+            (rows.iter())
+                .map(|r| r.iter().map(|t| plain(t)).collect())
+                .collect()
+        };
+        assert_eq!(plain_rows(rows(&named)), rows(&Lang::EN_US));
     }
 
     #[test]

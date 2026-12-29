@@ -14,8 +14,8 @@ use create_engine::Block;
 use create_engine::contraption::Transform;
 use create_engine::display::{Config, is_nixie};
 
-const NIXIE: &str = "NixieText";
-const NIXIE_INDEX: &str = "NixieIndex";
+pub(super) const NIXIE: &str = "NixieText";
+pub(super) const NIXIE_INDEX: &str = "NixieIndex";
 /// A tube's two characters as it showed them (`NixieTubeRenderer`), for drawing it moving.
 pub(crate) const SHOWN: &str = "NixieShown";
 const LINK: &str = "DisplayLink";

@@ -63,9 +63,7 @@ pub(super) fn send(lv: &mut ServerLevel<'_>) {
                 let c = d.held.as_ref().map_or_else(Vec::new, |h| {
                     let mut c = held_tags(h);
                     if d.processing > 0
-                        && let Some((fluid, left)) =
-                            crate::glue::processing::recipes::with(|r| running_out(d, &r.emptying))
-                                .flatten()
+                        && let Some((fluid, left)) = running_out(d)
                     {
                         let key = fluid.key();
                         c.push(Tag::String(names::shown_fluid(&key).as_ref().into()));

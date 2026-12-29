@@ -1910,3 +1910,68 @@ fn a_toolbox_keeps_its_id_name_and_compartments() {
         },
     );
 }
+
+/// Create's loses its pages there, as it drops without its block entity. One that comes off as it
+/// lands has them already (`stage_held`).
+#[test]
+fn a_clipboard_that_cannot_land_drops_with_its_pages() {
+    const CLIPBOARD: &str =
+        "create:clipboard[face=wall,facing=north,waterlogged=false,written=true]";
+    isolated_assembly(
+        "glue::contraptions::carried_tests::a_clipboard_that_cannot_land_drops_with_its_pages",
+        || {
+            let (mut s, world) = TestServer::with_extra_states_and_items(
+                &[(CLIPBOARD, 0)],
+                &["create:clipboard"],
+                kinetics::register_kinetics,
+            );
+            with_test_world(world, || {
+                note_level(s.level().level, 0);
+                crate::glue::decor::register_clipboard(s.stack_of("create:clipboard", 1).item());
+                for (written, comes_off) in [(true, false), (true, true), (false, false)] {
+                    s.place(A, CLIPBOARD);
+                    notice(&s, A, AIR, CLIPBOARD);
+                    tick(&mut s);
+                    let mine = if written {
+                        named(&s, "create:clipboard")
+                    } else {
+                        s.stack_of("create:clipboard", 1)
+                    };
+                    if written {
+                        assert!(crate::glue::decor::set_placed_clipboard(
+                            &mut s.level(),
+                            A,
+                            mine.clone(),
+                            true
+                        ));
+                    }
+                    actors::carry_storage(&mut s.level(), KEY, A, &[([0; 3], 0)]);
+                    s.place(A, AIR);
+                    notice(&s, A, CLIPBOARD, AIR);
+                    tick(&mut s);
+                    let saved = actors::storage_to_nbt(&s.level(), KEY);
+                    actors::storage_from_nbt(&s.level(), KEY, saved.as_ref());
+                    s.dropped_stacks.clear();
+
+                    let to = |o| add(B, o);
+                    if comes_off {
+                        actors::expect_back(&mut s.level(), KEY, to, |_| true);
+                        let there = crate::glue::decor::dropped_clipboard(0, B);
+                        assert_eq!(there.as_ref(), Some(&mine));
+                        s.place(B, CLIPBOARD);
+                        notice(&s, B, AIR, CLIPBOARD);
+                        s.place(B, AIR);
+                        notice(&s, B, CLIPBOARD, AIR);
+                    } else {
+                        let state = s.state(CLIPBOARD);
+                        s.level().drop_block(B, state);
+                    }
+                    actors::release_storage(&mut s.level(), KEY, to, |_| false);
+                    tick(&mut s);
+                    let want = if comes_off { vec![] } else { vec![mine] };
+                    assert_eq!(s.dropped_stacks, want, "{written} {comes_off}");
+                }
+            });
+        },
+    );
+}

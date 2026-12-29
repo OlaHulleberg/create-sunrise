@@ -57,6 +57,11 @@ pub(super) fn carry_out(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, out: 
     if let Some(t) = stack(placard) {
         out.insert(PLACARD.into(), t);
     }
+    let clipboard = clipboard.or_else(|| {
+        (block == Block::Clipboard)
+            .then(super::plain_clipboard)
+            .flatten()
+    });
     if let Some(t) = stack(clipboard) {
         out.insert(CLIPBOARD.into(), t);
     }
@@ -108,6 +113,33 @@ pub(super) fn carry_drops(lv: &ServerLevel<'_>, data: &Compound) -> Vec<ItemStac
         .and_then(|b| super::brackets::bracket_id(b.block))
         .and_then(|id| crate::glue::processing::stacks::stack(host, &id, 1));
     placard.into_iter().chain(filters).chain(bracket).collect()
+}
+
+/// The clipboard on its way to the free cell `pos` is there already, so one that comes off as it
+/// lands drops with its pages.
+pub(in crate::glue) fn stage_clipboard(lv: &ServerLevel<'_>, pos: [i32; 3], data: &Compound) {
+    if let Some(Tag::Compound(c)) = data.get(&CLIPBOARD.into())
+        && let Some(stack) = ItemStack::from_nbt(&*lv.host, c)
+    {
+        with(lv.dim, |d| d.clipboards.insert(pos, stack));
+    }
+}
+
+/// The clipboard that could not land at `pos`, with its pages; Create loses it, as it has no block
+/// entity then. None for a `staged` one that came off, which dropped already.
+pub(in crate::glue) fn unlanded_clipboard(
+    lv: &ServerLevel<'_>,
+    pos: [i32; 3],
+    data: &Compound,
+    staged: bool,
+) -> Option<ItemStack> {
+    if staged {
+        return with(lv.dim, |d| d.clipboards.remove(&pos));
+    }
+    match data.get(&CLIPBOARD.into()) {
+        Some(Tag::Compound(c)) => ItemStack::from_nbt(&*lv.host, c),
+        _ => super::plain_clipboard(),
+    }
 }
 
 pub(super) fn carry_in(

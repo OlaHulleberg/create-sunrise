@@ -176,7 +176,8 @@ fn engine_lines(host: &dyn ClientHost, pos: [i32; 3]) -> Option<Vec<Vec<(String,
     let stress = &rules.stress;
     let part =
         create_engine::parts::parts_with(Block::PoweredShaft, &shaft_info, &settings, stress);
-    let capacity = part.map_or(0.0, |p| p.capacity);
+    // Without steam it adds none, and tells none (`Mth.equal(stressBase, 0)`).
+    let capacity = part.map(|p| p.capacity).filter(|c| c.abs() >= 1.0e-5)?;
     let (speed, _) = super::super::kinetics::shown_theory(host, level, shaft);
     let generated = data
         .as_ref()

@@ -65,9 +65,11 @@ pub fn adopt(block: Block, data: &mut Nbt) {
         Block::DisplayLink => ("DisplayLink", display(data)),
         Block::MechanicalCrafter => return crafter(data),
         Block::LecternController => return frequencies(data),
-        Block::Shaft | Block::Cogwheel | Block::LargeCogwheel | Block::FluidPipe => {
-            ("BracketState", bracket(data))
-        }
+        Block::Shaft
+        | Block::Cogwheel
+        | Block::LargeCogwheel
+        | Block::FluidPipe
+        | Block::GlassFluidPipe => ("BracketState", bracket(data)),
         _ => return,
     };
     if let (Nbt::Compound(c), Some(value)) = (data, value) {

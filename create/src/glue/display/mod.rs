@@ -59,8 +59,8 @@ use crate::platform::{
 use create_engine::Block;
 use create_engine::block_use;
 use create_engine::display::{
-    self, Board, BoardState, Config, Face, Lang, Link, NixieState, Reading, Shown, Source, Stats,
-    Target, Throughput,
+    self, Board, BoardState, Config, Face, Lang, Link, NixieState, Part, Reading, Shown, Source,
+    Stats, Target, Throughput,
 };
 use create_engine::kinetics::Dir;
 use create_engine::tank::Fluid;
@@ -402,6 +402,19 @@ pub(crate) fn with_language<T>(host: &dyn Host, f: impl FnOnce(&Lang<'_>) -> T) 
     })
 }
 
+/// [`with_language`] for what a display shows: each phrase as a name, for each client to read.
+pub(crate) fn with_names<T>(host: &dyn Host, f: impl FnOnce(&Lang<'_>) -> T) -> T {
+    with_language(host, |lang| {
+        f(&Lang {
+            resolve: &|key, args| {
+                let plain: Vec<String> = args.iter().map(|a| display::plain(a)).collect();
+                let plain: Vec<&str> = plain.iter().map(String::as_str).collect();
+                display::name_with(key, args, &lang.format(key, &plain))
+            },
+        })
+    })
+}
+
 /// An item id as its English name (`oak_planks` as `Oak Planks`), for the sorts that hold only
 /// the id.
 pub(crate) fn item_name(id: &str) -> String {
@@ -490,24 +503,46 @@ fn sign_at(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<(bool, [String; 4], [S
     ))
 }
 
-/// A sign line's plain text, as its component is saved: a string, or a compound with `text`
-/// (and `extra`).
+/// A sign line's plain text, as its component is saved.
 fn message_text(tag: &Tag) -> String {
+    display::plain(&marked_text(tag))
+}
+
+/// The marked text ([`display::parts`]) of a saved component: a string, or a compound with
+/// `text` or `translate` (and `extra`).
+fn marked_text(tag: &Tag) -> String {
+    let string = |c: &Compound, key: &str| match c.get(&key.into()) {
+        Some(Tag::String(s)) => Some(display::unmarked(&s.to_string_lossy())),
+        _ => None,
+    };
     match tag {
-        Tag::String(s) => s.to_string_lossy(),
+        Tag::String(s) => display::unmarked(&s.to_string_lossy()),
         Tag::Compound(c) => {
-            let mut out = match c.get(&"text".into()) {
-                Some(Tag::String(s)) => s.to_string_lossy(),
-                _ => String::new(),
+            let mut out = match string(c, "translate") {
+                Some(of) => {
+                    let args: Vec<String> = match c.get(&"with".into()) {
+                        Some(Tag::List(l)) => l.iter().map(marked_text).collect(),
+                        _ => Vec::new(),
+                    };
+                    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                    let text = string(c, "fallback").unwrap_or_else(|| of.clone());
+                    display::name_with(&of, &args, &text)
+                }
+                None => string(c, "text").unwrap_or_default(),
             };
+            let colour =
+                string(c, "color").and_then(|c| u32::from_str_radix(c.strip_prefix('#')?, 16).ok());
+            if let Some(rgb) = colour {
+                out = display::coloured(&out, rgb);
+            }
             if let Some(Tag::List(extra)) = c.get(&"extra".into()) {
                 for e in extra {
-                    out.push_str(&message_text(e));
+                    out.push_str(&marked_text(e));
                 }
             }
             out
         }
-        Tag::List(parts) => parts.iter().map(message_text).collect(),
+        Tag::List(parts) => parts.iter().map(marked_text).collect(),
         _ => String::new(),
     }
 }
@@ -890,14 +925,16 @@ fn stats_of(lv: &ServerLevel<'_>, link: [i32; 3], pos: [i32; 3], target: Target)
     }
 }
 
-/// `text` with what the game translates by a key alone as a [`display::name`].
+/// `text` with what the game translates as a [`display::name`].
 fn names_in(host: &dyn Host, text: &Text) -> String {
     let mut own = text.clone();
     own.children = Vec::new();
     let shown = display::unmarked(&host.text_string(&own));
     let mut out = match &text.content {
-        TextContent::Translatable { key, arguments, .. } if arguments.is_empty() => {
-            display::name(key, &shown)
+        TextContent::Translatable { key, arguments, .. } => {
+            let args: Vec<String> = arguments.iter().map(|a| names_in(host, a)).collect();
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            display::name_with(key, &args, &shown)
         }
         _ => shown,
     };
@@ -912,6 +949,15 @@ fn item_text(host: &dyn Host, stack: &ItemStack) -> String {
     host.hover_name(stack)
         .map(|name| names_in(host, &name))
         .unwrap_or_default()
+}
+
+/// `ItemStack.getHoverName().plainCopy()`: the name without what is appended to it.
+pub(crate) fn plain_item_text(host: &dyn Host, stack: &ItemStack) -> String {
+    let own = |mut name: Text| {
+        name.children = Vec::new();
+        names_in(host, &name)
+    };
+    host.hover_name(stack).map(own).unwrap_or_default()
 }
 
 /// `FluidStack.getHoverName` as a source gives it.
@@ -1187,7 +1233,7 @@ fn read_source(
         Source::Scoreboard => {
             let name = config.objective.clone().unwrap_or_default();
             let Some(objective) = lv.host.objective(&name) else {
-                let text = with_language(&*lv.host, |lang| {
+                let text = with_names(&*lv.host, |lang| {
                     lang.format(
                         "create.display_source.scoreboard.objective_not_found",
                         &[&name],
@@ -1399,6 +1445,69 @@ fn text_snbt(s: &str) -> String {
     format!("{{text:\"\",extra:[{}]}}", extra.join(","))
 }
 
+/// A page as a text component in SNBT, its names left for each reader's game.
+fn page_snbt(page: &str) -> String {
+    let own = |part: &Part| {
+        let (body, colour) = match part {
+            Part::Text { text, colour } => (format!("text:{}", quoted(text)), colour),
+            Part::Name {
+                of,
+                args,
+                text,
+                colour,
+            } => {
+                let args: Vec<String> = args.iter().map(|a| page_snbt(a)).collect();
+                let with = match args.is_empty() {
+                    true => String::new(),
+                    false => format!(",with:[{}]", args.join(",")),
+                };
+                let (of, text) = (quoted(of), quoted(text));
+                (format!("translate:{of}{with},fallback:{text}"), colour)
+            }
+        };
+        let colour = colour.map_or_else(String::new, |rgb| format!(",color:\"#{rgb:06X}\""));
+        format!("{{{body}{colour}}}")
+    };
+    match &display::parts(page)[..] {
+        [] => "{text:\"\"}".to_owned(),
+        [one] => own(one),
+        parts => {
+            let parts: Vec<String> = parts.iter().map(own).collect();
+            format!("{{text:\"\",extra:[{}]}}", parts.join(","))
+        }
+    }
+}
+
+/// `text` with its fluids named by their key (`FluidType.getDescriptionId`), as a book's
+/// component needs it: the first the game has words for.
+fn fluids_by_key(host: &dyn Host, text: &str) -> String {
+    let key = |id: &str| {
+        let (ns, path) = id.split_once(':').unwrap_or(("minecraft", id));
+        ["fluid_type", "fluid", "block"]
+            .map(|kind| format!("{kind}.{ns}.{path}"))
+            .into_iter()
+            .find(|key| host.text_string(&Text::translate(key.as_str(), Vec::new())) != *key)
+    };
+    let mut pieces = text.split(display::NAME);
+    let mut out = pieces.next().unwrap_or_default().to_owned();
+    for piece in pieces {
+        out.push(display::NAME);
+        let fluid = piece.strip_prefix('#').and_then(|p| {
+            let (id, rest) = p.split_once(display::NAMED)?;
+            Some((key(id)?, rest))
+        });
+        match fluid {
+            Some((key, rest)) => {
+                out.push_str(&key);
+                out.push(display::NAMED);
+                out.push_str(rest);
+            }
+            None => out.push_str(piece),
+        }
+    }
+    out
+}
+
 /// `SignDisplayTarget.acceptText`: from `line` down both sides, each cut to the sign's line
 /// width (`getString(getMaxTextLineWidth)`: 90, a hanging sign's 60); only lines that differ
 /// are written, through `/data`, which redraws the sign.
@@ -1458,6 +1567,7 @@ fn write_lectern(
     text: &[String],
 ) {
     let dim = lv.dim;
+    let text: Vec<String> = (text.iter()).map(|t| fluids_by_key(&*lv.host, t)).collect();
     let Some(data) = lv
         .host
         .block_entity(lv.level, target)
@@ -1480,9 +1590,9 @@ fn write_lectern(
     let page_text = |t: &Tag| -> String {
         match t {
             Tag::Compound(c) if c.get(&"raw".into()).is_some() => {
-                c.get(&"raw".into()).map(message_text).unwrap_or_default()
+                c.get(&"raw".into()).map(marked_text).unwrap_or_default()
             }
-            other => message_text(other),
+            other => marked_text(other),
         }
     };
     let pages_of = |key: &str| -> Vec<String> {
@@ -1525,7 +1635,7 @@ fn write_lectern(
     }
     let list = pages
         .iter()
-        .map(|p| format!("{{raw:{}}}", text_snbt(p)))
+        .map(|p| format!("{{raw:{}}}", page_snbt(p)))
         .collect::<Vec<_>>()
         .join(",");
     let command = if written {
@@ -1614,7 +1724,7 @@ fn update(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let Some((line, config, started)) = with_world(|w| {
         let l = w.dims[dim].displays.links.get_mut(&pos)?;
         let had = l.config.start_time;
-        let line = with_language(&*lv.host, |lang| l.line(reading, target, stats, lang));
+        let line = with_names(&*lv.host, |lang| l.line(reading, target, stats, lang));
         Some((line, l.config.clone(), had != l.config.start_time))
     })
     .flatten() else {
@@ -1628,7 +1738,7 @@ fn update(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     crate::glue::advancements::award_placer(lv, pos, "display_link");
     match target {
         Target::Nixie => {
-            let text = with_language(&*lv.host, |lang| {
+            let text = with_names(&*lv.host, |lang| {
                 display::provide_text(source, &config, &line, target, lang)
             });
             let first = display::uncoloured(&text.into_iter().next().unwrap_or_default());
@@ -1660,7 +1770,7 @@ fn update(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
             }
         }
         Target::Sign { .. } | Target::Lectern => {
-            let text = with_language(&*lv.host, |lang| {
+            let text = with_names(&*lv.host, |lang| {
                 display::provide_text(source, &config, &line, target, lang)
             });
             if target == Target::Lectern {
@@ -1672,7 +1782,7 @@ fn update(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         Target::Addon => {
             let name = block_name(lv, target_pos);
             if let Some(addon_target) = crate::api::display::target_of(&name) {
-                let mut text: Vec<String> = with_language(&*lv.host, |lang| {
+                let mut text: Vec<String> = with_names(&*lv.host, |lang| {
                     display::provide_text(source, &config, &line, target, lang)
                 })
                 .into_iter()
@@ -1706,7 +1816,7 @@ fn update(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
                 return;
             }
             // `FlapDisplaySection.refresh`: each client's `getString()`.
-            let text: Vec<Vec<String>> = with_language(&*lv.host, |lang| {
+            let text: Vec<Vec<String>> = with_names(&*lv.host, |lang| {
                 display::provide_flap_text(source, &config, &line, lang)
                     .into_iter()
                     .map(|l| l.iter().map(|t| display::uncoloured(t)).collect())
@@ -3582,7 +3692,10 @@ fn displays_from_nbt(dim: usize, data: &Compound) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Dir, ItemStack, board_placement, count_stacks, panels_of};
+    use super::{
+        Dir, ItemStack, Tag, board_placement, count_stacks, display, marked_text, message_text,
+        page_snbt, panels_of,
+    };
     use crate::platform::{Identifier, prelude::ItemsHost, testing::FakeHost};
 
     /// A reserved line is saved with its target, so it holds whichever of the chunks of the target
@@ -3664,6 +3777,42 @@ mod tests {
                 });
             },
         );
+    }
+
+    #[test]
+    fn a_page_keeps_its_names_for_the_reader() {
+        let head = display::name("block.head", "Head");
+        let whose = display::name_with("head.named", &["Notch", &head], "Notch's \"Head\"");
+        let page = format!("1 {}", display::coloured(&whose, display::GREEN));
+        let snbt = page_snbt(&page);
+        assert_eq!(
+            snbt,
+            "{text:\"\",extra:[{text:\"1 \"},{translate:\"head.named\",\
+             with:[{text:\"Notch\"},{translate:\"block.head\",fallback:\"Head\"}],\
+             fallback:\"Notch's \\\"Head\\\"\",color:\"#55FF55\"}]}"
+        );
+        // Read back it is the same page, so that a book is not written again for nothing.
+        let text = |t: &str| Tag::String(t.into());
+        let entry = |c: Vec<(&str, Tag)>| {
+            Tag::Compound(c.into_iter().map(|(k, v)| (k.into(), v)).collect())
+        };
+        let inner = entry(vec![
+            ("translate", text("block.head")),
+            ("fallback", text("Head")),
+        ]);
+        let named = entry(vec![
+            ("translate", text("head.named")),
+            ("with", Tag::List(vec![text("Notch"), inner])),
+            ("fallback", text("Notch's \"Head\"")),
+            ("color", text("#55FF55")),
+        ]);
+        let saved = entry(vec![
+            ("text", text("")),
+            ("extra", Tag::List(vec![text("1 "), named])),
+        ]);
+        assert_eq!(marked_text(&saved), page);
+        assert_eq!(message_text(&saved), "1 Notch's \"Head\"");
+        assert_eq!(page_snbt(""), "{text:\"\"}");
     }
 
     /// What `FlapDisplayBlockEntity.write` gives for a board two wide with a dyed, glowing line set
