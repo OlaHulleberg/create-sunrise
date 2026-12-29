@@ -9,6 +9,26 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Leftovers of addon edge points (branch `fix/edge-point-leftovers`, #1238), in game on Dev `814d486`
+
+Played with a throwaway addon (not committed): a directional point that answers `None` while its `on` property is `false`, beside one
+that is on and Create's own track observer, all three with the same kind of pick, and one that is a spout target too. "Main" is `c543196c`.
+
+- **A point that is off as a structure turns it.** Switched on after the landing it faces the way the observer beside it does: a bearing
+  by one, two and three quarters with picks looking either way, a cart round a corner, a piston and a rope pulley (which don't turn
+  it), and a cannon's print as saved, turned by 90 and 180 degrees, mirrored both ways, and both at once. The world closed and
+  opened again mid-turn: the same. On a server with one joined client: a bearing (one and two quarters), the cart, and a server
+  restart mid-turn. On main it faced the other way in both turns played (a half and a quarter).
+- **An addon taken away.** A line with one point and no trains, signals or observers; the world opened without the addon, stone put in the
+  point's place, and opened again with it: no point is left. On main `bound` still says `Some(true)` on the stone.
+- **A spout target that is a point too** registers, binds and is filled by a spout. Main refuses it (`InvalidBlock`) as the spout
+  target is registered first.
+- **Still so:** a Redstone Link can't be an edge point. No addon asked for one yet.
+- **Tests** shown to fail without their fix: the turned point that is off, what a schematic saves of it and a client is sent of it (4
+  breaks), the railway saved again without the row, registration in any order, and that an addon's point lights no observer of Create's.
+
+Not played: a gantry, a train taken apart on a turned track, picks on curves, a machine over a belt that is a point too (unit test).
+
 ## Creative fluid tanks on moving structures (branch `fix/creative-tank-joined`), in game on Dev `814d486`
 
 A creative fluid tank of 2x2x2 with lava, its block entity's data set by command, with no glue. Main is `6f08a6ed`.

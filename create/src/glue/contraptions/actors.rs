@@ -2501,9 +2501,11 @@ fn take_block_data(
             }
             out.mounted = mounted;
             // Another mod's edge point: which way its pick points, as for Create's observers.
-            if state.is_some_and(|s| crate::glue::trains::points::is_point_state(&*lv.host, s)) {
+            if let Some(own) = &raw
+                && state.is_some_and(|s| crate::glue::trains::points::is_point_state(&*lv.host, s))
+            {
                 let mut engine = Compound::new();
-                crate::glue::trains::tracks::carry_pick(dim, pos, &mut engine);
+                crate::glue::trains::tracks::carry_addon_pick(dim, pos, own, &mut engine);
                 out.engine = (!engine.is_empty()).then_some(engine);
             }
         }

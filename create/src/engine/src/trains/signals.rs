@@ -219,7 +219,16 @@ impl Railway {
     pub fn pick_direction(&self, pos: Place) -> Option<crate::bezier::Vec3> {
         let turned = self.turned.get(&pos).copied();
         let target = self.targets.get(&pos)?;
-        turned.or_else(|| self.net.pick_direction(&self.tracks, pos.dim, target))
+        turned.or_else(|| self.way_of(pos.dim, target))
+    }
+
+    /// The way a pick of `target` in level `dim` points along its track; none off the graph.
+    pub fn way_of(
+        &self,
+        dim: usize,
+        target: &crate::network::Target,
+    ) -> Option<crate::bezier::Vec3> {
+        self.net.pick_direction(&self.tracks, dim, target)
     }
 
     /// A pick turned by a structure, read with its target: which way it should point.

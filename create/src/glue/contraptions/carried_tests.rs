@@ -1648,6 +1648,23 @@ fn a_turned_track_observer_finds_the_track_it_was_turned_to() {
 /// to the track it was turned to.
 #[test]
 fn a_turned_addon_edge_point_finds_the_track_it_was_turned_to() {
+    turn_addon_point(
+        "a_turned_addon_edge_point_finds_the_track_it_was_turned_to",
+        false,
+    );
+}
+
+/// One that is no point now (`None`) isn't on the railway to tell which way it points; turned,
+/// it faces its way all the same once it is one again.
+#[test]
+fn a_turned_edge_point_that_is_off_faces_its_way_once_it_is_on() {
+    turn_addon_point(
+        "a_turned_edge_point_that_is_off_faces_its_way_once_it_is_on",
+        true,
+    );
+}
+
+fn turn_addon_point(name: &str, off: bool) {
     use crate::api::trains::points::{PointQuery, PointSpec, register_point};
     use crate::glue::trains::{points, tracks};
     use create_engine::network::Target;
@@ -1655,8 +1672,9 @@ fn a_turned_addon_edge_point_finds_the_track_it_was_turned_to() {
     use std::sync::OnceLock;
     const POINT: &str = "mymod:penalty_anchor";
     static KIND: OnceLock<crate::platform::BlockEntityTypeKey> = OnceLock::new();
-    fn anchor(_: &PointQuery<'_>) -> Option<PointSpec> {
-        Some(PointSpec::new(100, true))
+    fn anchor(q: &PointQuery<'_>) -> Option<PointSpec> {
+        let on = !q.data.contains_key(&"Off".into());
+        on.then(|| PointSpec::new(100, true))
     }
     fn setup(r: &mut dyn crate::platform::Registrar) {
         r.block_key(POINT);
@@ -1665,7 +1683,7 @@ fn a_turned_addon_edge_point_finds_the_track_it_was_turned_to() {
         register_point(r, POINT, &kind, anchor).unwrap();
     }
     isolated_assembly(
-        "glue::contraptions::carried_tests::a_turned_addon_edge_point_finds_the_track_it_was_turned_to",
+        &format!("glue::contraptions::carried_tests::{name}"),
         || {
             let (mut s, world) = TestServer::with_extra_states(&[], &[(POINT, 0)], setup);
             let kind = *KIND.get().unwrap();
@@ -1683,21 +1701,26 @@ fn a_turned_addon_edge_point_finds_the_track_it_was_turned_to() {
                     }
                 });
                 // Picked on the track at z 6, looking west.
-                let own = Compound::from([
+                let mut own = Compound::from([
                     ("TargetTrack".into(), ints([1, -1, 2])),
                     ("TargetDirection".into(), Tag::Byte(1)),
                 ]);
+                if off {
+                    own.insert("Off".into(), Tag::Byte(1));
+                }
                 s.with_entity(A, POINT, kind, own.clone());
                 points::loaded(&s, level, A, &own);
-                ensure();
+                if !off {
+                    ensure();
+                }
                 let picked = Target {
                     track: [5, 63, 6],
                     front: true,
                     bezier: None,
                 };
                 with_world(|w| {
-                    assert!(w.railway.point_bound(here(A)));
-                    assert_eq!(w.railway.net.bound[&here(A)], picked);
+                    assert_eq!(w.railway.point_bound(here(A)), !off);
+                    assert_eq!(w.railway.net.bound.get(&here(A)), (!off).then_some(&picked));
                 });
                 // Taken by a structure turning half way round, saved and read back with it.
                 actors::carry_storage(&mut s.level(), KEY, A, &[([0; 3], 0)]);
@@ -1715,6 +1738,18 @@ fn a_turned_addon_edge_point_finds_the_track_it_was_turned_to() {
                 let data = &s.entity_data[&B];
                 assert_eq!(data.get(&"TargetTrack".into()), Some(&ints([-1, -1, -2])));
                 assert!(data.get(&"RotatedAxis".into()).is_some());
+                if off {
+                    // A whole turn more before it is a point again.
+                    for _ in 0..2 {
+                        actors::carry_storage(&mut s.level(), KEY, B, &[([0; 3], 0)]);
+                        actors::release_storage(&mut s.level(), KEY, turned, |_| true);
+                    }
+                    let mut data = s.entity_data[&B].clone();
+                    assert_eq!(data.get(&"TargetTrack".into()), Some(&ints([-1, -1, -2])));
+                    data.remove(&"Off".into());
+                    s.entity_data.insert(B, data.clone());
+                    points::loaded(&s, level, B, &data);
+                }
                 // On the track at z 2 now, looking east: the way it was turned to.
                 ensure();
                 let target = Target {
