@@ -30,12 +30,15 @@ thread_local! {
     /// Each carriage's pivot last tick, the entities touching it then (`collidingEntities`) and
     /// those near it that stood on the ground then, for its motion and its run-over damage.
     static LAST: RefCell<HashMap<(usize, u32, usize), Touching>> = RefCell::new(HashMap::new());
+    /// The carriages whose actors let go in their level's next tick.
+    static LET_GO: RefCell<Vec<(usize, u32, usize)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// The world closed.
 pub fn forget() {
     CARRIED.with_borrow_mut(HashMap::clear);
     LAST.with_borrow_mut(HashMap::clear);
+    LET_GO.take();
 }
 
 /// Whether an actor of carriage `car` of train `train` holds it in level `dim`.
@@ -46,6 +49,7 @@ pub fn stalled(dim: usize, train: u32, car: usize) -> bool {
 /// After the trains moved: each loaded carriage's actors tick where it is now; a train whose
 /// carriage an actor stalls stands still on its next tick.
 pub fn tick(lv: &mut ServerLevel<'_>) {
+    let_go(lv);
     let dim = lv.dim;
     let mut hashes = Vec::new();
     let poses: Vec<(u32, usize, Frame)> = with_world(|w| {
@@ -151,6 +155,26 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
             }
         }
     });
+}
+
+/// The actors of the trains in level `lv` whose stall was cancelled let go.
+fn let_go(lv: &mut ServerLevel<'_>) {
+    let trains = with_world(|w| std::mem::take(&mut w.railway.unstalled)).unwrap_or_default();
+    let mut keys = LET_GO.take();
+    if !trains.is_empty() {
+        CARRIED.with_borrow(|m| keys.extend(m.keys().filter(|k| trains.contains(&k.1))));
+    }
+    let (mut here, elsewhere) = keys.into_iter().partition::<Vec<_>, _>(|k| k.0 == lv.dim);
+    LET_GO.set(elsewhere);
+    here.sort_unstable();
+    here.dedup();
+    for (dim, train, car) in here {
+        let Some(mut carried) = CARRIED.with_borrow_mut(|m| m.remove(&(dim, train, car))) else {
+            continue;
+        };
+        actors::cancel_stall(lv, super::cargo::key(train, car), &mut carried);
+        CARRIED.with_borrow_mut(|m| m.insert((dim, train, car), carried));
+    }
 }
 
 /// `Carriage.removeAndSaveEntity`: carriage `car` of train `train` left level `lv`, or the chunk
@@ -1032,6 +1056,16 @@ mod tests {
                     s.unloaded.clear();
                     tick(&mut s.level());
                     assert_eq!(progress(id), Some(4));
+                    // `Train.cancelStall`: a wrench moved the train out of it.
+                    let digs = (0..500).any(|_| {
+                        tick(&mut s.level());
+                        !s.cracks.is_empty()
+                    });
+                    assert!(digs && stalled(0, id, 0));
+                    with_world(|w| w.railway.unstalled.push(id));
+                    tick(&mut s.level());
+                    assert!(!stalled(0, id, 0) && s.cracks.is_empty());
+                    assert_eq!(progress(id), None);
                 });
             },
         );

@@ -15,6 +15,7 @@ use crate::platform::{
 use create_engine::Block;
 use create_engine::tank::Fluid;
 use create_engine::toolbox;
+use std::collections::HashSet;
 
 /// Where a fixed interface is.
 #[derive(Clone, Copy, Debug)]
@@ -83,9 +84,19 @@ fn reached(stored: &Stored) -> usize {
     }
 }
 
+/// The blocks whose storage an interface reaches ([`actors::interface_reach`]).
+type Reach = Option<HashSet<[i32; 3]>>;
+
+fn within(reach: &Reach, block: [i32; 3]) -> bool {
+    reach.as_ref().is_none_or(|r| r.contains(&block))
+}
+
 /// Slot `index` of the shared inventory: its storage block and the slot in it.
-fn locate(storage: &Mounted, mut index: usize) -> Option<(usize, usize)> {
-    for (b, (_, stored)) in storage.iter().enumerate() {
+fn locate(storage: &Mounted, reach: &Reach, mut index: usize) -> Option<(usize, usize)> {
+    for (b, (o, stored)) in storage.iter().enumerate() {
+        if !within(reach, *o) {
+            continue;
+        }
         let n = reached(stored);
         if index < n {
             return Some((b, index));
@@ -104,8 +115,8 @@ struct Slot {
     endless: bool,
 }
 
-fn slot(storage: &Mounted, index: usize) -> Option<Slot> {
-    let (b, s) = locate(storage, index)?;
+fn slot(storage: &Mounted, reach: &Reach, index: usize) -> Option<Slot> {
+    let (b, s) = locate(storage, reach, index)?;
     let stored = &storage[b].1;
     Some(Slot {
         held: stored[s].clone(),
@@ -140,16 +151,30 @@ impl Shared {
         Ok(n)
     }
 
+    fn reach(self) -> Reach {
+        actors::interface_reach(self.dim, self.pos)
+    }
+
+    /// The handlers addons keep for its storage blocks.
+    fn addons(self, host: &mut dyn ServerHost) -> Vec<mounted_items::Carried> {
+        match self.reach() {
+            Some(blocks) => actors::on_hand(blocks, || mounted_items::of(host, self.source)),
+            None => mounted_items::of(host, self.source),
+        }
+    }
+
     /// The slots of the storage blocks whose items the contraption carries itself.
     fn own_slots(self, host: &mut dyn ServerHost) -> usize {
+        let reach = self.reach();
         carried::with_items(host, self.source, |s| {
-            s.iter().map(|(_, b)| reached(b)).sum()
+            let mine = s.iter().filter(|(o, _)| within(&reach, *o));
+            mine.map(|(_, b)| reached(b)).sum()
         })
         .unwrap_or(0)
     }
 
     fn slots(self, host: &mut dyn ServerHost) -> usize {
-        let shared = mounted_items::of(host, self.source);
+        let shared = self.addons(host);
         self.own_slots(host) + shared.iter().map(|h| h.size(host)).sum::<usize>()
     }
 
@@ -161,7 +186,7 @@ impl Shared {
         index: usize,
     ) -> Option<(mounted_items::Carried, usize)> {
         let mut index = index.checked_sub(self.own_slots(host))?;
-        for handler in mounted_items::of(host, self.source) {
+        for handler in self.addons(host) {
             let size = handler.size(host);
             if index < size {
                 return Some((handler, index));
@@ -172,7 +197,8 @@ impl Shared {
     }
 
     fn slot(self, host: &mut dyn ServerHost, index: usize) -> Option<Slot> {
-        carried::with_items(host, self.source, |s| slot(s, index)).flatten()
+        let reach = self.reach();
+        carried::with_items(host, self.source, |s| slot(s, &reach, index)).flatten()
     }
 
     /// `ItemStackHandler.insertItem`: how much of `amount` of `resource` went into slot `index`.
@@ -210,8 +236,9 @@ impl Shared {
         let Some(stack) = resource.to_stack(have + n).filter(|_| n > 0) else {
             return Ok(0);
         };
+        let reach = self.reach();
         let wrote = carried::change_items(host, tx, self.source, |storage| {
-            let (b, s) = locate(storage, index)?;
+            let (b, s) = locate(storage, &reach, index)?;
             storage[b].1[s] = Some(stack);
             Some(n)
         })?;
@@ -248,8 +275,9 @@ impl Shared {
             return self.transferred(host, tx, n);
         }
         let max = slot_limit(&*host, &held);
+        let reach = self.reach();
         let wrote = carried::change_items(host, tx, self.source, |storage| {
-            let (b, s) = locate(storage, index)?;
+            let (b, s) = locate(storage, &reach, index)?;
             let stored = &mut storage[b].1;
             stored[s] = held.shrink(n);
             if !actors::takes_any(stored) {
@@ -265,12 +293,16 @@ impl Shared {
 
     /// The carried tank indices this interface reaches, in carried order.
     fn reached_indices(&self, tanks: &[CarriedTank]) -> Vec<usize> {
-        tanks
-            .iter()
-            .enumerate()
-            .filter(|(_, t)| t.reached(self.kind))
-            .map(|(i, _)| i)
-            .collect()
+        let kind = |i: &usize| tanks[*i].reached(self.kind);
+        match self.reach() {
+            None => (0..tanks.len()).filter(kind).collect(),
+            reach => {
+                let mine = actors::tanks_within(self.dim, self.key, reach.as_ref());
+                mine.into_iter()
+                    .filter(|i| *i < tanks.len() && kind(i))
+                    .collect()
+            }
+        }
     }
 
     /// `FluidTank.fill`: how much of `amount` of `fluid` went into tank `index` (the carried
@@ -748,6 +780,92 @@ mod tests {
                         Ok::<(), ()>(())
                     });
                     assert_eq!([4, 5, 32].map(|i| h.amount(&mut s, i)), [5, 0, 1]);
+                });
+            },
+        );
+    }
+
+    /// `PortableStorageInterfaceBlockEntity.startTransferringTo` takes one contraption's storage:
+    /// each hand of a clock is one.
+    #[test]
+    fn an_interface_on_one_hand_of_a_clock_reaches_only_that_hand() {
+        isolated_assembly(
+            "glue::contraptions::interface::tests::an_interface_on_one_hand_of_a_clock_reaches_only_that_hand",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                s.place(ITEMS, PORTABLE_STORAGE_INTERFACE);
+                s.place(OTHER, PORTABLE_FLUID_INTERFACE);
+                with_test_world(world, || {
+                    let key = [3, 64, 3];
+                    let hands = [[0, 1, 0], [0, 2, 0]];
+                    with_world(|w| {
+                        let clock = create_engine::lifts::RunningClock {
+                            clock: Default::default(),
+                            facing: create_engine::kinetics::Dir::Up,
+                            rpm: 16.0,
+                            hour: vec![(hands[0], 1)],
+                            minute: Some((0, vec![(hands[1], 1)])),
+                        };
+                        w.dims[0].lifts.clocks.insert(key, clock);
+                    });
+                    let tanks = [500, 900].into_iter().zip(hands).map(|(amount, at)| {
+                        let tank = Tank {
+                            fluid: Some(Fluid::Water),
+                            amount,
+                        };
+                        let saved = actors::saved_test_tank(Multi {
+                            width: 1,
+                            height: 1,
+                            window: false,
+                            tank,
+                        });
+                        let crate::platform::Tag::List(mut l) = saved else {
+                            unreachable!()
+                        };
+                        let crate::platform::Tag::Compound(mut c) = l.remove(0) else {
+                            unreachable!()
+                        };
+                        let at = crate::platform::Tag::IntArray(at.to_vec());
+                        c.insert("pos".into(), at);
+                        crate::platform::Tag::Compound(c)
+                    });
+                    let tanks = crate::platform::Tag::List(tanks.collect());
+                    actors::storage_from_nbt(&s.level(), key, Some(&tanks));
+                    let five = s.barrel([20, 64, 20], 5);
+                    let r = ItemResource::of(&five);
+                    let fresh: Mounted = vec![
+                        (hands[0], vec![Some(five.clone())].into()),
+                        (hands[1], vec![None, Some(five), None].into()),
+                    ];
+                    let level = s.level().level;
+                    let (h, f) = (items(level, 0, ITEMS), fluids(level, 0, OTHER));
+                    for (part, slots, water) in [(1, 1, 500), (2, 3, 900)] {
+                        actors::set_carried_storage(0, key, fresh.clone());
+                        for at in [ITEMS, OTHER] {
+                            let mut psi = connect(at, key);
+                            psi.part = part;
+                            with_world(|w| w.dims[0].psis.insert(at, psi));
+                        }
+                        assert_eq!(h.size(&mut s), slots);
+                        let pos = ITEMS;
+                        let at = At { level, dim: 0, pos };
+                        let x = at.connected(&s, Block::PortableStorageInterface).unwrap();
+                        let _ = s.transaction(|host, tx| {
+                            for i in 0..slots {
+                                x.extract(host, tx, i, &r, 5).unwrap();
+                                assert_eq!(x.insert(host, tx, i, &r, 7).unwrap(), 7);
+                            }
+                            Ok::<(), ()>(())
+                        });
+                        let now = actors::carried_storage(0, key).unwrap();
+                        let (mine, other) = (usize::from(part) - 1, 2 - usize::from(part));
+                        assert_eq!(now[other], fresh[other], "the other hand's");
+                        assert!(now[mine].1.iter().all(|s| s.as_ref().unwrap().count() == 7));
+                        assert_eq!((f.size(&mut s), f.amount(&mut s, 0)), (1, water));
+                        let w = Fluid::Water;
+                        assert_eq!(actors::pfi_drain(&s.level(), OTHER, 5000, w), water);
+                        assert_eq!(actors::pfi_fill(&s.level(), OTHER, w, water), Some(water));
+                    }
                 });
             },
         );

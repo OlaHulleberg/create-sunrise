@@ -487,6 +487,16 @@ pub(super) fn hand_blocks(dim: usize, pos: [i32; 3], hand: Hand) -> Option<HashS
     with_world(|w| Some(hand.blocks(w.dims[dim].lifts.clocks.get(&pos)?))).flatten()
 }
 
+/// The hand of the clock at `pos` with the block at offset `local`; None for anything else.
+pub(super) fn hand_of(dim: usize, pos: [i32; 3], local: [i32; 3]) -> Option<Hand> {
+    with_world(|w| {
+        let c = w.dims[dim].lifts.clocks.get(&pos)?;
+        let first = c.hour.iter().any(|b| b.0 == local);
+        Some(if first { Hand::First } else { Hand::Minute })
+    })
+    .flatten()
+}
+
 /// Which of the structures at one anchor: a clock has two, a pulley only the first.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Hand {

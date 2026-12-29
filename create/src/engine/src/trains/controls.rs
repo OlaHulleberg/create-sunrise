@@ -131,6 +131,14 @@ impl Railway {
         {
             return Some(Prompt::Arrived(name(self, p)));
         }
+        // Driven the other way out of what holds it.
+        if speed != 0
+            && let Some(before) = self.trains[i].train.speed_before_stall
+            && before * f64::from(speed) <= 0.0
+        {
+            self.trains[i].train.cancel_stall();
+            self.unstalled.push(id);
+        }
         let mut prompt = Prompt::None;
         if let Some(p) = station
             && speed != 0
@@ -366,6 +374,22 @@ mod tests {
             assert_eq!((t.train.speed, t.train.nav.is_none()), (0.0, true));
             t.runtime.paused = false;
             assert!(arrives(&mut r), "{keys}");
+        }
+    }
+
+    /// `CarriageContraptionEntity.control`: `cancelStall` for a driver who turns back from what
+    /// holds the train; who drives on into it waits.
+    #[test]
+    fn a_driver_backs_out_of_what_holds_the_train() {
+        use crate::train_controls::{BACK, Driving, FORWARD};
+        for (keys, out) in [(1 << FORWARD, false), (1 << BACK, true), (0, false)] {
+            let (mut r, _) = to_far();
+            let id = r.trains[0].id;
+            r.trains[0].train.stalled = true;
+            r.trains[0].train.speed_before_stall = Some(0.5);
+            r.control(id, keys, false, &mut Driving::default());
+            assert_eq!(r.trains[0].train.stalled, !out);
+            assert_eq!(r.unstalled.contains(&id), out);
         }
     }
 

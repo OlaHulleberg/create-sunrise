@@ -4139,16 +4139,21 @@ fn stop_actors(lv: &mut ServerLevel<'_>, key: [i32; 3], list: &mut [Actor]) {
         super::addon::stop(lv, key, a);
         let mut effects = Vec::new();
         a.stop(&mut effects);
-        for e in effects {
-            match e {
-                Effect::Crack(p, stage) => {
-                    lv.level
-                        .set_break_progress(&mut *lv.host, a.breaker_id, p, stage);
-                }
-                Effect::ContactLeft(p) => contact_left(lv, p),
-                Effect::Toll(p, bell) => toll(lv, p, bell),
-                _ => {}
+        leave_off(lv, a.breaker_id, effects);
+    }
+}
+
+/// What the actor `breaker` leaves in the world as it stops or is let go of.
+fn leave_off(lv: &mut ServerLevel<'_>, breaker: i32, effects: Vec<Effect>) {
+    for e in effects {
+        match e {
+            Effect::Crack(p, stage) => {
+                lv.level
+                    .set_break_progress(&mut *lv.host, breaker, p, stage);
             }
+            Effect::ContactLeft(p) => contact_left(lv, p),
+            Effect::Toll(p, bell) => toll(lv, p, bell),
+            _ => {}
         }
     }
 }
@@ -4641,6 +4646,18 @@ pub(crate) fn stop_with(
 ) -> Blocks {
     let dim = lv.dim;
     with_blocks_lent(dim, key, blocks, carried, |carried| stop(lv, key, carried)).1
+}
+
+/// `Train.cancelStall` for the actors of the carriage under `key`: none holds it any more, and
+/// what they were breaking is left as it was.
+pub(crate) fn cancel_stall(lv: &mut ServerLevel<'_>, key: [i32; 3], carried: &mut Carried) {
+    for a in &mut carried.actors {
+        let mut effects = Vec::new();
+        a.cancel_stall(&mut effects);
+        leave_off(lv, a.breaker_id, effects);
+    }
+    cancel_deployers(lv, key, carried);
+    carried.stalled = false;
 }
 
 /// `DeployerMovementBehaviour.cancelStall` as contraption `key` stops: what its deployers'
@@ -5836,6 +5853,11 @@ fn tick_interface(lv: &ServerLevel<'_>, key: [i32; 3], a: &mut Actor, position: 
             world.found.push(e);
         }
     }
+    a.interface.part = match super::lifts::hand_of(dim, key, a.local) {
+        None => 0,
+        Some(super::lifts::Hand::First) => 1,
+        Some(super::lifts::Hand::Minute) => 2,
+    };
     let stalled = a.tick_interface(position, &mut world, key);
     with_world(|w| {
         let d = &mut w.dims[dim];
@@ -5867,6 +5889,32 @@ fn interface_connected(lv: &ServerLevel<'_>, pos: [i32; 3], kind: Block) -> Opti
         return None;
     }
     with_world(|w| w.dims[lv.dim].psis.get(&pos)?.can_transfer()).flatten()
+}
+
+/// The blocks whose storage the interface at `pos` reaches, where it is connected to one hand of a
+/// clock, which is a contraption of its own; None for all its contraption carries.
+pub(super) fn interface_reach(dim: usize, pos: [i32; 3]) -> Option<HashSet<[i32; 3]>> {
+    use super::lifts::{Hand, hand_blocks};
+    let s = with_world(|w| w.dims[dim].psis.get(&pos).copied()).flatten()?;
+    let hand = match s.part {
+        1 => Hand::First,
+        2 => Hand::Minute,
+        _ => return None,
+    };
+    hand_blocks(dim, s.connected?, hand)
+}
+
+/// Which of the carried tanks ([`carried_tanks`]) of contraption `key` are of its blocks `reach`.
+pub(super) fn tanks_within(
+    dim: usize,
+    key: [i32; 3],
+    reach: Option<&HashSet<[i32; 3]>>,
+) -> Vec<usize> {
+    let tanks = carried_tanks_at(dim, key).into_iter().enumerate();
+    tanks
+        .filter(|(_, (o, _))| reach.is_none_or(|r| r.contains(o)))
+        .map(|(i, _)| i)
+        .collect()
 }
 
 /// The fluid tanks contraption `key` carries (`MountedStorageManager.getFluids`: Create's
@@ -5965,8 +6013,10 @@ pub fn pfi_tanks(
     };
     Some(
         carried_tanks_option(lv.dim, key).map_or_else(empty, |tanks| {
-            tanks
-                .iter()
+            let reach = interface_reach(lv.dim, pos);
+            tanks_within(lv.dim, key, reach.as_ref())
+                .into_iter()
+                .map(|i| &tanks[i])
                 .filter(|m| m.reached(kind))
                 .map(|m| {
                     let view = m.mounted();
@@ -5994,8 +6044,9 @@ pub fn pfi_offer(
         return Some(None);
     };
     let offer = carried_tanks_option(lv.dim, key).and_then(|tanks| {
-        let view: Vec<create_engine::mounted_fluids::MountedTank> =
-            tanks.iter().map(CarriedTank::mounted).collect();
+        let reach = interface_reach(lv.dim, pos);
+        let mine = tanks_within(lv.dim, key, reach.as_ref());
+        let view: Vec<_> = mine.iter().map(|i| tanks[*i].mounted()).collect();
         create_engine::mounted_fluids::offer(&view, only, amount, kind)
     });
     Some(offer)
@@ -6027,11 +6078,12 @@ pub fn pfi_drain(
     let Some(mut tanks) = carried_tanks_option(lv.dim, key) else {
         return 0;
     };
-    let mut views: Vec<_> = tanks.iter().map(CarriedTank::mounted).collect();
+    let mine = tanks_within(lv.dim, key, interface_reach(lv.dim, pos).as_ref());
+    let mut views: Vec<_> = mine.iter().map(|i| tanks[*i].mounted()).collect();
     let took = create_engine::mounted_fluids::drain(&mut views, fluid, amount, kind);
     if took > 0 {
-        for (tank, view) in tanks.iter_mut().zip(&views) {
-            tank.set_contents(view.tank);
+        for (i, view) in mine.iter().zip(&views) {
+            tanks[*i].set_contents(view.tank);
         }
         set_carried_tanks(lv.dim, key, &tanks);
         tanks_changed(lv.dim, key);
@@ -6066,13 +6118,14 @@ pub fn pfi_fill_action(
     let Some(mut tanks) = carried_tanks_option(lv.dim, key) else {
         return Some(0);
     };
-    let mut views: Vec<_> = tanks.iter().map(CarriedTank::mounted).collect();
+    let mine = tanks_within(lv.dim, key, interface_reach(lv.dim, pos).as_ref());
+    let mut views: Vec<_> = mine.iter().map(|i| tanks[*i].mounted()).collect();
     let took = create_engine::mounted_fluids::fill(&mut views, fluid, amount, kind, |i| {
-        super::mounted_fluids::accepts_tank(&*lv.host, &tanks[i], fluid)
+        super::mounted_fluids::accepts_tank(&*lv.host, &tanks[mine[i]], fluid)
     });
     if execute && took > 0 {
-        for (tank, view) in tanks.iter_mut().zip(&views) {
-            tank.set_contents(view.tank);
+        for (i, view) in mine.iter().zip(&views) {
+            tanks[*i].set_contents(view.tank);
         }
         set_carried_tanks(lv.dim, key, &tanks);
         tanks_changed(lv.dim, key);

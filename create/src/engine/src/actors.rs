@@ -1394,6 +1394,21 @@ impl Actor {
         self.stall = false;
     }
 
+    /// `MovementBehaviour.cancelStall`: it holds its structure no more. A block breaker leaves
+    /// what it was breaking, an interface its connection, a contact the one it powered.
+    pub fn cancel_stall(&mut self, effects: &mut Vec<Effect>) {
+        self.stall = false;
+        if let Some(b) = self.breaking.take() {
+            effects.push(Effect::Crack(b.pos, -1));
+        }
+        self.interface.working = None;
+        if self.kind == Kind::Contact
+            && let Some(last) = self.reference.take()
+        {
+            effects.push(Effect::ContactLeft(last));
+        }
+    }
+
     /// `Contraption.stop` for this actor: its `stopMoving`, then its context forgets where it was
     /// and how it moved, so it works on nothing until it moves again. A block breaker and a
     /// deployer leave what they were breaking, a contact the one it powered; an interface keeps

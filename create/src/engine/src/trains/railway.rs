@@ -28,6 +28,9 @@ pub const DEFAULT_STATION_NAME: &str = "Track Station";
 pub struct Railway {
     /// The server's settings, given to each train as they tick.
     pub paces: Paces,
+    /// The trains whose stall was cancelled (`Train.cancelStall`), for the glue to have their
+    /// actors let go too.
+    pub unstalled: Vec<u32>,
     pub(super) assembly_length: AssemblyLength,
     pub tracks: HashMap<Place, TrackShape>,
     /// What other mods' track among them is laid from ([`Railway::lay_track`],
