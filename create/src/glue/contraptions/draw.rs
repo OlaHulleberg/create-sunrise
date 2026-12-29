@@ -1429,7 +1429,7 @@ pub(crate) fn draw_blocks(
     let level = (!matches!(lighting, Lighting::Host(Some(_))))
         .then(|| host.level(host.dimension()))
         .flatten();
-    for b in blocks {
+    for b in blocks.iter().filter(|b| !draws_nothing(b)) {
         let light = match lighting {
             Lighting::Sampled(pose) => Some(pose.light(host, level.as_ref(), b.at)),
             Lighting::Host(_) => None,
@@ -1517,6 +1517,17 @@ pub(crate) fn draw_blocks(
     }
     draw.set_light(own);
     animated
+}
+
+/// Whether the others hide `b` whole and nothing on it is drawn besides its faces.
+fn draws_nothing(b: &Drawn) -> bool {
+    super::joined::hidden(b)
+        && b.parts.is_empty()
+        && b.entity.is_none()
+        && b.render.is_none()
+        && !b.own_alone()
+        && !blaze(b)
+        && b.create.is_some_and(|(block, _)| !actor_draw::draws(block))
 }
 
 /// The block entity data of a block drawn by its mod alone ([`Drawn::own_alone`]), under its own
@@ -4580,6 +4591,78 @@ mod carried_draw_tests {
         first.replay(&mut again);
         assert_eq!(again.finish().lines(), first.lines());
         (first.lines(), moving)
+    }
+
+    /// A casing inside others costs nothing; a machine whose own faces they hide still has its parts.
+    #[test]
+    fn a_block_the_others_hide_is_passed_over_unless_more_of_it_is_drawn() {
+        isolated_assembly(
+            "glue::contraptions::draw::carried_draw_tests::a_block_the_others_hide_is_passed_over_unless_more_of_it_is_drawn",
+            || {
+                let casing = "create:copper_casing";
+                let deployer = "create:deployer[axis_along_first=false,facing=south]";
+                let shaft = "create:andesite_encased_shaft[axis=x]";
+                let extra = [(casing, 0), (deployer, 0), (shaft, 0)];
+                let (s, world) = TestServer::with_create(&extra, &[]);
+                with_test_world(world, || {
+                    let lines = |name: &str, hide: bool| {
+                        let state = s.state(name);
+                        let create = super::super::super::client_state(&s, state);
+                        let b = Drawn::new(&s, [1.0, 0.0, 0.0], state, None, create, &[]);
+                        assert!(b.create.is_some());
+                        super::super::joined::hide_for_test(&b, hide);
+                        let mut r = Recorder::new(&s, 0, 0, 0.0);
+                        draw_blocks(&s, &mut r, [0; 3], &[b], None, Lighting::Host(None));
+                        r.finish().lines().len()
+                    };
+                    let nothing = lines(casing, true);
+                    assert_eq!(nothing, 1, "only the light is put back");
+                    assert!(lines(casing, false) > nothing);
+                    assert!(lines(deployer, true) > nothing);
+                    assert!(lines(shaft, true) > nothing);
+                });
+            },
+        );
+    }
+
+    /// One another mod's renderer draws is drawn though the others hide its model.
+    #[test]
+    fn a_hidden_block_with_its_own_renderer_is_drawn() {
+        use crate::api::blocks::{AliasOptions, acts_as_with};
+        isolated_assembly(
+            "glue::contraptions::draw::carried_draw_tests::a_hidden_block_with_its_own_renderer_is_drawn",
+            || {
+                let own = "test:own[axis=x]";
+                let extra = [(own, 0), ("create:andesite_encased_shaft[axis=x]", 0)];
+                let (s, world) = TestServer::with_extra_states(&[], &extra, |r| {
+                    crate::glue::kinetics::register_kinetics(r);
+                    let kind = r
+                        .block_entity_type("test:kind")
+                        .blocks(&["test:own"])
+                        .build();
+                    let options = AliasOptions::new().keep_own_renderer();
+                    acts_as_with(
+                        r,
+                        "test:own",
+                        &kind,
+                        "create:andesite_encased_shaft",
+                        options,
+                    )
+                    .unwrap();
+                });
+                with_test_world(world, || {
+                    let state = s.state(own);
+                    let create = super::super::super::client_state(&s, state);
+                    let mut b = Drawn::new(&s, [0.0; 3], state, None, create, &[]);
+                    assert!(b.create.is_some());
+                    b.parts.clear();
+                    super::super::joined::hide_for_test(&b, true);
+                    let mut r = Recorder::new(&s, 0, 0, 0.0);
+                    draw_blocks(&s, &mut r, [0; 3], &[b], None, Lighting::Host(None));
+                    assert_eq!(r.finish().riders(), [true]);
+                });
+            },
+        );
     }
 
     /// Issue #1041: an addon's part is turned in its own block, and what follows it on a turning

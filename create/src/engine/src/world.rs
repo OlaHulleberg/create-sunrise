@@ -1125,15 +1125,19 @@ impl Windmill {
     }
 
     /// `MechanicalBearingBlockEntity.tick` turns whatever no actor holds, each tick at the speed
-    /// it finds. A save made while one held the structure has it at none: from its first tick
-    /// after, at `now`, it goes on at that of `speed`. Whether it stood so.
+    /// it finds: from its tick at `now` that of `speed`, where a save made while an actor held the
+    /// structure has none, and where the bearing's network took another speed as its chunk came
+    /// back, which no `onSpeedChanged` tells of. Whether it turned at another.
     pub fn goes_on(&mut self, now: i64, speed: f32, sails_per_rpm: i32) -> bool {
         let rpm = self.angular_speed(speed, sails_per_rpm);
-        let stood = !self.stalled && self.turn.rpm == 0.0 && rpm != 0.0;
-        if stood {
-            self.turn.rebase(now - 1, rpm);
+        let hinge = self.kind == BearingKind::Hinge;
+        let other = !self.stalled && self.turn.rpm != rpm && (!hinge || self.turn.rpm == 0.0);
+        if other {
+            // Not a turn for the ticks its bearing had none.
+            self.turn.since = self.turn.since.max(now - 1);
+            self.turn.rpm = rpm;
         }
-        stood
+        other
     }
 
     /// Whether its bearing had no tick in the one before `now`, as where its chunk is loaded and
@@ -18619,10 +18623,60 @@ mod tests {
             let turned = crate::kinetics::convert_to_angular(rpm);
             assert_eq!(w.turn.angle_at(500), 90.0 + turned, "{kind:?} {speed}");
             assert_eq!(w.turn.limit, Some(45.0));
-            // One that turns is left alone.
+            // One that turns at its bearing's speed is left alone.
             let turn = w.turn;
-            assert!(rpm == 0.0 || !w.goes_on(510, 9.0, 8));
+            assert!(!w.goes_on(510, speed, 8));
             assert_eq!(w.turn, turn);
+        }
+    }
+
+    /// The bearing's chunk came back to a line that turns at another speed: its network took it
+    /// without an `onSpeedChanged`, and `tick` reads `getSpeed` all the same.
+    #[test]
+    fn a_bearing_back_on_a_line_that_was_reversed_turns_as_the_line_does() {
+        use crate::bearing::Turn;
+        let motor = [0, 8, 0];
+        let pos = [0, 9, 0];
+        for stalled in [false, true] {
+            let mut w = world();
+            w.dims[0].kinetics.set(
+                motor,
+                crate::kinetics::Part {
+                    generated: 8.0,
+                    capacity: 128.0,
+                    ..crate::kinetics::Part::half(crate::kinetics::Dir::Up)
+                },
+            );
+            let bearing = crate::kinetics::Part::half(crate::kinetics::Dir::Down);
+            w.dims[0].kinetics.set(pos, bearing);
+            for _ in 0..5 {
+                w.tick(0, &mut Vec::new());
+            }
+            assert_eq!(w.speed(0, pos), Some(8.0));
+            let turn = Turn {
+                angle: 90.5,
+                since: 100,
+                rpm: if stalled { 0.0 } else { -16.0 },
+                limit: None,
+            };
+            let m = Windmill {
+                blocks: vec![([0, 1, 0], 2)],
+                sails: 0,
+                clockwise: true,
+                kind: BearingKind::Mechanical,
+                turn,
+                stalled,
+                extras: Default::default(),
+                hinge: None,
+            };
+            w.dims[0].windmills.insert(pos, m);
+            w.dims[0].windmill_changes.clear();
+            w.bearing_ticked(0, pos, 500);
+            let turn = w.dims[0].windmills[&pos].turn;
+            let speed = if stalled { 0.0 } else { 8.0 };
+            let step = crate::kinetics::convert_to_angular(speed);
+            assert_eq!((turn.rpm, turn.angle), (speed, 90.5 + step));
+            assert_eq!(w.dims[0].windmill_changes.is_empty(), stalled);
         }
     }
 

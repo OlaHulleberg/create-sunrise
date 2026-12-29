@@ -495,20 +495,30 @@ impl Railway {
 
     /// Whether `filter` names a station on the track train `i` is on, open or not.
     fn names_a_station(&self, i: usize, filter: &str) -> bool {
-        let Some(&here) = self.trains[i].train.points.first() else {
-            return false;
-        };
         let named =
             |p: &Place| (self.stations.get(p)).is_some_and(|name| station_matches(filter, name));
-        (self.net.stations.iter())
-            .filter(|(p, _)| named(p))
-            .any(|(_, at)| {
-                let there = crate::graph::Point {
-                    edge: at.edge,
-                    ..here
-                };
-                self.net.graph.joins(&[here, there])
-            })
+        (self.net.stations.iter()).any(|(p, at)| named(p) && self.on_track_of(i, at.edge))
+    }
+
+    /// Whether `edge` is of the track train `i` is on (`train.graph`).
+    fn on_track_of(&self, i: usize, edge: usize) -> bool {
+        self.trains[i].train.points.first().is_some_and(|&here| {
+            let there = crate::graph::Point { edge, ..here };
+            self.net.graph.joins(&[here, there])
+        })
+    }
+
+    /// Those of `stations` that are on the track the train `id` is on: all that a delivery or
+    /// fetching of packages looks at (`train.graph.getPoints(EdgePointType.STATION)`).
+    pub fn stations_of(&self, id: u32, mut stations: Vec<Place>) -> Vec<Place> {
+        let train = self.trains.iter().position(|t| t.id == id);
+        stations.retain(|p| {
+            let at = self.net.stations.iter().find(|(s, _)| s == p);
+            train
+                .zip(at)
+                .is_some_and(|(i, (_, at))| self.on_track_of(i, at.edge))
+        });
+        stations
     }
 
     /// The stations on track, for a schedule's editor held at `from`.

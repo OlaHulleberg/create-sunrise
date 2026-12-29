@@ -433,6 +433,8 @@ pub(in crate::glue) struct TestServer {
     pub(in crate::glue) returned_late: Option<Vec<ItemStack>>,
     /// Where the client's open menu shows its slots.
     pub(in crate::glue) screen_slots: std::cell::RefCell<HashMap<usize, [f32; 2]>>,
+    /// Whether its client shows the mod's own screen.
+    pub(in crate::glue) own_screen: bool,
     /// The sounds its client heard alone, with their pitch.
     pub(in crate::glue) heard: std::cell::RefCell<Vec<(String, f32)>>,
     /// The players who died and have not respawned.
@@ -552,6 +554,8 @@ pub(in crate::glue) struct TestServer {
     pub(in crate::glue) abilities: Option<crate::platform::PlayerAbilities>,
     /// The mobs with a target selector, and what it does.
     pub(in crate::glue) hunts: HashMap<EntityRef, Hunt>,
+    /// Who holds the lead of a mob, by the mob.
+    pub(in crate::glue) leads: HashMap<EntityRef, EntityRef>,
     /// How many messages the client tried to send.
     pub(in crate::glue) asked_to_send: Vec<(String, Vec<u8>)>,
     /// The ticks each entity has lived.
@@ -742,6 +746,7 @@ impl TestServer {
             menu_saves: None,
             returned_late: None,
             screen_slots: std::cell::RefCell::default(),
+            own_screen: false,
             heard: std::cell::RefCell::default(),
             dead: Vec::new(),
             carts: Vec::new(),
@@ -802,6 +807,7 @@ impl TestServer {
             worn: Vec::new(),
             abilities: None,
             hunts: HashMap::new(),
+            leads: HashMap::new(),
             asked_to_send: Vec::new(),
             sprint: false,
             ticks: 0,
@@ -1815,6 +1821,7 @@ crate::platform::__mod_api_impl_backend_areas!(
         block_states,
         entity_damage,
         entity_identity,
+        entity_leash,
         entity_lifetime,
         entity_physics,
         entity_position,
@@ -2395,7 +2402,16 @@ impl ProjectilesServerHost for TestServer {
 /// The seat tests' mobs have no vanilla `Mob` side here (no sitting pose to set).
 impl MobsHost for TestServer {
     fn mob(&self, entity: EntityRef) -> Option<crate::platform::MobRef> {
-        (self.hunts.contains_key(&entity)).then(|| crate::platform::MobRef::new(entity))
+        (self.hunts.contains_key(&entity) || self.leads.contains_key(&entity))
+            .then(|| crate::platform::MobRef::new(entity))
+    }
+}
+
+impl crate::platform::prelude::EntityLeashBackend for TestServer {
+    fn entity_leash_holder(&self, entity: EntityRef) -> Option<crate::platform::LeashHolder> {
+        use crate::platform::LeashHolder;
+        let holder = self.leads.get(&entity);
+        Some(holder.map_or(LeashHolder::Unleashed, |h| LeashHolder::Entity(*h)))
     }
 }
 
@@ -2418,6 +2434,10 @@ impl crate::platform::prelude::MobsBackend for TestServer {
 }
 
 impl crate::platform::prelude::MobsBackendMut for TestServer {
+    fn mob_set_in_sitting_pose(&mut self, _: crate::platform::MobRef, _: bool) -> bool {
+        true
+    }
+
     fn mob_set_target(
         &mut self,
         mob: crate::platform::MobRef,
@@ -4092,7 +4112,16 @@ impl crate::platform::prelude::ScreensClientHost for TestServer {
     }
 
     fn mod_screen(&self) -> Option<&str> {
-        None
+        self.own_screen.then_some("create")
+    }
+
+    fn mod_screen_open(&mut self, _: &str) -> bool {
+        self.own_screen = true;
+        true
+    }
+
+    fn mod_screen_close(&mut self, _: &str) {
+        self.own_screen = false;
     }
 
     fn is_key_down(&self, _: &str) -> bool {
@@ -4700,7 +4729,7 @@ impl LevelEntitiesBackend for TestServer {
             }
         }
         for &e in &self.in_reach {
-            let at = self.standing_at(e).unwrap();
+            let at = EntityPositionBackend::entity_position(self, e).unwrap();
             let filed = self.left.iter().find(|(l, _)| *l == e).map_or(at, |l| l.1);
             let section = |v: f64| (v / 16.0).floor();
             let searched = |i: usize| section(min[i])..=section(max[i]);

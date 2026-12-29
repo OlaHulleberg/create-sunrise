@@ -62,6 +62,8 @@ struct State {
     opened: Instant,
     spin: draw::Spin,
     mover: overlay::Mover,
+    /// The ticks until the overlay's screen opens, 0 for none asked for.
+    overlay_in: u8,
 }
 
 thread_local! {
@@ -79,6 +81,7 @@ thread_local! {
         opened: Instant::now(),
         spin: draw::Spin::default(),
         mover: overlay::Mover::default(),
+        overlay_in: 0,
     });
 }
 
@@ -130,6 +133,7 @@ impl Subsystem for SettingsScreen {
         if shown == Some(Shown::Settings) {
             refresh(&*host);
         }
+        overlay::tick(host);
     }
 
     fn input_handled(&self, host: &mut dyn ClientHost) {
@@ -140,6 +144,7 @@ impl Subsystem for SettingsScreen {
         with(|s| {
             s.screen.left_world();
             s.close();
+            s.overlay_in = 0;
         });
     }
 
