@@ -97,8 +97,9 @@ fn lines(text: &str) -> impl Iterator<Item = (std::ops::Range<usize>, Line)> + '
             })
         });
         if let Some(v) = &read {
-            span.end = span.end.max(v.at.end);
             value_to = v.at.end;
+            let behind = text[value_to..].lines().next().unwrap_or("");
+            span.end = value_to + behind.trim_end().len();
         }
         (span, read.map_or(Line::Unreadable, Line::Value))
     })

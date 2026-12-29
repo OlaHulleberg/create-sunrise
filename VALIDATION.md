@@ -40,9 +40,14 @@ Main (`9cd88452`) played beside this branch with the same script where it is nam
   server, opened here, in 0.2.12 again and here once more: all go on from the angle and place they had, and the bearings and the clock
   land with every block.
 
-By tests only: a mob on a lead, a package for a station on another network, the seat on a bearing's axis looking at its
-block, the settings files and the overlay over a sequenced gearshift's screen. Not played: sounds, an addon's door on an elevator,
-printing into claimed land, other mods' storage in a cabin.
+**In review**, main beside it: crashes with mobs in seats on bearings, pistons, gantries and pulleys, 60 of 60 seated and alive (main: 5
+gone, 40 off their seats); a train saved in the very tick of its crossing, no empty seat; the mob on a lead, a block set into the
+seat on a bearing's axis, the settings files and the overlay over a sequenced gearshift's screen, all as they should be; 21 pictures
+of cabins and walls, the structures the same as main's to the pixel. The crashes were played in creative. A comment behind a list over
+several lines in a settings file moved to the setting the port adds; it stays now.
+
+By tests only: a package for a station on another network (in play both builds deliver). Not played: sounds, an addon's door on an
+elevator, printing into claimed land, other mods' storage in a cabin, two joined clients.
 
 ## Leftovers of addon edge points (branch `fix/edge-point-leftovers`, #1238), in game on Dev `814d486`
 

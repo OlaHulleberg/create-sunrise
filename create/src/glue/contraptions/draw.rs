@@ -4601,7 +4601,8 @@ mod carried_draw_tests {
             || {
                 let casing = "create:copper_casing";
                 let deployer = "create:deployer[axis_along_first=false,facing=south]";
-                let extra = [(casing, 0), (deployer, 0)];
+                let shaft = "create:andesite_encased_shaft[axis=x]";
+                let extra = [(casing, 0), (deployer, 0), (shaft, 0)];
                 let (s, world) = TestServer::with_create(&extra, &[]);
                 with_test_world(world, || {
                     let lines = |name: &str, hide: bool| {
@@ -4618,6 +4619,7 @@ mod carried_draw_tests {
                     assert_eq!(nothing, 1, "only the light is put back");
                     assert!(lines(casing, false) > nothing);
                     assert!(lines(deployer, true) > nothing);
+                    assert!(lines(shaft, true) > nothing);
                 });
             },
         );

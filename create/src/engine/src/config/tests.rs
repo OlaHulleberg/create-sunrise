@@ -267,12 +267,20 @@ fn a_list_over_several_lines_where_one_value_belongs_goes_as_a_whole() {
         .0
         .changed(std::slice::from_ref(&belt))
         .unwrap();
-    let written = new.write_into(text, &[belt]);
+    let written = new.write_into(text, std::slice::from_ref(&belt));
     assert!(written.contains("mine = [\n1,\n]\n\t#."), "{written}");
     assert!(
         written.ends_with("\tmaxBeltLength = 9\n[recipes]\n"),
         "{written}"
     );
+    // And so does the comment behind the list.
+    let text = "[kinetics]\nmine = [\n1,\n] # my list\n";
+    let new = Server::read(text)
+        .0
+        .changed(std::slice::from_ref(&belt))
+        .unwrap();
+    let written = new.write_into(text, &[belt]);
+    assert!(written.starts_with(text), "{written}");
 }
 
 /// TOML lets no table made by keys with dots have a line of its own.
