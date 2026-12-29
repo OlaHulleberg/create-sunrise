@@ -9,6 +9,41 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Moving structures, last part (#1622, #1624, #1464, #1542, #1504, #1563), in game on Dev `814d486`
+
+Survival, 20 health, no damage resistance; scenes were built in creative. "Server" is a dedicated server with a joined client.
+Main (`9cd88452`) played beside this branch with the same script where it is named.
+
+- **Banners and other blocks without a collision shape (#1622)**, 21 of them on pistons, once with glue set on the block
+  itself and once with a glue box around it and its casing, single player and server, main too: the same on both. Direct glue is
+  refused as in Create, so a banner stays and drops as one item. In a glue box standing and wall banners ride 8 blocks and
+  land with their patterns.
+- **A motor turned round or made faster while the bearing's chunk is away (#1624)**, server: main goes on at 1 rpm, this branch takes
+  over -1 and 3. The arm held by a drill on obsidian breaks a block about every 2,300 ticks at 4 rpm, as in Create.
+- **A villager on a train through a portal (#1464)**, server, four crossings: five seat entities on main, one on this branch.
+- **Mobs in moving seats, the server killed 0 to 5 seconds after the start (#1563)**: 15 of 42 pigs dead on main on
+  a server and 20 of 42 in single player, none of 42 on this branch in either.
+  Structures on minecarts aren't covered.
+- **A cart turned round at its interface (#1563)**, both ways, taken up forwards and backwards, server: it connects each time, on
+  main too.
+- **Cabins (#1563)**, main thread a frame on a busy machine: 20 cabins of 200 blocks 6.6 ms on main and 4.7 here, with 100
+  deployers 9.6 and 5.7; without cabins 2.8. A cart with cabins broken by hand leaves one cart, its blocks and a barrel with
+  all it held.
+- **Untried until now (#1504, #1542)**, on the server, this branch: 100 pistons and 100 bearings started together (1200 of 1200 items);
+  a cart unloading with its menu open (1728 of 1728) and sitting down on a train at full speed, 6 of 6 (both on main and in single
+  player too); two players clicking in a train's
+  chest, 480 clicks; a display board and a chest 86 blocks out; a pulley 119 blocks down; an elevator with Create's
+  door 98 blocks up and down; two carts from one assembler with pipes and packagers; packages on seats on and beside a
+  bearing's axis; a player on a cart's structure; a villager as conductor given a schedule and asked for it back.
+- **A seated player in the End (#1504)**, 15 readings over 5 trips: client and server agree each time.
+- **A world of 0.2.12** with a windmill, a clock, two bearings, one held by its drill and a train on its way, single player and
+  server, opened here, in 0.2.12 again and here once more: all go on from the angle and place they had, and the bearings and the clock
+  land with every block.
+
+By tests only: a mob on a lead, a package for a station on another network, the seat on a bearing's axis looking at its
+block, the settings files and the overlay over a sequenced gearshift's screen. Not played: sounds, an addon's door on an elevator,
+printing into claimed land, other mods' storage in a cabin.
+
 ## Creative fluid tanks on moving structures (branch `fix/creative-tank-joined`), in game on Dev `814d486`
 
 A creative fluid tank of 2x2x2 with lava, its block entity's data set by command, with no glue. Main is `6f08a6ed`.
