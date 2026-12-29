@@ -184,6 +184,21 @@ explosions, pistons, `/clone` and casings, and clipboards and cloths broken in e
 
 Not played: Create itself beside it, tunnel and train filters with fluid items, a hopper pulling from a drain.
 
+## Release 6.0.11-0.2.13, played before the tag, on Dev `814d486`
+
+Built as released but for the version number, beside 0.2.12 with the same scripts. Building in creative, playing in survival with 20 health; single player and a
+dedicated server with a joined client.
+
+- **Updating**: a world of 0.2.12 with 3,290 blocks and 1,534 turning parts, one of 0.2.11, sixteen moving rigs, wheels, trains and signals: nothing lost, over restarts and a kill, and back
+  to 0.2.12 and up again. Going back with cabins riding loses what is in them. A 0.2.12 game and a 0.2.13 server refuse each other, both ways.
+- **Blocks**: 605 items placed and broken and 1,944 block states set and broken in single player: no fault that 0.2.12 hasn't.
+- **Thirteen rounds of everything together with `kill -9`**: 56 of 65 checks in single player (0.2.12: 54 of 68), 52 of 65 on a server (51 of 65). The misses are goods and mobs after a kill (#1449, #1425, #1563).
+- **Riding**: as in 0.2.12 without freezes, better on lifts with freezes and slow servers. Jumping in a moving cabin drifts the player towards its edge, up to a fall.
+- **The notes' lines** that were tried are true. A schematicannon paid exactly after 12 real kills; with a save torn by hand 6 of 54 stores went wrong, 10 of 36 in 0.2.12 (#1628).
+- **Ten minutes on a server with two clients**: ticks, frames and memory as with 0.2.12. 250 steam engines in view cost 2.66 ms a frame (0.90 in 0.2.12), girders 1.25 (0.81) (#1629).
+
+Not played: other mods' fluid items in drains and filters and what is new for addons, on this build; large bogeys' belts and a track's outline; a free half hour by hand.
+
 ## Riding on moving structures (#1421, #1470, #1457, #1462, #1317, #1469), in game on Dev `814d486`
 
 Survival, 20 health, no damage resistance; scenes were built in creative. Main (`bef713e6`) beside this branch with the
