@@ -382,7 +382,7 @@ API, and remove it once the API has it and the port uses it.
   chest, sign, skull, lectern book and pot tried beside them are drawn. Its docs say the renderer reads the data for every type. Create uses:
   the renderer of every carried block entity
   ([`BlockEntityRenderHelper.java:37`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/foundation/render/BlockEntityRenderHelper.java#L37)).
-  Not asked yet.
+  sunrise-org/sunrise#8874.
 - **A kept draw whose light changes**: with `level_light`, what `keep()` holds keeps the light it was drawn with until the block's own
   light changes; only what stands under a `spin` is read anew, each frame (30 curves in view: 1 to 2 ms a frame). A curved track of 30
   blocks lies far beyond its own block's light, so a lamp by its middle wouldn't show on it. The port has the server send the track again half a
