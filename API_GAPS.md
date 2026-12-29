@@ -678,6 +678,12 @@ API, and remove it once the API has it and the port uses it.
   mod turns to it a moment later (`place_detectors`), once the server may ask; beside items, and all of Create's own, it
   is right at once. A `has_fluid_capability` beside the item one would do (sunrise-org/sunrise#8613). Create uses: `Level.getCapability` in
   `SmartObserverBlock.getStateForPlacement` ([`SmartObserverBlock.java:68`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/redstone/smartObserver/SmartObserverBlock.java#L68)).
+- **An item component clients aren't sent whole**: a package's contents are only needed on the server, but every component goes to
+  clients as it is. A client told of an item with more than about 2 MB of data is disconnected (`container_set_content` fails to
+  decode), and a package of nine shulker boxes of written books has more. `ComponentType` has no say in what is sent: one
+  of the port's own with about 3 MB disconnected a player who opened its chest, as the same data in `minecraft:custom_data`
+  does (seen on Dev `814d486`). The port keeps such a package out of the hand and says why. A chest or an inventory that has one still
+  disconnects. A shorter value for clients, that never comes back as the real one, would do.
 
 ## Commands
 
