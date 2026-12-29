@@ -683,7 +683,8 @@ API, and remove it once the API has it and the port uses it.
   decode), and a package of nine shulker boxes of written books has more. `ComponentType` has no say in what is sent: one
   of the port's own with about 3 MB disconnected a player who opened its chest, as the same data in `minecraft:custom_data`
   does (seen on Dev `814d486`). The port keeps such a package out of the hand and says why. A chest or an inventory that has one still
-  disconnects. A shorter value for clients, that never comes back as the real one, would do.
+  disconnects. A component clients aren't sent, that
+  a creative client can't take off either, would do. sunrise-org/sunrise#1243
 
 ## Commands
 
