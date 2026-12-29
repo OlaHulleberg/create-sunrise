@@ -511,9 +511,9 @@ pub(in crate::glue) struct TestServer {
     pub(in crate::glue) resent: Vec<[i32; 2]>,
     /// A transaction is handed this server instead of the SDK fake, and puts back the fake's
     /// players, level and attachments and [`Self::entity_data`] when it aborts.
+    pub(in crate::glue) whole_transactions: bool,
     /// Items are named by a key, and a client reads each key as itself.
     pub(in crate::glue) keyed_names: bool,
-    pub(in crate::glue) whole_transactions: bool,
     /// The fuel of the furnace carts; None refuses a new one.
     pub(in crate::glue) furnace_fuel: Option<i32>,
     /// A write of another state of the same block keeps its block entity and data, as the game
