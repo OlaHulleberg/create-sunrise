@@ -38,19 +38,18 @@ health:
 - The same three up and down at 256 rpm on a server, frozen for 1 to 5 s with only 0.5 to 2 s between: 27 of 32 on them
   with 20 health now, 18 of 32 on main. The five lost now were all kicked for floating; in the build before the last
   change, 15 kicks of 64 rides were read in the log, each after the client had been silent for 3.6 to 4.05 s.
-- With only 0.25 to 0.7 s between freezes of 1 to 3 s, gantry and pulley: 15 of 20. Two were kicked and three fell off the
-  pulley. Not run on main, and why those three fell is not known.
-- Bearings at 8
-  and 64 rpm: at the same place in 6 of 6 on both. The train with freezes of 2.5 s: 4 of 4 on both.
+- With only 0.25 to 0.7 s between freezes of 1 to 3 s, gantry and pulley: 15 of 20. Two were kicked and three fell off
+  the pulley. Not run on main, and why those three fell is not known.
+- Bearings at 8 and 64 rpm: at the same place in 6 of 6 on both. The train with freezes of 2.5 s: 4 of 4 on both.
 
-**Two players on a train (#1470)**, one behind the other on the slopes. Without freezes nobody was pushed in
-12 rides (one stood 0.65 blocks back), before 0.7 to 2.5 blocks in 7 of 10. With each client frozen for 0.3 to 0.7 s again and again 1 of 12, on main 8 of 12, and the server's
-"moved wrongly!" 0 times, on main 2. What is left is players who do overlap for a moment; Create doesn't turn that push
-off either.
+**Two players on a train (#1470)**, one behind the other on the slopes. Without freezes nobody was pushed in 12 rides
+(one stood 0.65 blocks back), before 0.7 to 2.5 blocks in 7 of 10. With each client frozen for 0.3 to 0.7 s again and
+again 1 of 12, on main 8 of 12, and the server's "moved wrongly!" 0 times, on main 2. What is left is players who do
+overlap for a moment; Create doesn't turn that push off either.
 
 **What comes off on slopes (#1457)**: a minecart left on a train where the way goes from flat to downhill (3 of 3), and
-boats at the end of a car and on the last one (10 of 10 each), the same on main. Create's own Java collider, fed with the
-logged ticks, answers alike up to the loss (cart 40 of 40 ticks, boat 56 of 56). No change.
+boats at the end of a car and on the last one (10 of 10 each), the same on main. Create's own Java collider, fed with
+the logged ticks, answers alike up to the loss (cart 40 of 40 ticks, boat 56 of 56). No change.
 
 **A refused assembly (#1462)**: the player and a villager keep their seats, 3 of 3 each; on main the player stood on the
 seat after each, in both modes, and the villager was thrown off and fell back on the server.
@@ -59,13 +58,34 @@ seat after each, in both modes, and the villager was thrown off and fell back on
 delay 15 of 18 fell past the elevator on main and 0 of 18 now, past the stone 0 of 18 on both. Without delay 0 of 18 on
 a server and in single player on main; now 0 of 12 in single player.
 
-**Coming back, and lost health (#1317)**: back on a bearing at 4 rpm at the same place in 18 of 18, on main 10 of 10. Two
-players on a lift at 256 rpm: 238 rides without freezes and 94 with, none lost, none hurt; on main 126 and 92, the same. The
-health point lost after a kill on a train (0 in 16 earlier rounds, by the issue) was not tried again.
+**Coming back, and lost health (#1317)**: back on a bearing at 4 rpm at the same place in 18 of 18, on main 10 of 10.
+Two players on a lift at 256 rpm: 238 rides without freezes and 94 with, none lost, none hurt; on main 126 and 92, the
+same. The health point lost after a kill on a train (0 in 16 earlier rounds, by the issue) was not tried again.
 
 The ride scripts of the older versions (standing, walking and jumping on a train, also with 150 ms delay, with hitches
 and in single player): standing and jumping are the same to 0.1 blocks and to a jump's scatter. Walkers left the train
 in 8 of 32, on main in 7 of 16.
+
+**After review**, on the last build, an elevator at 256 rpm on a server unless noted, main `8696f8fc` beside it:
+
+- **A slow server** (6 to 14 ticks a second, all the way or for 2.5 s). The build before the last change threw riders
+  up to 5 blocks off the floor, and as the server caught up 4 of 16 rides up ended in a deadly fall. Now 30 of 30 end
+  on it with 20 health, main 18 of 18; at 64 rpm 4 of 4, on main the one ride run was kicked. Now and then the server
+  puts the rider back a few blocks (up to 7, on main 4), which the client undoes in the same tick.
+- **The server stopped** for 0.3 to 1 s now and then: 18 of 18, at most 1.04 blocks in a tick, as on main; the build
+  reviewed went up to 4.5.
+- **`/tick freeze`** for 2 s and on again: 4 of 4 ride on; on main the one ride run was kicked. A rider going up drops
+  4 blocks back onto the floor as it freezes. Frozen for longer they are kicked after 5 s, on main after 4 (API_GAPS,
+  `allow-flight`). `/tick rate 10` and `/tick sprint`: 4 of 4.
+- **Teleported beside a shaft** the elevator left 0.3 to 3 s before: 10 of 10 are not taken along. One that **comes
+  into view** under way is where it should be within a tick; it slid there for 18.
+- **The client frozen 0.5 to 3 s**: standing 6 of 6, on main 5 of 6 unhurt; jumping all the while 25 of 32 on it, on
+  main 21 of 28. Rope pulley, piston and gantry 17 of 18; the gantry alone on main 4 of 6.
+- **Without freezes** as on main: up, down, called back halfway, walking off as it lands, walking, jumping and
+  sneaking, a train with 150 ms delay. Who jumps on the way down is hurt at each landing, on main too. Two on a train:
+  nobody pushed in 12 rides (one stood 0.65 blocks back).
+- Only on the build before the last change: two elevators side by side, lamps at the contacts, bearings at 4 and 64
+  rpm, and two on a train with each client frozen now and then.
 
 Not played: a real connection between two machines, a train through a portal while frozen, and an elevator with other
 mods' floors.
