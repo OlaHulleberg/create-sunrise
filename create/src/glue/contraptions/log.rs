@@ -760,18 +760,23 @@ pub(crate) fn put_right(lv: &mut ServerLevel<'_>) {
     let owed = torn.into_values().flat_map(|left| left.taken);
     let owed: Vec<_> = owed.map(|t| t.1).collect();
     // Now, as the game may unload a column within the tick, and it names the change already.
-    let (late, now): (Vec<_>, _) =
-        (owed.into_iter()).partition(|t| crate::glue::schematics::unready(lv, t.at));
-    crate::glue::schematics::collect(lv, &now);
+    let late = crate::glue::schematics::collect(lv, &owed);
     if !late.is_empty() {
         OWED.with_borrow_mut(|o| o.entry(dim).or_default().extend(late));
     }
 }
 
-/// What is still to go from the stores of level `dim`, once: those a mod answers for, which may do
-/// so only after their first tick.
-pub(crate) fn owed(dim: usize) -> Vec<Taken<Compound>> {
-    OWED.with_borrow_mut(|o| o.remove(&dim)).unwrap_or_default()
+/// What is still to go from the stores of level `lv` that are loaded, once: those a mod answers
+/// for, which may do so only after their first tick. Any other waits until its column comes.
+pub(crate) fn owed(lv: &ServerLevel<'_>) -> Vec<Taken<Compound>> {
+    let Some(all) = OWED.with_borrow_mut(|o| o.remove(&lv.dim)) else {
+        return Vec::new();
+    };
+    let (here, away): (Vec<_>, Vec<_>) = all.into_iter().partition(|t| lv.is_loaded(t.at));
+    if !away.is_empty() {
+        OWED.with_borrow_mut(|o| o.insert(lv.dim, away));
+    }
+    here
 }
 
 /// Whether a structure moves on the anchor that has `data`.
