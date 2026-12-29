@@ -1913,7 +1913,10 @@ pub(crate) fn entity_came(
     let Some(dim) = level_index(&dimension) else {
         return;
     };
-    let Some(state) = level.block_state(&*host, pos).and_then(states::id) else {
+    let Some(block_state) = level.block_state(&*host, pos) else {
+        return;
+    };
+    let Some(state) = states::id(block_state) else {
         return;
     };
     let chunk = [pos[0] >> 4, pos[2] >> 4];
@@ -1922,6 +1925,7 @@ pub(crate) fn entity_came(
     }
     super::ensure_column(host, &dimension, chunk);
     let data = super::entity_data::data_of(&*host, dim, pos, entity).unwrap_or_default();
+    super::own_speed::loaded(&*host, dim, pos, block_state, &data);
     let block = with_world(|w| read_entity(w, dim, pos, state, &data)).flatten();
     if block.is_some() {
         CAME.with_borrow_mut(|c| {

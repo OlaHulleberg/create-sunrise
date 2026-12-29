@@ -112,3 +112,44 @@ acts_as_with(
   refuses (`EncasingRegistry` covers Create's own blocks only); clicking an alias glass pipe with
   `create:copper_casing` still produces `create:encased_fluid_pipe` (`AxisPipeBlock.useItemOn`);
   and `replacement` does not change middle-click picking or schematic item requirements.
+
+## A pump that turns by itself (`AliasOptions::with_own_speed`)
+
+From the release after `6.0.11-0.2.12`. An electric pump extends `PumpBlock` and `PumpBlockEntity` in Java, but sets its
+own `speed` and leaves `attachKinetics` and `setSource` empty. Give a block acting as `create:mechanical_pump` its speed
+the same way:
+
+```rust
+use create::api::blocks::{AliasOptions, acts_as_with};
+use create::api::kinetics::{self as ck, PartQuery};
+use create::api::settings::{ScrollValueSpec, register_scroll_value};
+
+fn setting() -> ScrollValueSpec {
+    ScrollValueSpec::new("Speed", 0, 256, 32, 1).with_on_change(|change| {
+        let (level, pos) = (change.level(), change.pos());
+        ck::refresh(change.host(), level, pos);
+    })
+}
+
+fn pump_speed(q: &PartQuery<'_>) -> f32 {
+    let on = q.property("powered") != Some("true");
+    if on { setting().value_in(q.data) as f32 } else { 0.0 }
+}
+
+// In Hooks::register:
+let options = AliasOptions::new().with_own_speed(pump_speed);
+acts_as_with(r, "mymod:electric_pump", &kind, "create:mechanical_pump", options)?;
+register_scroll_value(r, "mymod:electric_pump", &kind, setting())?;
+```
+
+- **Pipes:** it is Create's pump to them: it pushes out of its front (`facing`) and pulls in at its back, as far as
+  Create's does, with a pressure of its speed in RPM whichever its sign.
+- **Network:** it joins none, takes no stress and gives none. It is no cogwheel (`ICogWheel.isSmallCog`): none meshes
+  with it, none is placed by it, and it makes no cogwheel's sound. Goggles and the item's tooltip tell no stress.
+- **When it is asked:** as the block's state changes, as its block entity loads, and on
+  `kinetics::refresh(host, level, pos)`. Call that when its data changes the speed: energy ran out, a setting changed.
+  A speed that isn't finite counts as 0.
+- **Setting:** it may have a [scroll value](addon-settings.md), registered before or after it, which no other block
+  acting as one of Create's may. A schematic prints it with its value.
+- **Clients** read the speed with `client::speed`, as of any kinetic block.
+- **Only pumps:** another `create_block` returns `ActsAsError::UnsupportedOwnSpeed`.

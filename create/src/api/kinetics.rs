@@ -900,7 +900,7 @@ fn api_axis(a: create_engine::kinetics::Axis) -> Axis {
 }
 
 /// `x` as Create counts it: 0 for one that isn't finite, else no further than [`FIGURE_LIMIT`].
-fn figure(x: f32) -> f32 {
+pub(crate) fn figure(x: f32) -> f32 {
     if x.is_finite() {
         x.clamp(-FIGURE_LIMIT, FIGURE_LIMIT)
     } else {
