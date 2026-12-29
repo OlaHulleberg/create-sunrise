@@ -1315,6 +1315,7 @@ fn take_assembly(item: &mut Nbt) -> Option<(String, i32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::symmetry;
 
     fn text(s: &str) -> Nbt {
         Nbt::String(s.to_owned())
@@ -2254,6 +2255,8 @@ mod tests {
                 ("create:shaper_brush", text("sphere")),
                 ("create:shaper_brush_params", ints(&[4, 0, 0])),
                 ("create:shaper_block_used", state),
+                ("create:shaper_tool", text("replace")),
+                ("create:shaper_placement_options", text("attached")),
                 ("create:placement_pattern", text("inversecheckered")),
             ],
         );
@@ -2261,7 +2264,23 @@ mod tests {
             (worldshaper::BRUSH_KEY, text("sphere")),
             (worldshaper::PARAMS_KEY, ints(&[4, 0, 0])),
             (worldshaper::BLOCK_KEY, text("minecraft:oak_log[axis=x]")),
+            (worldshaper::TOOL_KEY, text("replace")),
+            (worldshaper::PLACEMENT_KEY, text("attached")),
             (worldshaper::PATTERN_KEY, text("inverse_checkered")),
+        ]);
+        assert_eq!(wand.get(CUSTOM), Some(&own));
+
+        let mirror = Nbt::compound([("type", text("plane")), ("orientation_index", Nbt::Int(1))]);
+        let wand = read(
+            "create:wand_of_symmetry",
+            vec![
+                (symmetry::MIRROR_KEY, mirror.clone()),
+                (symmetry::ENABLE_KEY, Nbt::Byte(1)),
+            ],
+        );
+        let own = Nbt::compound([
+            (symmetry::MIRROR_KEY, mirror),
+            (symmetry::ENABLE_KEY, Nbt::Byte(1)),
         ]);
         assert_eq!(wand.get(CUSTOM), Some(&own));
     }

@@ -9,7 +9,7 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
-## What Create for Java saved in its blocks (branch `fix/java-contents`), in game on Dev `814d486`
+## What Create for Java saved in its blocks (branch `fix/java-contents-2`), in game on Dev `814d486`
 
 Survival with 20 health, no damage resistance (building in creative), single player and a dedicated server with a joined client, main (`f0b29715`) beside
 this branch with the same script (#1493). 38 checks: every kind of block with contents placed with `/place template`, straight and turned, counted, the game
@@ -24,8 +24,30 @@ killed and opened again, each broken by hand (the chain conveyor by a command) a
 - **Files saved by Create**: the 48 structures of game version 1.21.1 in its own jar, single player: tanks, depots, basins, deployers and a vault hold what the
   files say. They hold little, and none has a full vault or toolbox, a package, a shop or a paid ticker, so the data above is made by hand after Create's `write` methods.
 
-Not played: a world that Create for Java saved itself; Create itself beside it. Not read: items an ejector has in the air, a craft, a print or a
-contraption under way.
+**After review**, on the last build with main (`af868a19`) merged. Both modes, 33 cases placed from files, the game killed and opened again, each broken by hand and its
+drops picked up and counted; "before" is the build reviewed (`6af48cac`) with the same script:
+
+| | Before | Now |
+|---|---|---|
+| All cases, single player and server | 13 of 34 each | 32 and 33 of 33; the one is two sticks of a tree among the drops |
+| Shulker boxes, bundles, crossbows, rockets and packages with contents, in vaults, depots, chutes, crafters and basins | gone | kept |
+| A single vault of 40 stacks (`vaultCapacity` raised) | 1280 of 2560 diamonds | 2560, half of them beside it |
+| Two stacks of 100 | 99 of 198 | 198 |
+| 12 diamonds on an ejector, and on a depot with stacks under way | 9 | 12 |
+| A packager's package half unpacked | the package and its 32 diamonds | once |
+| A box with an item of a mod that isn't there | breaking it threw the player out, who couldn't join again | the box without that item |
+
+- **A vault of 12 blocks with 40 stacks each**, 23040 diamonds: 15360 in it and 7680 lying there, the same after a kill, still after 9680 ticks, all counted by hand. A
+  creative tank of 8 blocks gives its potion at the last block.
+- **Structure blocks**, loaded by redstone, by hand, and saved and loaded elsewhere: 23 of 23 in both modes. **The blocks in Create's own jar**: 25 of 25 hold what the file says.
+- **Worlds of 0.2.12 and of main (`a81b8a2a`)** opened here: 41 of 41 checks each in both modes, all items and 77 buckets the same.
+- **Killed ten times while it loads**, 3 to 12 s after the start, in both modes: nothing doubled, 21 of 23 as the files say. One is an ejector that threw its stack. The other is a loss:
+  the stacks lying beside a larger vault were gone, as the game saves blocks at once and items on the floor only with its next full save.
+- **Printed blocks** of Create for Java, by a schematicannon, a creative print and a deployer on the move, both modes: 68 of 68 without contents. With all of Create's blocks tagged
+  `create:safe_nbt` by a data pack, a basin's overflow and a saw's stack come along, whose names are the same here, and so does what the port itself saved. The same on
+  main (schematicannon, single player), and as Create does with a tagged block.
+
+Not played: a world that Create for Java saved itself, Create itself beside it, blocks of addons, two players. Not read: what #1493 lists, as the railway and moving structures.
 
 ## Drains, words on displays, brackets, drops and the schematicannon (branch `fix/small-e3`), in game on Dev `814d486`
 
