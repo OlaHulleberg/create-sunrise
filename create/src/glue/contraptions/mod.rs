@@ -2142,12 +2142,14 @@ pub(crate) fn pushes_nothing_toward(lv: &ServerLevel<'_>, p: [i32; 3], facing: D
     })
 }
 
-/// `BlockMovementChecksImpl.isBlockAttachedTowardsFallback` for fluid tanks and item vaults
+/// `BlockMovementChecksImpl.isBlockAttachedTowardsFallback` for fluid tanks, creative ones too
+/// (`CreativeFluidTankBlock` is a `FluidTankBlock`), and item vaults
 /// (`ConnectivityHandler.isConnected`): the sides where the block beside is part of the same
 /// tank or vault, a `Dir::bit` each.
 pub(crate) fn joined_sides(dim: usize, p: [i32; 3], name: &str, state: BlockState) -> u8 {
     let alias = states::aliased(state);
-    let tank = name == "create:fluid_tank" || alias == Some(Block::FluidTank);
+    let tank = matches!(name, "create:fluid_tank" | "create:creative_fluid_tank")
+        || alias == Some(Block::FluidTank);
     if !tank && name != "create:item_vault" && alias != Some(Block::ItemVault) {
         return 0;
     }
@@ -2155,7 +2157,9 @@ pub(crate) fn joined_sides(dim: usize, p: [i32; 3], name: &str, state: BlockStat
         let d = &w.dims[dim];
         let of = |q: [i32; 3]| {
             if tank {
-                d.tanks.parts.get(&q).map(|part| part.controller)
+                let part = d.tanks.parts.get(&q);
+                part.or_else(|| d.creative_tanks.parts.get(&q))
+                    .map(|part| part.controller)
             } else {
                 d.vaults.controller_of(q)
             }

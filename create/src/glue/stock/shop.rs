@@ -19,7 +19,7 @@
 use super::super::items;
 use super::super::server::{ServerLevel, update_all};
 use super::super::states;
-use super::{Key, body, keeper, network_at, network_stock, with};
+use super::{Key, body, keeper, network_at, network_stock, payments, with};
 use crate::glue::names::Named as _;
 use crate::glue::overlay::{self, Lit};
 use crate::glue::owned::OwnedInventory as _;
@@ -1106,7 +1106,9 @@ pub(super) fn checkout(lv: &mut ServerLevel<'_>, player: PlayerRef, ticker: [i32
     // Room in the ticker's 27 slots.
     let mut occupied = payment_slots(&*lv.host, &payment);
     let used = with(dim, |n| {
-        n.tickers.get(&ticker).map_or(0, |t| t.payments.len())
+        n.tickers
+            .get(&ticker)
+            .map_or(0, |t| t.payments.iter().flatten().count())
     });
     occupied -= 27 - used as i32;
     if occupied > 0 {
@@ -1201,7 +1203,7 @@ fn pay_into(lv: &mut ServerLevel<'_>, ticker: [i32; 3], taken: Vec<ItemStack>) {
         };
         for (s, max) in taken.into_iter().zip(maxes) {
             let mut left = s.count();
-            for p in t.payments.iter_mut() {
+            for p in t.payments.iter_mut().flatten() {
                 if left == 0 {
                     break;
                 }
@@ -1215,11 +1217,15 @@ fn pay_into(lv: &mut ServerLevel<'_>, ticker: [i32; 3], taken: Vec<ItemStack>) {
                     left -= put;
                 }
             }
-            while left > 0 && t.payments.len() < 27 {
-                let put = left.min(max);
-                if let Some(x) = body::with_count(&s, put) {
-                    t.payments.push(x);
+            for i in 0..payments::SLOTS {
+                if left == 0 {
+                    break;
                 }
+                if t.payments.get(i).is_some_and(Option::is_some) {
+                    continue;
+                }
+                let put = left.min(max);
+                payments::set(&mut t.payments, i, body::with_count(&s, put));
                 left -= put;
             }
         }

@@ -1908,6 +1908,7 @@ mod tests {
         use super::super::test_server::{TestServer, isolated_assembly};
         use super::probe_schedules;
         use crate::glue::contraptions::actors;
+        use crate::glue::fluids::item_tanks::tests::{CANISTER, filled, know, register};
         use crate::glue::world::{with_test_world, with_world};
         use crate::platform::{Compound, Identifier, ItemStack, Tag};
         use create_engine::network::Place;
@@ -1919,7 +1920,12 @@ mod tests {
         isolated_assembly(
             "glue::trains::railway::tests::a_fluid_condition_reads_every_tank_of_the_train",
             || {
-                let (mut s, mut world) = TestServer::with_extra_states(&[], &[], |_| {});
+                let (mut s, mut world) = TestServer::with_extra_states_and_items(
+                    &[],
+                    &[CANISTER, "create:attribute_filter"],
+                    register,
+                );
+                know(&mut s);
                 let buckets = ["minecraft:water_bucket", "minecraft:lava_bucket"]
                     .map(|b| Identifier::parse(b).unwrap());
                 let held = |id: &Identifier| {
@@ -1928,7 +1934,24 @@ mod tests {
                         .to_network_bytes()
                         .unwrap()
                 };
-                let items = [Vec::new(), held(&buckets[0]), held(&buckets[1])];
+                let of_lava = |n, amount| {
+                    let stack = filled(&s, CANISTER, n, "minecraft:lava", amount);
+                    Tag::Compound(stack.to_nbt(&s).unwrap())
+                };
+                let canister = of_lava(1, 1000).to_network_bytes().unwrap();
+                let items = [
+                    Vec::new(),
+                    held(&buckets[0]),
+                    held(&buckets[1]),
+                    canister.clone(),
+                ];
+                let attribute = crate::glue::items::filters::tests::holding(&s, "minecraft:lava");
+                let attribute = Tag::Compound(attribute.to_nbt(&s).unwrap());
+                let attribute = attribute.to_network_bytes().unwrap();
+                let Tag::Compound(mut cargo_slot) = of_lava(3, 2000) else {
+                    unreachable!()
+                };
+                cargo_slot.insert("Slot".into(), Tag::Int(0));
                 for x in 0..9 {
                     let pos = [x, 64, 0];
                     world
@@ -1957,13 +1980,19 @@ mod tests {
                                     item,
                                 }]
                             })
+                            .chain([vec![Condition::ItemThreshold {
+                                op: Op::Greater,
+                                threshold: 4,
+                                item: attribute,
+                                stacks: false,
+                            }]])
                             .collect(),
                     )],
                     cyclic: true,
                     saved_progress: 0,
                 });
                 train.runtime.state = State::PostTransit;
-                train.runtime.progress = vec![(0, 0); 3];
+                train.runtime.progress = vec![(0, 0); 5];
                 world.railway.trains.push(train);
                 with_test_world(world, || {
                     let mut lv = s.level();
@@ -1973,7 +2002,7 @@ mod tests {
                         (1, Fluid::Lava, 250),
                     ];
                     for car in 0..2 {
-                        let tanks = carried
+                        let mut tanks: Vec<Tag> = carried
                             .iter()
                             .filter(|c| c.0 == car)
                             .enumerate()
@@ -1988,13 +2017,28 @@ mod tests {
                                 ]))
                             })
                             .collect();
+                        if car == 1 {
+                            tanks.push(Tag::Compound(Compound::from([
+                                ("pos".into(), Tag::IntArray(vec![0, 5, 0])),
+                                (
+                                    "items".into(),
+                                    Tag::List(vec![Tag::Compound(cargo_slot.clone())]),
+                                ),
+                            ])));
+                        }
                         actors::storage_from_nbt(&lv, cargo::key(3, car), Some(&Tag::List(tanks)));
                     }
                     let probes = probe_schedules(&mut lv, 0);
                     assert_eq!(
                         probes[0].1.measures,
-                        [((0, 0), 4750), ((1, 0), 4500), ((2, 0), 250)],
-                        "any fluid, water, lava"
+                        [
+                            ((0, 0), 4750),
+                            ((1, 0), 4500),
+                            ((2, 0), 250),
+                            ((3, 0), 250),
+                            ((4, 0), 3),
+                        ],
+                        "any fluid, water, lava, what a canister holds, canisters of lava"
                     );
                     with_world(|w| w.railway.trains.clear());
                 });

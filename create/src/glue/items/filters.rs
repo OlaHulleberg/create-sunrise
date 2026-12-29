@@ -2514,11 +2514,22 @@ pub(crate) mod testing {
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::glue) mod tests {
     use super::*;
     use crate::platform::prelude::*;
     use crate::platform::testing::FakeHost;
     use crate::platform::{Backend, BackendRef, CreativeModeTabInfo, ItemKey};
+
+    /// An attribute filter for items that hold `fluid`.
+    pub(in crate::glue) fn holding(
+        s: &crate::glue::trains::test_server::TestServer,
+        fluid: &str,
+    ) -> ItemStack {
+        let mut filter = s.stack("create:attribute_filter", 1);
+        let test = ("create:has_fluid".to_owned(), Some(fluid.to_owned()), false);
+        write_attributes(&mut filter, Mode::WhitelistConj, &[test]);
+        filter
+    }
 
     struct CatalogHost;
 

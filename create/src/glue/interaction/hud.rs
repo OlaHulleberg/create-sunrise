@@ -855,7 +855,7 @@ pub(super) fn value_box_outline(
         })
         .flatten();
         let cells = block.map_or(&[][..], super::values::option_icons);
-        let cell = super::board::seen(pos).and_then(|v| cells.get(usize::try_from(v).ok()?));
+        let cell = super::board::seen(host, pos).and_then(|v| cells.get(usize::try_from(v).ok()?));
         // Read before borrowing the table: `client_active` borrows it itself.
         let active = super::values::client_active(host, pos);
         let slot = super::super::client_table(host, |t| {
@@ -1417,6 +1417,11 @@ pub(super) mod tests {
                     .flatten()
             })
             .is_some_and(|s| s.item().id(q.host()) == Some("minecraft:compass"))
+    }
+
+    /// Whether anything stands beside the crosshair.
+    pub(in crate::glue) fn tells(client: &TestClient) -> bool {
+        collect_overlay(client, &|s| s.len() as f32).is_some()
     }
 
     pub(in crate::glue) fn block_target(

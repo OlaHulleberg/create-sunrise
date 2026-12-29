@@ -80,7 +80,9 @@ pub(crate) use deployer::item_stack as deployer_item_stack;
 pub(crate) use deployer::may_place as deployer_may_place;
 pub(crate) use deployer::set_held_stack as set_deployer_held;
 pub(crate) use deployer::{hand_insert, handler_extract, handler_slots};
-pub(crate) use persist::{deployer_of as saved_deployer, deployers_from_nbt, deployers_to_nbt};
+pub(crate) use persist::{
+    deployer_of as saved_deployer, deployers_from_nbt, deployers_to_nbt, load_entity,
+};
 pub use press::transitional_of;
 // The press's depot callbacks and its own turn, and the mixer's, in logistics' transport walk.
 pub(crate) use basin::mixer_turn;
@@ -484,6 +486,7 @@ impl Subsystem for Processing {
             crusher::HEARD_KEY,
             millstone::HEARD_KEY,
             millstone::MILL_KEY,
+            deployer::HELD_KEY,
         ]
     }
 

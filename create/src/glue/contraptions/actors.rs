@@ -187,8 +187,8 @@ struct BlockData<T = ItemStack> {
     block: Option<Block>,
     own: Option<Compound>,
     engine: Option<Compound>,
-    /// Where the controller of the item vault it is of was: only its clients are told, to join the
-    /// vault's blocks. The vault forms anew as it lands.
+    /// Where the controller of the item vault or creative tank it is of was: only its clients are
+    /// told, to join its blocks. It forms anew as it lands.
     vault: Option<[i32; 3]>,
     /// In-memory drop geometry for staged belt items returned to their original controller.
     staged_belt_length: Option<i32>,
@@ -991,7 +991,7 @@ fn take_container(
     })
 }
 
-const POT: &str = "minecraft:decorated_pot";
+pub(super) const POT: &str = "minecraft:decorated_pot";
 
 fn is_pot(lv: &ServerLevel<'_>, pos: [i32; 3]) -> bool {
     lv.block_name(pos).as_deref() == Some(POT)
@@ -2446,6 +2446,9 @@ fn take_block_data(
                 taken_parts.insert(pos, part);
                 out.tank = tank;
             }
+        }
+        Some(Block::CreativeFluidTank) => {
+            out.vault = with_world(|w| w.dims[dim].creative_tanks.controller(pos)).flatten();
         }
         Some(Block::Belt) => {
             out.staged_belt_length = with_world(|w| w.staged_belt_length(dim, pos)).flatten();

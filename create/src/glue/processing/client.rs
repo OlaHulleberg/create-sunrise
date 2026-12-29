@@ -857,7 +857,7 @@ impl MachineDraw {
             }
             Block::Deployer => {
                 let rpm = kinetics::speeds_of(event.entity.nbt())[0];
-                draw_deployer(host, event.draw, event.pos, rpm, info.along_first);
+                draw_deployer(host, event, rpm, info.along_first);
             }
             Block::MechanicalMixer => {
                 let speeds = kinetics::speeds_of(event.entity.nbt());
@@ -948,11 +948,11 @@ fn pole_turned(along_first: bool, facing: Dir) -> bool {
 /// (`getHandOffset`), and what it holds (`DeployerRenderer.renderItem`).
 fn draw_deployer(
     host: &dyn ClientHost,
-    draw: &mut dyn BlockEntityDrawContext,
-    pos: [i32; 3],
+    event: &mut crate::glue::Submit<'_>,
     rpm: f32,
     along_first: bool,
 ) {
+    let (draw, pos, nbt) = (&mut *event.draw, event.pos, event.entity.nbt());
     let Some(s) = DEPLOYERS.with_borrow(|d| d.get(&pos).cloned()) else {
         return;
     };
@@ -983,7 +983,8 @@ fn draw_deployer(
         None => draw_partial(draw, hand, dir_name(s.facing)),
     }
     draw.pop();
-    let Some(stack) = d.held.as_ref().and_then(|h| stacks::stack(host, &h.0, 1)) else {
+    let Some(stack) = (d.held.as_ref()).and_then(|h| super::deployer::item_drawn(host, nbt, &h.0))
+    else {
         return;
     };
     // `AngleHelper.horizontalAngle(facing) + 180`; up and down tip the item over x.

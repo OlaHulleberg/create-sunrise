@@ -1033,6 +1033,17 @@ fn entry_for_state(host: &dyn Host, state: BlockState) -> Option<(Arc<Registered
     Some((entry, text))
 }
 
+/// The block entity at `pos` that keeps `entry`'s value: one of the type it was registered with.
+fn entity_of(
+    host: &dyn Host,
+    level: LevelRef,
+    pos: [i32; 3],
+    entry: &Registered,
+) -> Option<crate::platform::BlockEntityRef> {
+    let entity = host.block_entity(level, pos)?;
+    (entity.kind(host) == Some(entry.kind)).then_some(entity)
+}
+
 /// Whether the block state `state` is of a block registered with a scroll value setting.
 pub(crate) fn is_registered_state(host: &dyn Host, state: BlockState) -> bool {
     entry_for_state(host, state).is_some()
@@ -1044,7 +1055,7 @@ pub(crate) fn is_registered_state(host: &dyn Host, state: BlockState) -> bool {
 pub fn get_value(host: &dyn ServerHost, level: LevelRef, pos: [i32; 3]) -> Option<i32> {
     let state = level.block_state(host, pos)?;
     let (entry, _) = entry_for_state(host, state)?;
-    let entity = host.block_entity(level, pos)?;
+    let entity = entity_of(host, level, pos, &entry)?;
     let data = entity.data(host).unwrap_or_default();
     Some(stored_value(&data, &entry.spec))
 }
@@ -1061,9 +1072,7 @@ fn write_value(
     if new == old {
         return Ok(new);
     }
-    let entity = host
-        .block_entity(level, pos)
-        .ok_or(SettingsError::Unavailable)?;
+    let entity = entity_of(&*host, level, pos, entry).ok_or(SettingsError::Unavailable)?;
     let mut data = Compound::new();
     data.insert(DATA_KEY.into(), Tag::Int(new));
     entity
@@ -1095,9 +1104,7 @@ pub fn set_value(
         .block_state(&*host, pos)
         .ok_or(SettingsError::Unavailable)?;
     let (entry, _) = entry_for_state(&*host, state).ok_or(SettingsError::NotRegistered)?;
-    let entity = host
-        .block_entity(level, pos)
-        .ok_or(SettingsError::Unavailable)?;
+    let entity = entity_of(&*host, level, pos, &entry).ok_or(SettingsError::Unavailable)?;
     let data = entity.data(&*host).unwrap_or_default();
     let old = stored_value(&data, &entry.spec);
     write_value(host, level, pos, &entry, old, value)
@@ -1119,7 +1126,7 @@ pub(crate) fn server_box_hit(
     let Some((entry, text)) = entry_for_state(host, state) else {
         return false;
     };
-    let Some(entity) = host.block_entity(level, pos) else {
+    let Some(entity) = entity_of(host, level, pos, &entry) else {
         return false;
     };
     let data = entity.data(host).unwrap_or_default();
@@ -1155,9 +1162,9 @@ fn client_box(host: &dyn ClientHost, pos: [i32; 3], side: Dir, wrench: bool) -> 
     let level = host.level(host.dimension())?;
     let state = level.block_state(host, pos)?;
     let (entry, text) = entry_for_state(host, state)?;
-    let entity = host.block_entity(level, pos)?;
+    let entity = entity_of(host, level, pos, &entry)?;
     let data = entity.data(host).unwrap_or_default();
-    let value = known_value(pos, &data, &entry.spec);
+    let value = known_value(host, pos, &data, &entry.spec);
     let (_, properties) = states::split(&text);
     let query = ValueQuery::new(state, &properties, &data, value);
     if !entry.is_active(&query) {
@@ -1214,7 +1221,8 @@ pub(crate) fn is_client_value_block(host: &dyn ClientHost, pos: [i32; 3]) -> boo
     let Some(state) = level.block_state(host, pos) else {
         return false;
     };
-    entry_for_state(host, state).is_some() && host.block_entity(level, pos).is_some()
+    entry_for_state(host, state)
+        .is_some_and(|(entry, _)| entity_of(host, level, pos, &entry).is_some())
 }
 
 /// Whether the block at `pos` on a server has a registered scroll value setting and a block
@@ -1226,7 +1234,8 @@ pub(crate) fn is_server_value_block(host: &dyn Host, level: LevelRef, pos: [i32;
     let Some(state) = level.block_state(host, pos) else {
         return false;
     };
-    entry_for_state(host, state).is_some() && host.block_entity(level, pos).is_some()
+    entry_for_state(host, state)
+        .is_some_and(|(entry, _)| entity_of(host, level, pos, &entry).is_some())
 }
 
 /// `ValueSettingsBehaviour` handling of the addon block at `pos` (`setValueSettings` for `pick`,
@@ -1243,7 +1252,7 @@ pub(crate) fn settings_at(
 ) -> Option<i32> {
     let state = lv.block_state(pos)?;
     let (entry, text) = entry_for_state(&*lv.host, state)?;
-    let entity = lv.host.block_entity(lv.level, pos)?;
+    let entity = entity_of(&*lv.host, lv.level, pos, &entry)?;
     let data = entity.data(&*lv.host).unwrap_or_default();
     let current = stored_value(&data, &entry.spec);
     let (_, properties) = states::split(&text);
@@ -1362,8 +1371,17 @@ pub(crate) fn board_entry(host: &dyn ClientHost, pos: [i32; 3]) -> Option<Arc<Re
 /// Create last sent it for the block (`board::seen`), else the one in its data, else the spec's
 /// default. The server sends the value in answer to the client's question whether or not the box
 /// is active, so a predicate on [`ValueQuery::value`] sees the stored value once it arrives.
-fn known_value(pos: [i32; 3], data: &Compound, spec: &ScrollValueSpec) -> i32 {
-    super::board::seen(pos).map_or_else(|| stored_value(data, spec), |v| spec.clamp(v))
+fn known_value(
+    host: &dyn ClientHost,
+    pos: [i32; 3],
+    data: &Compound,
+    spec: &ScrollValueSpec,
+) -> i32 {
+    value_of(super::board::seen(host, pos), data, spec)
+}
+
+fn value_of(told: Option<i32>, data: &Compound, spec: &ScrollValueSpec) -> i32 {
+    told.map_or_else(|| stored_value(data, spec), |v| spec.clamp(v))
 }
 
 /// The value the client has for the registered addon block at `pos` ([`known_value`]).
@@ -1373,7 +1391,7 @@ pub(crate) fn client_value(host: &dyn ClientHost, pos: [i32; 3], entry: &Registe
         .and_then(|l| host.block_entity(l, pos))
         .and_then(|e| e.data(host))
         .unwrap_or_default();
-    known_value(pos, &data, &entry.spec)
+    known_value(host, pos, &data, &entry.spec)
 }
 
 /// What the clipboard copies from the registered addon block at `pos`, under its key
@@ -1384,7 +1402,7 @@ pub(crate) fn client_value(host: &dyn ClientHost, pos: [i32; 3], entry: &Registe
 pub(crate) fn clipboard_write(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> Option<Compound> {
     let state = lv.block_state(pos)?;
     let (entry, _) = entry_for_state(&*lv.host, state)?;
-    let entity = lv.host.block_entity(lv.level, pos)?;
+    let entity = entity_of(&*lv.host, lv.level, pos, &entry)?;
     let data = entity.data(&*lv.host).unwrap_or_default();
     let value = stored_value(&data, &entry.spec);
     let Settings { row, value } = if entry.spec.kinetic {
@@ -1440,27 +1458,34 @@ pub(crate) fn clipboard_read(
     settings_at(lv, player, pos, Some(pick), false).is_some()
 }
 
-/// Whether the clipboard `tag` holds a setting for the registered addon block at `pos`.
-pub(crate) fn clipboard_pastes(host: &dyn Host, state: BlockState, tag: &Compound) -> bool {
-    let Some((entry, _)) = entry_for_state(host, state) else {
-        return false;
-    };
-    tag.get(&entry.spec.clipboard_key.as_str().into())
-        .is_some_and(|tag| {
-            matches!(tag, Tag::Compound(c) if int(c, "Value").is_some() && int(c, "Row").is_some())
-        })
-}
-
-/// Whether the clipboard `tag` holds a setting for the registered addon block at `pos` (client).
+/// Whether the clipboard `tag` holds a setting for the registered addon block at `pos` that its
+/// server takes ([`clipboard_read`]): none on an inactive box. `told` is the value the server last
+/// told the client.
 pub(crate) fn clipboard_pastes_at(
     host: &dyn Host,
     level: LevelRef,
     pos: [i32; 3],
+    told: Option<i32>,
     tag: &Compound,
 ) -> bool {
-    level
+    let entry = level
         .block_state(host, pos)
-        .is_some_and(|state| clipboard_pastes(host, state, tag))
+        .and_then(|state| Some((state, entry_for_state(host, state)?)));
+    let Some((state, (entry, text))) = entry else {
+        return false;
+    };
+    let holds = tag
+        .get(&entry.spec.clipboard_key.as_str().into())
+        .is_some_and(|tag| {
+            matches!(tag, Tag::Compound(c) if int(c, "Value").is_some() && int(c, "Row").is_some())
+        });
+    let Some(entity) = entity_of(host, level, pos, &entry).filter(|_| holds) else {
+        return false;
+    };
+    let data = entity.data(host).unwrap_or_default();
+    let (_, properties) = states::split(&text);
+    let value = value_of(told, &data, &entry.spec);
+    entry.is_active(&ValueQuery::new(state, &properties, &data, value))
 }
 
 #[cfg(test)]

@@ -493,17 +493,15 @@ pub fn use_basin(
         let Some((fluid, have)) = *slot else {
             continue;
         };
-        let Some((need, out)) = crate::glue::fluids::clicks::filling(&held, fluid) else {
+        let filled = crate::glue::fluids::clicks::filled(lv, &held, stack, fluid, have);
+        let Some((need, out)) = filled else {
             continue;
         };
-        if need > have {
-            continue;
-        }
         if !creative {
             if !items::shrink_held(lv.host, player, hand, 1) {
                 return true;
             }
-            if let Some(out) = crate::glue::logistics::items::stack_of(&*lv.host, &out, 1) {
+            if let Some(out) = out {
                 items::give_back(lv.host, player, out);
             }
         }

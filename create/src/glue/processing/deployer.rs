@@ -1965,6 +1965,35 @@ pub fn use_deployer(
     true
 }
 
+/// The key a deployer's block entity data holds what its item looks like under.
+pub const HELD_KEY: &str = "DeployerItem";
+
+/// The name (`logistics::items::key_of`) clients draw the item in `d`'s hand by, where its id
+/// alone, which its stroke comes with, draws another.
+fn drawn_item(host: &dyn crate::platform::Host, d: &Deployer) -> Option<crate::platform::Tag> {
+    let stack = held_stack(d, |id, n| stacks::stack(host, id, n))?;
+    let name = crate::glue::logistics::items::key_of(host, &stack);
+    (name != stacks::id(host, &stack))
+        .then(|| crate::platform::Tag::String(super::basin::shown(&name).as_ref().into()))
+}
+
+/// The item the deployer with the block entity data `nbt` is drawn with, `id` in its hand.
+pub(super) fn item_drawn(
+    host: &dyn crate::platform::Host,
+    nbt: &crate::platform::Compound,
+    id: &str,
+) -> Option<ItemStack> {
+    let whole = match crate::glue::kinetics::synced(nbt, HELD_KEY) {
+        Some(crate::platform::Tag::String(name)) => Some(name.to_string_lossy()),
+        _ => None,
+    };
+    whole
+        // Told apart from the stroke, it may be of the item held before.
+        .filter(|name| name.split(['#', '|']).next() == Some(id))
+        .and_then(|name| crate::glue::logistics::items::stack_of(host, &name, 1))
+        .or_else(|| stacks::stack(host, id, 1))
+}
+
 /// Deployers' strokes to `players`: what runs the hand and what it holds, as each deployer
 /// stands (`write` with a client packet); one gone to take its hand away.
 fn send_deployers(lv: &mut ServerLevel<'_>, players: &[PlayerRef], list: &[[i32; 3]]) {
@@ -1973,6 +2002,10 @@ fn send_deployers(lv: &mut ServerLevel<'_>, players: &[PlayerRef], list: &[[i32;
     for &pos in list {
         let facing = lv.facing_of(pos, Block::Deployer);
         let d = with_world(|w| w.dims[dim].deployers.get(&pos).cloned()).flatten();
+        if let Some(d) = &d {
+            let item = drawn_item(&*lv.host, d);
+            super::basin::set_shown(lv, pos, &[(HELD_KEY, item)]);
+        }
         shown.push(deployer::Shown {
             pos,
             facing: facing.unwrap_or(Dir::Up),
@@ -2013,6 +2046,65 @@ mod tests {
         const FAKE: u128 = deployer::FAKE_UUID;
         assert_eq!(s.acted, [(FAKE, ONLINE), (FAKE, 0xB0B), (FAKE, FAKE)]);
         assert_eq!(acting_for(FAKE), FAKE);
+    }
+
+    /// `DeployerRenderer.renderItem` draws the stack itself: its dye and its potion.
+    #[test]
+    fn a_deployers_clients_draw_the_whole_item_it_holds() {
+        use crate::glue::logistics::items;
+        use crate::glue::trains::test_server::isolated_assembly;
+        use crate::glue::world::with_test_world;
+        use crate::platform::{Compound, Tag};
+        const DEPLOYER: &str = "create:deployer[axis_along_first=false,facing=up]";
+        const VEST: &str = "minecraft:leather_chestplate";
+        const POTION: &str = "minecraft:potion";
+        isolated_assembly(
+            "glue::processing::deployer::tests::a_deployers_clients_draw_the_whole_item_it_holds",
+            || {
+                let (mut s, world) = TestServer::with_create(&[(DEPLOYER, 0)], &[VEST, POTION]);
+                super::stacks::publish_test_items(&s, &[VEST, POTION]);
+                with_test_world(world, || {
+                    let pos = [0, 64, 0];
+                    crate::glue::world::note_level(s.level().level, 0);
+                    s.join(1);
+                    let player = crate::glue::player_of(&s, 1).unwrap();
+                    s.entity_block(DEPLOYER, crate::glue::kinetics::kind().unwrap());
+                    crate::glue::deployer_clicks::place(&mut s, pos, DEPLOYER);
+                    let holds = |s: &mut TestServer, held: Option<&ItemStack>| {
+                        let mut d = Deployer::default();
+                        set_held_stack(s, &mut d, held);
+                        let id = d.held.clone().map(|h| h.0);
+                        with_world(|w| w.dims[0].deployers.insert(pos, d));
+                        let old = s.entity_data.get(&pos).cloned().unwrap_or_default();
+                        send_deployers(&mut s.level(), &[player], &[pos]);
+                        let new = s.entity_data.get(&pos).cloned().unwrap_or_default();
+                        id.map(|id| {
+                            [old, new]
+                                .map(|nbt| items::key_of(s, &item_drawn(s, &nbt, &id).unwrap()))
+                        })
+                    };
+                    let mut dyed = s.stack(VEST, 1);
+                    let dye = [("minecraft:dyed_color".into(), Tag::Int(0x33_66_99))];
+                    dyed.set_components(Compound::from(dye)).unwrap();
+                    let mut healing = s.stack(POTION, 1);
+                    let contents = Tag::String("minecraft:healing".into());
+                    let contents = [("minecraft:potion_contents".into(), contents)];
+                    healing.set_components(Compound::from(contents)).unwrap();
+                    let plain = s.stack(VEST, 1);
+                    let [dyed_name, healing_name] = [&dyed, &healing].map(|i| items::key_of(&s, i));
+                    assert!(dyed_name.contains('#') && healing_name != POTION);
+                    let names = |a: &str, b: &str| Some([a.to_owned(), b.to_owned()]);
+                    // Before the block entity's data came, and with it.
+                    assert_eq!(holds(&mut s, Some(&dyed)), names(VEST, &dyed_name));
+                    assert_eq!(holds(&mut s, Some(&healing)), names(POTION, &healing_name));
+                    assert_eq!(holds(&mut s, Some(&dyed)), names(VEST, &dyed_name));
+                    assert_eq!(holds(&mut s, Some(&plain)), names(&dyed_name, VEST));
+                    assert_eq!(holds(&mut s, Some(&dyed)), names(VEST, &dyed_name));
+                    assert_eq!(holds(&mut s, None), None);
+                    assert!(!s.entity_data[&pos].contains_key(&HELD_KEY.into()));
+                });
+            },
+        );
     }
 
     #[test]

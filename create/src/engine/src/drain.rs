@@ -132,6 +132,20 @@ pub fn insert(
     taken
 }
 
+/// `ItemDrainItemHandler.extractItem`: up to `amount` of the held stack, wherever it is on its way.
+/// How many came out.
+pub fn extract(d: &mut Drain, amount: u32) -> u32 {
+    let Some(held) = d.held.as_mut() else {
+        return 0;
+    };
+    let taken = amount.min(u32::from(held.count)) as u8;
+    held.count -= taken;
+    if held.count == 0 {
+        d.held = None;
+    }
+    u32::from(taken)
+}
+
 /// What a tick did that the world must know of.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Tick {

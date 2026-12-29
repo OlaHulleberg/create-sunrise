@@ -190,6 +190,20 @@ thread_local! {
     /// The block entities that came with one of [`CREATE_TYPES`] since the last tick, by level and
     /// place, with the data they came with.
     static CREATES: std::cell::RefCell<BTreeMap<(usize, [i32; 3]), Compound>> = const { std::cell::RefCell::new(BTreeMap::new()) };
+    /// [`unmarked`]'s, until [`own_types`].
+    static UNMARKED: std::cell::RefCell<BTreeMap<(usize, [i32; 3]), Compound>> = const { std::cell::RefCell::new(BTreeMap::new()) };
+}
+
+/// The block entity at `pos` of level `dim`, of a type of the port's with Java Create's id, loaded
+/// `data` with stacks Java's Create saved: it is read at the next tick, which has the host to bring
+/// them up to this game's.
+pub(super) fn unmarked(dim: usize, pos: [i32; 3], data: Compound) {
+    UNMARKED.with_borrow_mut(|u| u.insert((dim, pos), data));
+}
+
+/// Whether [`unmarked`]'s data at `pos` of level `dim` is still to be read.
+pub(super) fn is_unmarked(dim: usize, pos: [i32; 3]) -> bool {
+    UNMARKED.with_borrow(|u| u.contains_key(&(dim, pos)))
 }
 
 /// Lets Create's blocks hold a block entity of Create's own types, until [`own_types`].
@@ -248,6 +262,29 @@ impl BlockEntityPart for CreateEntity {
 /// their data: clients make a block's own type only.
 fn own_types(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
+    let came: Vec<_> =
+        UNMARKED.with_borrow_mut(|u| u.extract_if(.., |(at, _), _| *at == dim).collect());
+    let any = !came.is_empty();
+    for ((_, pos), data) in came {
+        let Some(entity) = lv.host.block_entity(lv.level, pos) else {
+            if !lv.is_loaded(pos) {
+                unmarked(dim, pos, data);
+            }
+            continue;
+        };
+        if let Some((block, ..)) = super::blocks::block_at(lv, pos) {
+            let own = super::schematics::from_java(&*lv.host, block, &data);
+            let mut data = own.unwrap_or(data);
+            data.insert(super::entity_data::MARKER.into(), Tag::Byte(1));
+            super::entity_data::merged(lv, pos, block, &data);
+            let _ = entity.replace_data(&mut *lv.host, data.clone());
+            claim_slots(lv, pos, &data);
+        }
+    }
+    if any {
+        // Before its first tick: a cannon without its fuel burns gunpowder.
+        super::load_entities(lv);
+    }
     let mine: Vec<_> =
         CREATES.with_borrow_mut(|c| c.extract_if(.., |(at, _), _| *at == dim).collect());
     for ((_, pos), data) in mine {
@@ -261,9 +298,68 @@ fn own_types(lv: &mut ServerLevel<'_>) {
         if super::entityless::give(lv, pos, block)
             && let Some(own) = lv.host.block_entity(lv.level, pos)
         {
-            let data = super::schematics::from_java(block, &data).unwrap_or(data);
+            let read = super::schematics::from_java(&*lv.host, block, &data);
+            let mut data = read.unwrap_or(data);
+            spill(lv, pos, &mut data);
             super::entity_data::merged(lv, pos, block, &data);
-            let _ = own.replace_data(&mut *lv.host, data);
+            if block == Block::Deployer {
+                // Its entity is new, as is the player whose hand it fills.
+                with_world(|w| w.new_deployer(dim, pos));
+                super::processing::load_entity(dim, pos, block, &data);
+            }
+            if let Some(Tag::Compound(depot)) = data.get(&"DepotState".into()) {
+                let saved = super::logistics::depot::saved_from_nbt(depot);
+                with_world(|w| w.restore_depot(dim, pos, saved));
+            }
+            let _ = own.replace_data(&mut *lv.host, data.clone());
+            claim_slots(lv, pos, &data);
+        }
+    }
+}
+
+/// Drops what of `data` the block at `pos` has no slot for. It waits for a player: a chunk can be
+/// loaded with nobody near.
+fn spill(lv: &mut ServerLevel<'_>, pos: [i32; 3], data: &mut Compound) {
+    const FOREVER: i16 = crate::platform::ItemDrop::UNLIMITED_LIFETIME as i16;
+    let Some(Tag::List(stacks)) = data.remove(&create_engine::java_contents::SPILL.into()) else {
+        return;
+    };
+    log::warn!(
+        "create: {} stacks at {pos:?} had no slot here and were dropped there",
+        stacks.len()
+    );
+    let [x, y, z] = pos.map(f64::from);
+    for stack in stacks {
+        let item = Compound::from([
+            ("Item".into(), stack),
+            ("Age".into(), Tag::Short(FOREVER)),
+            ("PickupDelay".into(), Tag::Short(10)),
+        ]);
+        let at = [x + 0.5, y + 1.0, z + 0.5];
+        if !matches!(
+            lv.level.summon(&mut *lv.host, "minecraft:item", at, item),
+            Ok(Some(_))
+        ) {
+            log::warn!("create: a stack at {pos:?} could not be dropped");
+        }
+    }
+}
+
+/// Writes the stacks of `data` the game set aside as they were saved, which neither drop nor go to
+/// a hopper: it does so with one it would write otherwise, as Java's game wrote many.
+fn claim_slots(lv: &mut ServerLevel<'_>, pos: [i32; 3], data: &Compound) {
+    use super::logistics::items;
+    let Some(Tag::List(saved)) = data.get(&"Items".into()) else {
+        return;
+    };
+    for saved in saved {
+        if let Tag::Compound(saved) = saved
+            && let Some(Tag::Byte(slot)) = saved.get(&"Slot".into())
+            && let slot = u32::from(*slot as u8)
+            && items::entity(lv, pos).is_some_and(|e| e.item_slot(&*lv.host, slot) == Ok(None))
+            && let Some(stack) = crate::platform::ItemStack::from_nbt(&*lv.host, saved)
+        {
+            let _ = items::set_slot(lv, pos, slot, Some(stack));
         }
     }
 }
@@ -1555,6 +1651,7 @@ fn with_came<R>(
 pub(crate) fn clear() {
     CAME.with_borrow_mut(Vec::clear);
     CREATES.take();
+    UNMARKED.take();
 }
 
 /// The block entity at `pos` of level `dim` does not hold what it came with any more.
@@ -3183,6 +3280,236 @@ mod saved_state_tests {
                     let writes = s.writes.len();
                     super::own_types(&mut s.level());
                     assert_eq!(s.writes.len(), writes, "once");
+                });
+            },
+        );
+    }
+
+    /// What Java's Create saved a block with: a vault's stacks, of a block entity of Create's own
+    /// type, and a hatch's filter, of the port's type with the same id.
+    #[test]
+    fn a_block_java_s_create_saved_has_its_contents_at_the_next_tick() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+        use crate::platform::__private::{block_entity_type_key, resolve_block_entity_types};
+        use crate::platform::{Compound, Tag};
+
+        isolated_assembly(
+            "glue::kinetics::saved_state_tests::a_block_java_s_create_saved_has_its_contents_at_the_next_tick",
+            || {
+                const VAULT: &str = "create:item_vault[axis=x,large=false]";
+                const HATCH: &str = "create:item_hatch[facing=north,open=false,waterlogged=false]";
+                let states = [(VAULT, 0), (HATCH, 0)];
+                let (mut s, world) = TestServer::with_create(&states, &[]);
+                resolve_block_entity_types(["create:item_hatch"], |_| Some(())).unwrap();
+                let hatch = block_entity_type_key("create:item_hatch").unwrap();
+                let of = |id: &str, more: Vec<(&str, Tag)>| {
+                    let mut all = vec![("id", Tag::String(id.into())), ("count", Tag::Int(1))];
+                    all.extend(more);
+                    Tag::compound(all)
+                };
+                let compound = |tag| match tag {
+                    Tag::Compound(c) => c,
+                    _ => Compound::new(),
+                };
+                let gem = of("minecraft:diamond", vec![("Slot", Tag::Int(3))]);
+                let gone = of("made:gone", vec![("Slot", Tag::Int(4))]);
+                let boxed = |slot, inside| {
+                    let inside = Tag::compound([("minecraft:container", Tag::List(inside))]);
+                    let more = vec![("Slot", slot), ("components", inside)];
+                    of("minecraft:shulker_box", more)
+                };
+                let in_box = |item| Tag::compound([("slot", Tag::Int(0)), ("item", item)]);
+                let (one, lost) = (of("minecraft:diamond", vec![]), of("made:gone", vec![]));
+                let full = boxed(Tag::Int(5), vec![in_box(one), in_box(lost)]);
+                let inside = Tag::compound([("Items", Tag::List(vec![gem, gone, full]))]);
+                let vault = compound(Tag::compound([("Inventory", inside)]));
+                let deny = || Tag::compound([("create:filter_items_blacklist", Tag::Byte(1))]);
+                let filter = of("create:filter", vec![("components", deny())]);
+                let hatched = compound(Tag::compound([("Filter", filter)]));
+                let (a, b) = ([0, 64, 0], [4, 64, 0]);
+                let mut names = (super::Block::ENTITY_TYPES.iter())
+                    .filter(|t| t.1.iter().any(|b| super::keeps_state(*b)));
+                let kind = names.position(|t| t.0 == "item_vault").unwrap();
+                let javas = super::CREATE_TYPES.get().unwrap()[kind].0;
+                s.with_entity(a, VAULT, super::kind().unwrap(), vault.clone());
+                s.set_entity_kind(a, javas);
+                s.with_entity(b, HATCH, hatch, hatched.clone());
+                with_test_world(world, || {
+                    crate::glue::world::note_level(s.level().level, 0);
+                    crate::glue::told::tests::load(&s, a, javas, &vault);
+                    crate::glue::told::tests::load(&s, b, hatch, &hatched);
+                    // Saved before its next tick, it is as it came.
+                    let lv = s.level();
+                    let entity = lv.host.block_entity(lv.level, b).unwrap();
+                    let kept = crate::glue::entity_data::saved(&lv, b, entity);
+                    assert_eq!(kept, Some(hatched.clone()));
+                    super::own_types(&mut s.level());
+                    let gem = of("minecraft:diamond", vec![("Slot", Tag::Byte(3))]);
+                    let items = s.entity_data[&a].get(&"Items".into());
+                    // The game writes no count of 1 in a box.
+                    let one = Tag::compound([("id", Tag::String("minecraft:diamond".into()))]);
+                    let full = boxed(Tag::Byte(5), vec![in_box(one)]);
+                    assert_eq!(items, Some(&Tag::List(vec![gem, full])));
+                    let custom = [("minecraft:custom_data", deny())];
+                    let components = ("components", Tag::compound(custom));
+                    let filter = of("create:filter", vec![components]);
+                    let own = s.entity_data[&b].clone();
+                    assert_eq!(own.get(&"HatchFilter".into()), Some(&filter));
+                    assert_eq!(own.get(&"create:fields".into()), Some(&Tag::Byte(1)));
+                    assert!(
+                        !crate::glue::entity_data::unread(0, b),
+                        "read before its tick"
+                    );
+                    let writes = s.writes.len();
+                    super::own_types(&mut s.level());
+                    assert_eq!(s.writes.len(), writes, "once");
+                    assert_eq!(s.entity_data[&b], own);
+                });
+            },
+        );
+    }
+
+    /// The game tells the mod of no data the mod itself writes: a depot's motion is given to it.
+    #[test]
+    fn an_ejector_of_java_s_create_keeps_what_was_sliding_in_and_a_vault_drops_what_has_no_slot() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+        use crate::platform::{Compound, Tag};
+
+        isolated_assembly(
+            "glue::kinetics::saved_state_tests::an_ejector_of_java_s_create_keeps_what_was_sliding_in_and_a_vault_drops_what_has_no_slot",
+            || {
+                const EJECTOR: &str = "create:weighted_ejector[facing=north,waterlogged=false]";
+                const VAULT: &str = "create:item_vault[axis=x,large=false]";
+                let states = [(EJECTOR, 0), (VAULT, 0)];
+                let (mut s, world) = TestServer::with_create(&states, &["minecraft:diamond"]);
+                s.saves_apart = true;
+                let gems = |count, more: Vec<(&str, Tag)>| {
+                    let id = ("id", Tag::String("minecraft:diamond".into()));
+                    let all = [id, ("count", Tag::Int(count))];
+                    Tag::compound(all.into_iter().chain(more))
+                };
+                let sliding = |count| {
+                    Tag::compound([
+                        ("Item", gems(count, vec![])),
+                        ("Pos", Tag::Float(0.25f32.to_bits())),
+                        ("InDirection", Tag::Int(5)),
+                    ])
+                };
+                let ejector = Compound::from([
+                    ("HeldItem".into(), sliding(9)),
+                    ("Incoming".into(), Tag::List(vec![sliding(3)])),
+                ]);
+                let slots = (0..22).map(|n| gems(n + 1, vec![("Slot", Tag::Int(n))]));
+                let inside = [
+                    ("Size", Tag::Int(40)),
+                    ("Items", Tag::List(slots.collect())),
+                ];
+                let vault = Compound::from([("Inventory".into(), Tag::compound(inside))]);
+                let (a, b) = ([0, 64, 0], [4, 64, 0]);
+                let kinds = || {
+                    (super::Block::ENTITY_TYPES.iter())
+                        .filter(|t| t.1.iter().any(|b| super::keeps_state(*b)))
+                };
+                let came = [
+                    (a, EJECTOR, "weighted_ejector", ejector),
+                    (b, VAULT, "item_vault", vault),
+                ];
+                let came = came.map(|(at, state, id, data)| {
+                    let kind = kinds().position(|t| t.0 == id).unwrap();
+                    let javas = super::CREATE_TYPES.get().unwrap()[kind].0;
+                    s.with_entity(at, state, super::kind().unwrap(), data.clone());
+                    s.set_entity_kind(at, javas);
+                    (at, javas, data)
+                });
+                with_test_world(world, || {
+                    crate::glue::world::note_level(s.level().level, 0);
+                    super::with_world(|w| w.dims[0].depots.insert(a, None));
+                    for (at, javas, data) in &came {
+                        crate::glue::told::tests::load(&s, *at, *javas, data);
+                    }
+                    super::own_types(&mut s.level());
+                    let (held, coming) = super::with_world(|w| {
+                        let held = w.dims[0].depots[&a].map(|held| held.position);
+                        (held, w.depot_incoming(0, a).to_vec())
+                    })
+                    .unwrap();
+                    assert_eq!(held, Some(0.25));
+                    assert_eq!(coming.len(), 1);
+                    assert_eq!((coming[0].count, coming[0].motion.position), (3, 0.25));
+                    let dropped: Vec<_> = (s.summons.iter())
+                        .map(|(kind, _, nbt)| {
+                            let item = nbt.get(&"Item".into()).cloned();
+                            (kind.as_str(), item, nbt.get(&"Age".into()).cloned())
+                        })
+                        .collect();
+                    let of = |n| {
+                        let age = Some(Tag::Short(-32768));
+                        ("minecraft:item", Some(gems(n, vec![])), age)
+                    };
+                    assert_eq!(dropped, [of(21), of(22)]);
+                    let own = &s.entity_data[&b];
+                    let left = create_engine::java_contents::SPILL;
+                    assert!(!own.contains_key(&left.into()), "{own:?}");
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn what_waits_for_its_tick_is_forgotten_with_the_world() {
+        super::unmarked(0, [1, 2, 3], crate::platform::Compound::new());
+        assert!(super::is_unmarked(0, [1, 2, 3]));
+        super::clear();
+        assert!(!super::is_unmarked(0, [1, 2, 3]));
+    }
+
+    #[test]
+    fn a_cannon_without_items_is_read_for_its_fuel() {
+        use super::Block;
+        use crate::glue::schematics::holds_javas;
+        use crate::platform::{Compound, Tag};
+
+        let options = Tag::compound([("replace_mode", Tag::Int(3))]);
+        let java = Compound::from([
+            ("Options".into(), options),
+            ("RemainingFuel".into(), Tag::Int(321)),
+        ]);
+        assert!(holds_javas(Block::Schematicannon, &java));
+        let own = Compound::from([("Schematicannon".into(), Tag::List(vec![]))]);
+        assert!(!holds_javas(Block::Schematicannon, &own));
+    }
+
+    #[test]
+    fn a_stack_the_game_set_aside_gets_its_slot() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+        use crate::platform::{Compound, Tag};
+
+        isolated_assembly(
+            "glue::kinetics::saved_state_tests::a_stack_the_game_set_aside_gets_its_slot",
+            || {
+                const CHUTE: &str = "create:chute[facing=down,shape=normal,waterlogged=false]";
+                let (mut s, world) = TestServer::with_create(&[(CHUTE, 0)], &["minecraft:diamond"]);
+                let at = [0, 64, 0];
+                let holds = |count| {
+                    let gem = Tag::compound([
+                        ("id", Tag::String("minecraft:diamond".into())),
+                        ("count", Tag::Int(count)),
+                        ("Slot", Tag::Byte(0)),
+                    ]);
+                    Compound::from([("Items".into(), Tag::List(vec![gem]))])
+                };
+                s.container(at, CHUTE, 1);
+                s.whole_transactions = true;
+                with_test_world(world, || {
+                    crate::glue::world::note_level(s.level().level, 0);
+                    super::claim_slots(&mut s.level(), at, &holds(3));
+                    let gems = s.stack("minecraft:diamond", 3);
+                    assert_eq!(s.barrel_slot(at), Some(&gems));
+                    super::claim_slots(&mut s.level(), at, &holds(5));
+                    assert_eq!(s.barrel_slot(at), Some(&gems), "one it read stays");
                 });
             },
         );

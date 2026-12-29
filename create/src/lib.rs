@@ -315,6 +315,7 @@ impl Hooks for Create {
         glue::processing::air_source_removed(level, dim, pos, event.old, event.new);
         glue::contraptions::ropes::changed(level, dim, pos, event.old, event.new, event.flags);
         glue::contraptions::poles::changed(level, dim, pos, event.new);
+        glue::display::target_changed(dim, pos, event.old, event.new);
         glue::trains::light_changed(level, dim, pos, event.old, event.new);
         world::with_world(|w| w.removed_anchor_written(dim, pos));
         if old == 0 && new == 0 {

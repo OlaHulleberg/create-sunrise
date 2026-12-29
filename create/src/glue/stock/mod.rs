@@ -25,6 +25,7 @@ mod gauge_screen;
 pub(crate) mod keeper;
 mod linked;
 mod package_filter;
+mod payments;
 mod requester;
 #[cfg(test)]
 mod saved_link_tests;
@@ -154,7 +155,7 @@ struct Ticker {
     /// `hiddenCategoriesByPlayer`: the categories each player folded (`-1` the unsorted one).
     hidden: HashMap<u128, Vec<i32>>,
     /// `receivedPayments`: what shoppers paid at its keeper (27 slots of up to 64).
-    payments: Vec<ItemStack>,
+    payments: Vec<Option<ItemStack>>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -246,7 +247,7 @@ impl Left {
         match self {
             // `StockTickerBlockEntity.destroy`.
             Left::Ticker(t) => {
-                let mut stacks = t.payments;
+                let mut stacks: Vec<ItemStack> = t.payments.into_iter().flatten().collect();
                 let filters = t.categories.into_iter().flatten();
                 stacks.extend(filters.filter(|f| categories::is_filter(host, f)));
                 stacks
@@ -278,7 +279,7 @@ pub(super) fn dropping(dim: usize) -> usize {
     with(dim, |n| {
         let left = std::mem::take(&mut n.left).into_iter();
         left.map(|(_, left)| match left {
-            Left::Ticker(t) => t.payments.len() + t.categories.iter().flatten().count(),
+            Left::Ticker(t) => t.payments.iter().chain(&t.categories).flatten().count(),
             Left::Gauges(extra) => extra,
         })
         .sum()
@@ -761,6 +762,7 @@ impl Subsystem for Stock {
         }
         NETWORKS.register(r);
         super::kinetics::on_kind(r, |r, kind| {
+            r.block_entity_capability_before_game(&crate::platform::ITEMS, kind, payments::offer);
             if let Err(e) = r.block_entity_part(kind, gauge_client::GaugeDraw) {
                 crate::create_log!("[create] the factory gauge's drawing part was refused: {e:?}");
             }
@@ -2078,8 +2080,8 @@ fn own_use(
                 .map(|t| std::mem::take(&mut t.payments))
         })
         .unwrap_or_default();
-        if !paid.is_empty() {
-            for p in paid {
+        if paid.iter().any(Option::is_some) {
+            for p in paid.into_iter().flatten() {
                 super::items::give_back(lv.host, player, p);
             }
             with(lv.dim, |n| {
@@ -2736,7 +2738,12 @@ pub(super) fn payments_for(dim: usize, pos: [i32; 3], player: PlayerRef) -> Vec<
     }
     let mut summary = Summary::default();
     with(dim, |n| {
-        for s in n.tickers.get(&pos).iter().flat_map(|t| &t.payments) {
+        for s in n
+            .tickers
+            .get(&pos)
+            .iter()
+            .flat_map(|t| t.payments.iter().flatten())
+        {
             summary.add(&Key::of(s), s.count() as i32);
         }
     });
@@ -2997,6 +3004,7 @@ fn lists(lv: &ServerLevel<'_>, inside: &dyn Fn(&[i32; 3]) -> bool) -> Option<Com
                         Tag::List(
                             t.payments
                                 .iter()
+                                .flatten()
                                 .filter_map(|s| s.to_nbt(host).map(Tag::Compound))
                                 .collect(),
                         ),
@@ -3061,7 +3069,7 @@ fn ticker_of(host: &dyn crate::platform::Host, c: &Compound) -> Ticker {
             Some(Tag::List(l)) => l
                 .iter()
                 .filter_map(|t| match t {
-                    Tag::Compound(t) => ItemStack::from_nbt(host, t),
+                    Tag::Compound(t) => ItemStack::from_nbt(host, t).map(Some),
                     _ => None,
                 })
                 .collect(),
@@ -3625,7 +3633,7 @@ mod deployer_tests {
                 let up = middle(create_engine::kinetics::Dir::Up);
                 for uuid in [PLAYER, FAKE] {
                     let t = Ticker {
-                        payments: vec![s.stack("minecraft:coal", 5)],
+                        payments: vec![Some(s.stack("minecraft:coal", 5))],
                         ..Ticker::default()
                     };
                     with(0, |n| n.tickers.insert(POS, t));

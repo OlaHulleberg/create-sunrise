@@ -985,6 +985,9 @@ impl Tanks {
     pub fn restore(&mut self, p: [i32; 3], saved: SavedTank) {
         self.load(p, saved.multi);
         self.parts.insert(p, saved.part);
+        if saved.part.controller == p {
+            self.multis.entry(p).or_default();
+        }
     }
 
     pub fn saved(&self, p: [i32; 3]) -> Option<SavedTank> {
@@ -1280,7 +1283,20 @@ impl Tanks {
             return;
         }
         if part.controller == p {
+            self.apart(p);
             self.form(p);
+        }
+    }
+
+    /// A tank saved elsewhere whose blocks all lead themselves here begins as one block
+    /// (`onPositionChanged`'s `removeController`).
+    fn apart(&mut self, p: [i32; 3]) {
+        let leads = |q| self.parts.get(&q).is_some_and(|part| part.controller == q);
+        if let Some(m) = self.multis.get(&p).copied()
+            && blocks(p, m.width, m.height).all(leads)
+            && let Some(m) = self.multis.get_mut(&p)
+        {
+            (m.width, m.height) = (1, 1);
         }
     }
 

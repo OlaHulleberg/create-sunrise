@@ -9,6 +9,97 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Creative fluid tanks on moving structures (branch `fix/creative-tank-joined`), in game on Dev `814d486`
+
+A creative fluid tank of 2x2x2 with lava, its block entity's data set by command, with no glue. Main is `6f08a6ed`.
+
+| | Main, single player | This branch, single player | This branch, dedicated server and one client |
+| --- | --- | --- | --- |
+| Mechanical bearing | 7 of 8 blocks left behind | none | none |
+| Mechanical piston | 6 left at the head, 2 pushed | all 8 pushed | all 8 pushed |
+| Cart assembler | 7 left behind | not played | none left behind |
+
+- On the bearing and the piston the tank lands whole, with its lava and window (window states read in single player). No items were dropped.
+- **Server restart** with the tank riding the bearing: it still rides after it, and all 8 blocks land.
+- A plain fluid tank right beside the creative one stays where it is (single player).
+- **Unit test**: a formed creative tank beside a plain one, and a single creative one between plain ones; it fails without either half of the fix.
+
+**After review** (branch `fix/creative-tank-ride`), survival with 20 health, single player and a server with a joined client: 2x2x2 tanks with lava on a bearing, gantry, rope pulley,
+elevator, cart and train ride and land whole, after a `kill -9` on the way too. With the branch a riding tank is drawn as one, and windows taken off with a wrench stay off
+over the ride. Single player played all six; the server, on the last build, the bearing, cart and train. A structure over the block limit is refused and nothing moves.
+
+Not played: a boiler making steam while it rides, a storage interface for items, a structure block.
+
+## What Create for Java saved in its blocks (branch `fix/java-contents-2`), in game on Dev `814d486`
+
+Survival with 20 health, no damage resistance (building in creative), single player and a dedicated server with a joined client, main (`f0b29715`) beside
+this branch with the same script (#1493). 38 checks: every kind of block with contents placed with `/place template`, straight and turned, counted, the game
+killed and opened again, each broken by hand (the chain conveyor by a command) and its drops counted, with its own components (an enchanted, named, worn pickaxe; a potion; a filter's list).
+
+- **Structure files**: single player and server 38 of 38; main 5 of 38 on the server, 5 of 34 of a shorter script in single player. A vault of 12 blocks, a tank of 12 with 90 buckets, a belt with
+  three items, two chain conveyors with a package between them.
+- **Worlds**: a world's block entities rewritten on disk to Create's ids and keys, and its states given the properties the port hasn't (`waterlogged` on a depot).
+  Every block kept and gave its contents, 20 more full vaults too (1152 diamonds each), in single player and on the server; the counts differ by plants that
+  fell off the terrain below in 3 and 1 of 57. Main, single player: 6 of 37. Vaults and tanks stay one, with windows and without.
+- **A schematicannon** printing the same blocks from a chest and a creative crate, both modes: all 16 printed, none with contents.
+- **Files saved by Create**: the 48 structures of game version 1.21.1 in its own jar, single player: tanks, depots, basins, deployers and a vault hold what the
+  files say. They hold little, and none has a full vault or toolbox, a package, a shop or a paid ticker, so the data above is made by hand after Create's `write` methods.
+
+**After review**, on the last build with main (`af868a19`) merged. Both modes, 33 cases placed from files, the game killed and opened again, each broken by hand and its
+drops picked up and counted; "before" is the build reviewed (`6af48cac`) with the same script:
+
+| | Before | Now |
+|---|---|---|
+| All cases, single player and server | 13 of 34 each | 32 and 33 of 33; the one is two sticks of a tree among the drops |
+| Shulker boxes, bundles, crossbows, rockets and packages with contents, in vaults, depots, chutes, crafters and basins | gone | kept |
+| A single vault of 40 stacks (`vaultCapacity` raised) | 1280 of 2560 diamonds | 2560, half of them beside it |
+| Stacks of 99 and 100 | 99 of 199, the second gone | 198 of 199 |
+| 12 diamonds on an ejector, and on a depot with stacks under way | 9 | 12 |
+| A packager's package half unpacked | the package and its 32 diamonds | once |
+| A box with an item of a mod that isn't there | breaking it threw the player out, who couldn't join again | the box without that item |
+
+- **A vault of 12 blocks with 40 stacks each**, 23040 diamonds: 15360 in it and 7680 lying there, the same after a kill, still after 9680 ticks, all counted by hand. A
+  creative tank of 8 blocks gives its potion at the last block.
+- **Structure blocks**, loaded by redstone, by hand, and saved and loaded elsewhere: 23 of 23 in both modes. **The blocks in Create's own jar**: 25 of 25 hold what the file says.
+- **Worlds of 0.2.12 and of main (`a81b8a2a`)** opened here, both modes, 20 health: every item and all 77 buckets the same, 41 of 41 checks. In one run five wild flowers fell beside another block.
+- **Killed ten times while it loads**, 3 to 12 s after the start, in both modes: nothing doubled, 21 of 23 as the files say. One is an ejector that threw its stack. The other is a loss:
+  the 1280 diamonds lying beside a larger vault were gone. Seconds after the load the vault was already saved with what it had room for, and what lay beside it wasn't.
+- **Printed blocks** of Create for Java, by a schematicannon, a creative print and a deployer on the move, both modes: 68 of 68 without contents. With all of Create's blocks tagged
+  `create:safe_nbt` by a data pack, a basin's overflow and a saw's stack come along, whose names are the same here, and so does what the port itself saved. The same on
+  main (`af868a19`) in all three ways and both modes, and as Create does with a tagged block.
+
+- **Re-check**, played by somebody else in both modes: a 0.2.12 world with 50 kinds of block, compared key by key on disk through this branch, a kill and 0.2.12 again,
+  lost, doubled and misread nothing; what lies beside a larger vault falls once through unloads, kills and a moving structure; 10,240 blocks load as fast as on main.
+  An 18.7 KB schematic of 36 funnels, their filters listing packages nested 50 deep, held the server for 7.6 s. With a limit of 2048 stacks for the filters of one print no delay is logged.
+  That the limit also holds within a single block came after and has a unit test only.
+
+Not played: a world that Create for Java saved itself, Create itself beside it, blocks of addons, two players. Not read: what #1493 lists, as the railway and moving structures.
+
+## Spouts, hoppers, deployers' hands and blocks on structures (branch `fix/small-f1`), in game on Dev `814d486`
+
+Survival with 20 health and no effects, scenes built in creative and with commands; single player and a dedicated server with a joined client, main
+`af868a19` beside this branch with the same scripts. Items were counted on both.
+
+- **Other mods' fluid items (#1615)**, with a small test mod's canister, a flask that takes one amount only and an item that panics: under a spout, on a basin
+  and on a creative tank, single and three in a stack, empty, partly full, full and with another fluid. Main fills none, this branch all that have room, one
+  at a time, with nothing lost or doubled. A bucket and iron ingots are as before.
+- **The material checklist on a clipboard (#1615)** opened in English and German: main has the blocks in English in both, this branch in the reader's language.
+- **Hoppers (#1571)** over, west and north of 22 of Create's blocks, and a hopper under each. An item drain, an andesite tunnel and a stock ticker take from
+  them now, on main they don't. The other 19 are the same on both. A drain fed with water buckets, honey, canisters, iron and an item that panics empties
+  what it can and passes the rest on, all counted.
+- **A display link after `/data merge` (#1571)**: on main its sign stays blank, on this branch it shows the speed.
+- **A brass tunnel with the filter "holds lava" (#1571)** on the side a belt enters: three canisters of lava go through and three of water wait before it, on
+  both. The canisters had levels no filter had seen before.
+- **Deployers holding a dyed chestplate, a potion, a tipped arrow and an enchanted sword (#1235)**, given and taken back by hand: main draws the plain item,
+  this branch the item with its colour and glint. Each came back once.
+- **Nine blocks of the game on a piston (#1239)**: a decorated pot vanishes on main while it moves and stands now, without its patterns. A shelf and a campfire look
+  empty while they move, on both (API_GAPS). Chiseled bookshelf, brewing stand, lectern, sign, creeper head and chest look right on both. What they hold is
+  the same after landing.
+
+Each of the 2411 tests of `create` was run alone (#1281): seven needed another to run first, now none does.
+
+Not played: Create itself beside it, the clipboard's tip and the addon boxes of #1286 (tests only), a replaced sign's lines, train conditions with fluid items.
+
 ## Working blocks and bearings on moving structures (#1403, #1310, #1246, #1398, #1463, #1508, #1459), in game on Dev `814d486`
 
 Survival, 20 health, no damage resistance; scenes were built in creative. Main (`af868a19`) beside this branch with the

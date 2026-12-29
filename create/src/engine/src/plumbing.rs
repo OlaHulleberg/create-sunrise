@@ -59,6 +59,8 @@ pub struct Plumbing {
     /// draw again.
     pub creative: HashMap<[i32; 3], Option<Fluid>>,
     pub creative_saved: HashMap<[i32; 3], Option<Fluid>>,
+    /// Whether creative tanks not found yet show their windows (`World::read_creative_window`).
+    pub creative_windows: HashMap<[i32; 3], bool>,
     pub creative_changes: Vec<[i32; 3]>,
     /// Steam whistles, those whose pitch is counted again (`queuePitchUpdate`), and those
     /// sounding (the only ones that tick).
@@ -151,6 +153,7 @@ impl Plumbing {
         self.filters.retain(|p, _| out(p));
         self.hose_saved.retain(|p, _| out(p));
         self.creative_saved.retain(|p, _| out(p));
+        self.creative_windows.retain(|p, _| out(p));
         self.hoses.retain(|p, _| out(p));
         self.hose_busy.retain(out);
         self.creative.retain(|p, _| out(p));
