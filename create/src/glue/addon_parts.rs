@@ -720,6 +720,14 @@ mod tests {
             assert_eq!(limits(turning(odd), false).1, Some(0.0));
             limits(rest, false);
         }
+        // One that no longer gives a sequence, as it turns or at rest, turns without a limit.
+        let plain = KineticPart::shaft(Axis::Z);
+        limits(turning(angle), false);
+        assert_eq!(limits(plain, false), (Some(0.0), None));
+        assert_eq!(limits(plain.generating(32.0, 8.0), false).1, None);
+        limits(turning(angle), false);
+        assert_eq!(limits(plain.generating(16.0, 8.0), false).1, None);
+        limits(rest, false);
         // Driven from the other side it keeps its own, which is none.
         let source = KineticPart::shaft(Axis::Z)
             .generating(16.0, 8.0)

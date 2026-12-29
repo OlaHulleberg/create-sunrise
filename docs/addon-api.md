@@ -174,7 +174,7 @@ let it drive Create's through a chain that doesn't reach back (`getConveyedSpeed
 
 From the release after `6.0.11-0.2.12`, `.with_sequence(...)` makes the part own the sequence of what it drives, as a
 valve handle and a sequenced gearshift do (`KineticBlockEntity.sequenceContext`, with `copySequenceContextFrom` left
-empty). A mechanical bearing it turns stops at exactly `Sequence::angle(degrees, rpm)`, and a piston, pulley, elevator
+empty). A mechanical bearing it turns stops at exactly `Sequence::angle(degrees, rpm)`, and a piston, rope pulley
 or gantry carriage at `Sequence::distance(blocks, rpm)`, scaled by the gears between; `rpm` is the part's own speed.
 Read it from the block entity's data as the speed is, and give `None` while the part is at rest:
 
@@ -188,8 +188,12 @@ Some(match turning(q) {
 ```
 
 What it drives takes the sequence as it starts to turn, so the part comes to rest between two turns: one changed in the
-middle of a turn waits for the next. The block counts its own ticks and calls `refresh` as it starts and stops. A turn
-that is saved goes on with its sequence once it loads. A turn of no degrees or blocks, or at no speed, moves nothing.
+middle of a turn waits for the next. The block counts its own ticks and calls `refresh` as it starts and stops: a valve
+handle turns for `ceil(degrees / (rpm * 0.3)) + 2` ticks, and `ceil(blocks * 512 / rpm) + 2` is as much for a distance.
+The sign of the speed says which way it goes, that of the sequence nothing. As it stops, a bearing rounds its angle to a
+whole degree, and a piston or pulley its offset to a whole block. An elevator goes to its floors and takes no sequence.
+A turn that is saved goes on with its sequence once it loads. A turn of no degrees or blocks, or at no speed, moves
+nothing.
 
 See [extra propagation and connection forwarding](addon-propagation.md) for links beyond adjacent parts
 (`.with_propagation`) and blocks that forward connections without a block entity (`register_forwarder(r, block, axes)`).
