@@ -68,6 +68,9 @@ acts_as_with(
   Create, from the release after `6.0.11-0.2.13` (before, Create drew its parts there unless the
   block had a [movement renderer](addon-contraptions.md#drawing-a-moving-block)). Turn its parts with
   `client::spin` and end them with `client::still` and `client::keep`, as [the guide](addon-api.md) says.
+  `client::spin` meshes a cogwheel by its place in the structure; `event.pos` is the anchor's there, so a phase of
+  your own from `rotation_offset(event.pos, ..)` is the anchor's too. A bare shaft or cogwheel is drawn by its
+  renderer alone (`RenderShape.ENTITYBLOCK_ANIMATED`), its block model isn't.
   With the game's own `draw.keep()` a piston's structure stands still in the picture while its blocks move.
   A drill, a saw or another block whose movement draws it in Create is still drawn by Create there,
   unless it has a movement renderer.

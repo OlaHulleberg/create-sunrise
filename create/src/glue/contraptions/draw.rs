@@ -663,6 +663,15 @@ impl Drawn {
             }
         }
     }
+
+    /// Whether its mod's own block entity renderer draws all of it, as Create's does for the block it
+    /// acts as (`RenderShape.ENTITYBLOCK_ANIMATED`): a shaft, a cogwheel.
+    fn drawn_whole_by_renderer(&self) -> bool {
+        self.create
+            .is_some_and(|(block, _)| whole_model(block) || block == Block::LargeCogwheel)
+            && self.render.as_ref().is_none_or(|(r, _)| r.block_entity)
+            && states::keeps_renderer(self.state)
+    }
 }
 
 /// The state of `b` and what it carried, when it is a display board Create draws.
@@ -1490,10 +1499,10 @@ pub(crate) fn draw_blocks(
             }
         } else if b.create.is_none() {
             if let Some(entity) = entity {
-                carry(draw, b.state, entity);
+                carry(draw, b.at, b.state, entity);
             }
         } else if let Some(entity) = own_entity(host, b) {
-            carry(draw, b.state, &entity);
+            carry(draw, b.at, b.state, &entity);
         }
         if let Some((renderer, name)) = &b.render {
             draw_addon(host, draw, actors, b, renderer.render, name);
@@ -1664,11 +1673,12 @@ struct Turning {
     phase: f32,
 }
 
-/// A block entity another mod is drawing on a structure: the structure's turn, and whether a part
-/// of it is turned ([`carried_spin`]) and the pose it had is to come back.
+/// A block entity another mod is drawing on a structure: the structure's turn, its place in it, and
+/// whether a part of it is turned ([`carried_spin`]) and the pose it had is to come back.
 #[derive(Clone, Copy)]
 struct Carried {
     under: Option<Turning>,
+    at: [i32; 3],
     turned: bool,
 }
 
@@ -1712,6 +1722,12 @@ pub(crate) fn carries() -> bool {
     CARRIED.get().is_some()
 }
 
+/// The place in its structure of the block entity being drawn, if one carries it (`BlockEntity
+/// .getBlockPos` in `ClientContraption.readBlockEntity`): the game tells its renderer the anchor's.
+pub(crate) fn carried_at() -> Option<[i32; 3]> {
+    CARRIED.get().map(|carried| carried.at)
+}
+
 /// What the block entity being drawn draws next is turned to `phase` about `axis` through its
 /// block's middle and stands still in its block, as [`Unkept`] has it for Create's own: whether a
 /// structure carries it.
@@ -1743,8 +1759,8 @@ pub(crate) fn carried_still(draw: &mut dyn BlockEntityDrawContext) -> bool {
 
 /// [`draw_block_entity`] on a structure. The game lends the other mod's renderer this very draw,
 /// whose `spin` and `still` end the structure's own turn: it goes on after.
-fn carry(draw: &mut dyn BlockEntityDrawContext, state: BlockState, nbt: &Compound) {
-    let under = Under(TURNING.get());
+fn carry(draw: &mut dyn BlockEntityDrawContext, at: [f32; 3], state: BlockState, nbt: &Compound) {
+    let under = Under(TURNING.get(), at.map(|v| v.round() as i32));
     under.play(draw, |draw| draw_block_entity(draw, state, nbt));
     match under.0 {
         Some(turning) => turning.spin(draw),
@@ -1752,15 +1768,17 @@ fn carry(draw: &mut dyn BlockEntityDrawContext, state: BlockState, nbt: &Compoun
     }
 }
 
-/// The structure's turn a block entity another mod draws is under. A recording keeps it, as the
-/// game has the block entity drawn only when the recording is played.
+/// The structure's turn a block entity another mod draws is under, and its place in the structure.
+/// A recording keeps them, as the game has the block entity drawn only when the recording is played.
 #[derive(Clone, Copy)]
-pub(super) struct Under(Option<Turning>);
+pub(super) struct Under(Option<Turning>, [i32; 3]);
 
 impl Under {
     /// That of the one a structure is having drawn, if it is.
     pub(super) fn now() -> Option<Under> {
-        CARRIED.get().map(|carried| Under(carried.under))
+        CARRIED
+            .get()
+            .map(|carried| Under(carried.under, carried.at))
     }
 
     /// Has `call` draw it as one that rides, and takes off a part's turn it leaves.
@@ -1778,6 +1796,7 @@ impl Under {
         let _done = Done;
         CARRIED.set(Some(Carried {
             under: self.0,
+            at: self.1,
             turned: false,
         }));
         call(draw);
@@ -1810,6 +1829,7 @@ fn draw_block_entity(draw: &mut dyn BlockEntityDrawContext, state: BlockState, n
 /// casing. A large cog is its teeth and its shaft, each at its own angle.
 fn block_hidden(b: &Drawn) -> bool {
     super::super::decor::doors::is_drawn(b.state)
+        || b.drawn_whole_by_renderer()
         || (b
             .create
             .is_some_and(|(block, _)| block == Block::LargeCogwheel)
@@ -4605,6 +4625,7 @@ mod carried_draw_tests {
                     let mut r = Recorder::new(&s, 0, 0, 0.0);
                     CARRIED.set(Some(Carried {
                         under: Some(turning),
+                        at: [0; 3],
                         turned: false,
                     }));
                     let y = crate::api::kinetics::Axis::Y;
@@ -5436,6 +5457,60 @@ mod carried_draw_tests {
         );
     }
 
+    /// A cogwheel's renderer draws all of it: one with its own isn't drawn by Create too, and turns
+    /// its teeth by its place in the structure, not the anchor's.
+    #[test]
+    fn a_cogwheel_with_its_own_renderer_is_drawn_once_and_meshes() {
+        use crate::api::blocks::{AliasOptions, acts_as_with};
+        use crate::api::kinetics::{Axis, Cog, client as ck};
+        isolated_assembly(
+            "glue::contraptions::draw::carried_draw_tests::a_cogwheel_with_its_own_renderer_is_drawn_once_and_meshes",
+            || {
+                const OWN: &str = "test:own_cog[axis=y,waterlogged=false]";
+                const PLAIN: &str = "test:cog[axis=y,waterlogged=false]";
+                const STOCK: &str = "create:cogwheel[axis=y,waterlogged=false]";
+                let extra = [(OWN, 0), (PLAIN, 0), (STOCK, 0)];
+                let (s, world) = TestServer::with_extra_states(&[], &extra, |r| {
+                    crate::glue::kinetics::register_kinetics(r);
+                    let kind = r
+                        .block_entity_type("test:cogs")
+                        .blocks(&["test:own_cog", "test:cog"])
+                        .build();
+                    let own = AliasOptions::new().keep_own_renderer();
+                    for (block, options) in
+                        [("test:own_cog", own), ("test:cog", AliasOptions::new())]
+                    {
+                        acts_as_with(r, block, &kind, "create:cogwheel", options).unwrap();
+                    }
+                });
+                with_test_world(world, || {
+                    let draws = |name: &str| {
+                        let lines = drawn(&s, &[(name, [0; 3])], 0).0;
+                        lines.iter().filter(|l| *l == "other").count()
+                    };
+                    assert_eq!(draws(PLAIN), 1, "its model, by Create");
+                    assert_eq!(draws(OWN), 1, "its block entity's renderer alone");
+                    let spun = |at: [i32; 3]| {
+                        let mut r = Recorder::new(&s, 0, 0, 0.0);
+                        Under(None, at).play(&mut r, |draw| {
+                            ck::spin(draw, [7, 70, 7], Axis::Y, Cog::Small, 32.0);
+                            assert_eq!(Under::now().unwrap().1, at, "a recording's");
+                        });
+                        r.finish().lines()
+                    };
+                    let (even, odd) = (spun([0; 3]), spun([1, 0, 0]));
+                    assert_ne!(even, odd);
+                    let n = |what: &str| even.iter().filter(|l| *l == what).count();
+                    assert_eq!(
+                        (n("push"), n("pop")),
+                        (1, 1),
+                        "a turn it leaves is taken off"
+                    );
+                });
+            },
+        );
+    }
+
     /// Another mod's display board that keeps its own renderer has no text of Create's as it moves.
     #[test]
     fn a_display_board_with_its_own_renderer_has_no_text_of_create_s() {
@@ -5498,7 +5573,7 @@ mod carried_draw_tests {
                     let nbt = Compound::from([("id".into(), Tag::String("test:kind".into()))]);
                     let state = s.state("test:slab");
                     let mut first = Recorder::new(&s, 0, 0, 0.0);
-                    carry(&mut first, state, &nbt);
+                    carry(&mut first, [0.0; 3], state, &nbt);
                     draw_block_entity(&mut first, state, &nbt);
                     assert!(!carries());
                     let mut again = Recorder::new(&s, 0, 0, 0.0);
@@ -5534,6 +5609,7 @@ mod carried_draw_tests {
                     };
                     CARRIED.set(Some(Carried {
                         under: None,
+                        at: [0; 3],
                         turned: false,
                     }));
                     SHOWN.with_borrow_mut(|_| {

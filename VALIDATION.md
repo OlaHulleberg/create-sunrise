@@ -46,7 +46,14 @@ shares their block entity type) and Create Encased. Copycats have gold as their 
   landed it. With `client::still` and `client::keep` in the port, as the guide says, it moves (single player). Create can't undo another mod's `keep` (API_GAPS).
 - **Unit tests**, each shown to fail without its part of the fix.
 
-Not played: a moving train, gantries, pulleys, elevators, clockwork bearings, a display board or a drill of another mod's with its own renderer.
+**After review** (branch `fix/carried-cogs`), with a small addon written from the guide, survival with 20 health, single player and a server with a joined client:
+
+- Before it, all of the above and also clockwork bearings, gantries, pulleys, elevators, cabins on a wheel, a train through a curve and (single player) a portal, another mod's drill and display board.
+  A cogwheel with its own renderer was drawn twice while it rode, with eight arms, and riding cogs didn't mesh.
+- With it, on bearings, pistons and a train through a portal: such cogs are drawn once and mesh.
+- 400 such blocks on a moving piston take 9 to 18 ms a frame, Create's own shafts or chests 2 to 3 ms; on a bearing or a cart 3 to 4 ms. The machine was busy.
+
+Not played: the branch on gantries, pulleys, elevators, clockwork bearings and wheels, and Copycats+ or Create Encased with it.
 
 ## What Create for Java saved in its blocks (branch `fix/java-contents-2`), in game on Dev `814d486`
 
