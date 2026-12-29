@@ -88,6 +88,10 @@ Native mods run with your rights, which is why the launcher asks for `--trust-na
 > The port follows Create 6.0.11's source. Its assets come from the newest published jar, 1.21.1-6.0.10
 > (6.0.11 isn't released yet); the two differ in only two textures.
 
+> [!WARNING]
+> Back up a world of Create for Java before you open it here. Its blocks are read once and saved as the port's; what
+> the game has no place for (another mod's items, say) is left out, named once in the log, and can't be brought back.
+
 > The pin is the interim Sunrise Dev build `814d486` (a test build with no stable mod API). Its official signed SDK
 > (`sdk-814d486a73389a36d02a4e5b1e04e43edd13a439`) is fetched automatically by `cargo sunrise-mod`. In-game results on this build are in [VALIDATION.md](VALIDATION.md).
 

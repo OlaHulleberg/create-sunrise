@@ -277,7 +277,8 @@ fn own_types(lv: &mut ServerLevel<'_>) {
             let mut data = own.unwrap_or(data);
             data.insert(super::entity_data::MARKER.into(), Tag::Byte(1));
             super::entity_data::merged(lv, pos, block, &data);
-            let _ = entity.replace_data(&mut *lv.host, data);
+            let _ = entity.replace_data(&mut *lv.host, data.clone());
+            claim_slots(lv, pos, &data);
         }
     }
     if any {
@@ -304,7 +305,31 @@ fn own_types(lv: &mut ServerLevel<'_>) {
                 with_world(|w| w.new_deployer(dim, pos));
                 super::processing::load_entity(dim, pos, block, &data);
             }
-            let _ = own.replace_data(&mut *lv.host, data);
+            if let Some(Tag::Compound(depot)) = data.get(&"DepotState".into()) {
+                let saved = super::logistics::depot::saved_from_nbt(depot);
+                with_world(|w| w.restore_depot(dim, pos, saved));
+            }
+            let _ = own.replace_data(&mut *lv.host, data.clone());
+            claim_slots(lv, pos, &data);
+        }
+    }
+}
+
+/// Writes the stacks of `data` the game set aside as they were saved, which neither drop nor go to
+/// a hopper: it does so with one it would write otherwise, as Java's game wrote many.
+fn claim_slots(lv: &mut ServerLevel<'_>, pos: [i32; 3], data: &Compound) {
+    use super::logistics::items;
+    let Some(Tag::List(saved)) = data.get(&"Items".into()) else {
+        return;
+    };
+    for saved in saved {
+        if let Tag::Compound(saved) = saved
+            && let Some(Tag::Byte(slot)) = saved.get(&"Slot".into())
+            && let slot = u32::from(*slot as u8)
+            && items::entity(lv, pos).is_some_and(|e| e.item_slot(&*lv.host, slot) == Ok(None))
+            && let Some(stack) = crate::platform::ItemStack::from_nbt(&*lv.host, saved)
+        {
+            let _ = items::set_slot(lv, pos, slot, Some(stack));
         }
     }
 }
@@ -3244,7 +3269,15 @@ mod saved_state_tests {
                 };
                 let gem = of("minecraft:diamond", vec![("Slot", Tag::Int(3))]);
                 let gone = of("made:gone", vec![("Slot", Tag::Int(4))]);
-                let inside = Tag::compound([("Items", Tag::List(vec![gem, gone]))]);
+                let boxed = |slot, inside| {
+                    let inside = Tag::compound([("minecraft:container", Tag::List(inside))]);
+                    let more = vec![("Slot", slot), ("components", inside)];
+                    of("minecraft:shulker_box", more)
+                };
+                let in_box = |item| Tag::compound([("slot", Tag::Int(0)), ("item", item)]);
+                let (one, lost) = (of("minecraft:diamond", vec![]), of("made:gone", vec![]));
+                let full = boxed(Tag::Int(5), vec![in_box(one), in_box(lost)]);
+                let inside = Tag::compound([("Items", Tag::List(vec![gem, gone, full]))]);
                 let vault = compound(Tag::compound([("Inventory", inside)]));
                 let deny = || Tag::compound([("create:filter_items_blacklist", Tag::Byte(1))]);
                 let filter = of("create:filter", vec![("components", deny())]);
@@ -3269,7 +3302,10 @@ mod saved_state_tests {
                     super::own_types(&mut s.level());
                     let gem = of("minecraft:diamond", vec![("Slot", Tag::Byte(3))]);
                     let items = s.entity_data[&a].get(&"Items".into());
-                    assert_eq!(items, Some(&Tag::List(vec![gem])));
+                    // The game writes no count of 1 in a box.
+                    let one = Tag::compound([("id", Tag::String("minecraft:diamond".into()))]);
+                    let full = boxed(Tag::Byte(5), vec![in_box(one)]);
+                    assert_eq!(items, Some(&Tag::List(vec![gem, full])));
                     let custom = [("minecraft:custom_data", deny())];
                     let components = ("components", Tag::compound(custom));
                     let filter = of("create:filter", vec![components]);
@@ -3284,6 +3320,56 @@ mod saved_state_tests {
                     super::own_types(&mut s.level());
                     assert_eq!(s.writes.len(), writes, "once");
                     assert_eq!(s.entity_data[&b], own);
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_cannon_without_items_is_read_for_its_fuel() {
+        use super::Block;
+        use crate::glue::schematics::holds_javas;
+        use crate::platform::{Compound, Tag};
+
+        let options = Tag::compound([("replace_mode", Tag::Int(3))]);
+        let java = Compound::from([
+            ("Options".into(), options),
+            ("RemainingFuel".into(), Tag::Int(321)),
+        ]);
+        assert!(holds_javas(Block::Schematicannon, &java));
+        let own = Compound::from([("Schematicannon".into(), Tag::List(vec![]))]);
+        assert!(!holds_javas(Block::Schematicannon, &own));
+    }
+
+    #[test]
+    fn a_stack_the_game_set_aside_gets_its_slot() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+        use crate::platform::{Compound, Tag};
+
+        isolated_assembly(
+            "glue::kinetics::saved_state_tests::a_stack_the_game_set_aside_gets_its_slot",
+            || {
+                const CHUTE: &str = "create:chute[facing=down,shape=normal,waterlogged=false]";
+                let (mut s, world) = TestServer::with_create(&[(CHUTE, 0)], &["minecraft:diamond"]);
+                let at = [0, 64, 0];
+                let holds = |count| {
+                    let gem = Tag::compound([
+                        ("id", Tag::String("minecraft:diamond".into())),
+                        ("count", Tag::Int(count)),
+                        ("Slot", Tag::Byte(0)),
+                    ]);
+                    Compound::from([("Items".into(), Tag::List(vec![gem]))])
+                };
+                s.container(at, CHUTE, 1);
+                s.whole_transactions = true;
+                with_test_world(world, || {
+                    crate::glue::world::note_level(s.level().level, 0);
+                    super::claim_slots(&mut s.level(), at, &holds(3));
+                    let gems = s.stack("minecraft:diamond", 3);
+                    assert_eq!(s.barrel_slot(at), Some(&gems));
+                    super::claim_slots(&mut s.level(), at, &holds(5));
+                    assert_eq!(s.barrel_slot(at), Some(&gems), "one it read stays");
                 });
             },
         );

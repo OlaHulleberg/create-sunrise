@@ -175,6 +175,15 @@ impl Read<'_> {
             Block::Belt => self.belt(),
             Block::Basin => self.basin(),
             b if dye::is_toolbox(b) => self.toolbox(),
+            // The port reads the rest of it as Java wrote it (`ProcessingInventory`).
+            Block::MechanicalSaw => {
+                let up = self.up;
+                if let Some(Nbt::Compound(inventory)) = self.c.get_mut("Inventory")
+                    && let Some(items) = inventory.get_mut("Items")
+                {
+                    *items = listed(items, up);
+                }
+            }
             Block::MechanicalCrafter => {
                 let items = self.handler("Inventory", 1);
                 self.fill(items);
@@ -210,6 +219,10 @@ impl Read<'_> {
             Block::StockTicker => self.ticker(),
             b if b.name().ends_with("_table_cloth") => self.cloth(),
             Block::Schematicannon => self.cannon(),
+            Block::SchematicTable => {
+                let items = self.handler("Inventory", 2);
+                self.fill(items);
+            }
             Block::Placard => self.shown("PlacardItem"),
             Block::CopycatPanel | Block::CopycatStep => self.shown("CopycatItem"),
             _ => {}
@@ -669,14 +682,12 @@ impl Read<'_> {
             Nbt::IntArray(vec![powered, ticks, inward, 0]),
         )]);
         all.extend((self.c.get("SignAddress").cloned()).map(|a| ("SignAddress".to_owned(), a)));
-        for (java, key) in [("HeldBox", "HeldBox"), ("InsertedBox", "SlidingBox")] {
-            let stack = self.take_map(java);
-            // `previouslyUnwrapped` is only drawn, while it slides in.
-            let shown = java == "HeldBox" || ticks > 0;
-            if let Some(b) = self.item(stack.as_ref()).filter(|_| shown) {
-                all.insert(key.to_owned(), Nbt::Compound(parcel(b)));
-            }
+        let held = self.take_map("HeldBox");
+        if let Some(b) = self.item(held.as_ref()) {
+            all.insert("HeldBox".to_owned(), Nbt::Compound(parcel(b)));
         }
+        // `previouslyUnwrapped` is only drawn: what was in it is in the inventory already.
+        self.c.remove("InsertedBox");
         let queue: Vec<Nbt> = (self.take_list("QueuedExitingPackages").iter())
             .filter_map(|e| {
                 let count = e.get("count")?.int().filter(|n| *n > 0)?;
@@ -988,6 +999,32 @@ fn listed(list: &Nbt, up: Upgrade<'_>) -> Nbt {
 /// `ItemStack.CODEC` with what Create keeps in it where the port keeps it. None for no stack, or one
 /// the game Create's ran on doesn't read.
 fn item(tag: &Nbt, up: Upgrade<'_>) -> Option<Nbt> {
+    let (stack, old) = ported(tag, up)?;
+    up(stack, old)
+}
+
+/// The game's own components whose value is a list of stacks, each alone or as `item` of its slot.
+pub const HOLDS: [&str; 3] = [
+    "minecraft:container",
+    "minecraft:bundle_contents",
+    "minecraft:charged_projectiles",
+];
+
+/// The list of one of [`HOLDS`]. Its stacks are brought up to this game's with the one they are in.
+fn held(list: &[Nbt], up: Upgrade<'_>) -> Nbt {
+    let read = |e: &Nbt| match (e, e.get("item")) {
+        (Nbt::Compound(slot), Some(inside)) => {
+            let mut slot = slot.clone();
+            slot.insert("item".into(), ported(inside, up)?.0);
+            Some(Nbt::Compound(slot))
+        }
+        _ => Some(ported(e, up)?.0),
+    };
+    Nbt::List(list.iter().filter_map(read).collect())
+}
+
+/// [`item`] before it is brought up to this game's, and whether it is of a game before components.
+fn ported(tag: &Nbt, up: Upgrade<'_>) -> Option<(Nbt, bool)> {
     let id = tag.get("id")?.text()?;
     let old = tag.get("Count").is_some() || tag.get("tag").is_some();
     let count = tag.get("count").or_else(|| tag.get("Count"));
@@ -999,7 +1036,7 @@ fn item(tag: &Nbt, up: Upgrade<'_>) -> Option<Nbt> {
     if old {
         out.push(("Count", Nbt::Byte(count as i8)));
         out.extend(tag.get("tag").map(|t| ("tag", t.clone())));
-        return up(Nbt::compound(out), true);
+        return Some((Nbt::compound(out), true));
     }
     out.push(("count", Nbt::Int(count)));
     if let Some(Nbt::Compound(components)) = tag.get("components") {
@@ -1012,6 +1049,10 @@ fn item(tag: &Nbt, up: Upgrade<'_>) -> Option<Nbt> {
                 if let Nbt::Compound(c) = value {
                     custom.extend(c.clone());
                 }
+            } else if let Nbt::List(list) = value
+                && HOLDS.contains(&key.as_str())
+            {
+                kept.insert(key.clone(), held(list, up));
             } else {
                 kept.insert(key.clone(), value.clone());
             }
@@ -1023,7 +1064,7 @@ fn item(tag: &Nbt, up: Upgrade<'_>) -> Option<Nbt> {
             out.push(("components", Nbt::Compound(kept)));
         }
     }
-    up(Nbt::compound(out), false)
+    Some((Nbt::compound(out), false))
 }
 
 /// Create's own component `name` (`AllDataComponents`) as the port keeps it in the item's custom
@@ -1858,6 +1899,106 @@ mod tests {
         };
         assert_eq!(kinds[0], gem(1));
         assert_eq!(data.get("UniqueId"), Some(&ints(&[1, 2, 3, 4])));
+    }
+
+    fn made(id: &str, components: Vec<(&str, Nbt)>) -> Nbt {
+        with(
+            stack(id, 1),
+            vec![("components", Nbt::compound(components))],
+        )
+    }
+
+    #[test]
+    fn a_table_keeps_its_schematics() {
+        let schematic = made(
+            "create:schematic",
+            vec![("create:schematic_file", text("a.nbt"))],
+        );
+        let held = handler(
+            2,
+            vec![at(0, stack("create:empty_schematic", 5)), at(1, schematic)],
+        );
+        let read = read_as(Block::SchematicTable, vec![("Inventory", held)]);
+        let file = Nbt::compound([("File", text("a.nbt"))]);
+        let schematic = made("create:schematic", vec![(CUSTOM, file)]);
+        assert_eq!(
+            items(&read),
+            [
+                slot(0, stack("create:empty_schematic", 5)),
+                slot(1, schematic)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_saw_s_filter_item_keeps_its_settings() {
+        let deny = || vec![("create:filter_items_blacklist", Nbt::Byte(1))];
+        let held = handler(10, vec![at(0, made("create:filter", deny()))]);
+        let read = read_as(Block::MechanicalSaw, vec![("Inventory", held)]);
+        let own = made("create:filter", vec![(CUSTOM, Nbt::compound(deny()))]);
+        let items = read.get("Inventory").and_then(|i| i.get("Items"));
+        assert_eq!(items, Some(&Nbt::List(vec![slot(0, own)])));
+    }
+
+    #[test]
+    fn boxes_nested_as_deep_as_nbt_goes_are_read() {
+        const MOST: usize = 512 / 4;
+        for (id, key) in [
+            ("minecraft:shulker_box", "minecraft:container"),
+            ("create:cardboard_package_10x12", "create:package_contents"),
+        ] {
+            let boxes = (0..MOST).fold(stack("minecraft:diamond", 1), |inside, _| {
+                let slot = Nbt::compound([("slot", Nbt::Int(0)), ("item", inside)]);
+                made(id, vec![(key, Nbt::List(vec![slot]))])
+            });
+            let read = read_as(
+                Block::ItemVault,
+                vec![("Inventory", handler(1, vec![at(0, boxes)]))],
+            );
+            assert_eq!(items(&read).len(), 1, "{id}");
+        }
+    }
+
+    #[test]
+    fn a_box_already_unpacked_is_not_there_again() {
+        let read = read_as(
+            Block::Packager,
+            vec![
+                ("SignAddress", text("")),
+                ("AnimationInward", Nbt::Byte(1)),
+                ("AnimationTicks", Nbt::Int(12)),
+                ("HeldBox", Nbt::Compound(Map::new())),
+                ("InsertedBox", stack("create:cardboard_package_10x12", 1)),
+            ],
+        );
+        let Some(Nbt::List(all)) = read.get("Packager") else {
+            panic!("{read:?}")
+        };
+        assert!(all[0].get("HeldBox").is_none() && all[0].get("SlidingBox").is_none());
+        assert!(read.get("InsertedBox").is_none());
+    }
+
+    #[test]
+    fn a_filter_item_in_a_box_in_a_box_keeps_its_settings() {
+        let filter = |components| made("create:filter", components);
+        let deny = || vec![("create:filter_items_blacklist", Nbt::Byte(1))];
+        let boxed = |inside: Nbt| {
+            let slot = Nbt::compound([("slot", Nbt::Int(3)), ("item", inside)]);
+            made(
+                "minecraft:shulker_box",
+                vec![("minecraft:container", Nbt::List(vec![slot]))],
+            )
+        };
+        let bundled = |inside: Nbt| {
+            made(
+                "minecraft:bundle",
+                vec![("minecraft:bundle_contents", Nbt::List(vec![inside]))],
+            )
+        };
+        let held = handler(20, vec![at(0, boxed(bundled(filter(deny()))))]);
+        let read = read_as(Block::ItemVault, vec![("Inventory", held)]);
+        let own = filter(vec![(CUSTOM, Nbt::compound(deny()))]);
+        assert_eq!(items(&read), [slot(0, boxed(bundled(own)))]);
     }
 
     #[test]

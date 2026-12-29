@@ -507,17 +507,18 @@ pub(in crate::glue) fn from_java(
     })
 }
 
-/// Whether [`from_java`] has stacks to bring up to this game's in `tag`.
+/// Whether [`from_java`] reads more in `tag` than [`settings_from_java`], or stacks to bring up to
+/// this game's.
 pub(in crate::glue) fn holds_javas(block: Block, tag: &Compound) -> bool {
     let asked = std::cell::Cell::new(false);
     let up = |item, _| {
         asked.set(true);
         Some(item)
     };
-    ported(block, tag, |data| {
+    let all = ported(block, tag, |data| {
         create_engine::java_contents::read(block, data, &up)
     });
-    asked.get()
+    asked.get() || all != settings_from_java(block, tag)
 }
 
 /// [`from_java`] without what the block held.
@@ -1010,18 +1011,61 @@ fn java_item(host: &dyn Host, item: Nbt, old: bool) -> Option<Nbt> {
     };
     let version = if old { JAVA_TAGS } else { JAVA };
     let mut item = upgraded(host, NbtDataType::ItemStack, Some(version), &item);
+    in_this_game(host, &mut item).then(|| super::body::to_engine(&Tag::Compound(item)))
+}
+
+/// Takes the components this game doesn't know off `item`, and the stacks of items it doesn't have
+/// out of it. False for a stack of such an item. The game sets a slot aside, for hoppers and drops,
+/// whose stack it would write otherwise: it writes no count of 1 inside another stack, Java's did.
+fn in_this_game(host: &dyn Host, item: &mut Compound) -> bool {
     let Some(Tag::String(id)) = item.get(&"id".into()) else {
-        return None;
+        return false;
     };
-    host.registry_entry("minecraft:item", &id.to_string_lossy())?;
+    let id = id.to_string_lossy();
+    if host.registry_entry("minecraft:item", &id).is_none() {
+        left_out("item", &id);
+        return false;
+    }
     let components = "components".into();
     if let Some(Tag::Compound(all)) = item.get_mut(&components) {
-        all.retain(|key, _| known(host, &key.to_string_lossy()));
+        all.retain(|key, _| {
+            let key = key.to_string_lossy();
+            known(host, &key) || left_out("item component", &key)
+        });
+        for key in create_engine::java_contents::HOLDS {
+            if let Some(Tag::List(list)) = all.get_mut(&key.into()) {
+                list.retain_mut(|e| {
+                    let Tag::Compound(e) = e else { return false };
+                    let stack = match e.get_mut(&"item".into()) {
+                        Some(Tag::Compound(inside)) => inside,
+                        _ => e,
+                    };
+                    if stack.get(&"count".into()) == Some(&Tag::Int(1)) {
+                        stack.remove(&"count".into());
+                    }
+                    in_this_game(host, stack)
+                });
+            }
+        }
         if all.is_empty() {
             item.remove(&components);
         }
     }
-    Some(super::body::to_engine(&Tag::Compound(item)))
+    true
+}
+
+/// Says once what of Java's Create's data the game has no place for. False.
+fn left_out(kind: &str, id: &str) -> bool {
+    thread_local! {
+        static SAID: std::cell::RefCell<std::collections::HashSet<String>> = std::cell::RefCell::default();
+    }
+    const MOST: usize = 100;
+    let id: String = id.chars().take(MOST).collect();
+    let new = SAID.with_borrow_mut(|s| s.len() < MOST && s.insert(format!("{kind} {id}")));
+    if new {
+        log::warn!("create: no {kind} {id:?} here: it is left out of what Create for Java saved");
+    }
+    false
 }
 
 /// A name as the game writes it: `new`, or `old` when its upgrade is no text. A file captured here
