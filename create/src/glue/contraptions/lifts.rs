@@ -3938,6 +3938,52 @@ mod tests {
         assert_eq!((both.disabled.len(), of.disabled.len()), (1, 1));
     }
 
+    /// `AbstractContraptionEntity.readAdditional`'s `Stalled`, for each hand on its own.
+    #[test]
+    fn a_clock_hand_that_was_held_is_held_as_it_is_read_back() {
+        use crate::glue::trains::test_server::isolated_assembly;
+        use crate::glue::world::with_test_world;
+        const DRILL: &str = "create:mechanical_drill[facing=east]";
+
+        isolated_assembly(
+            "glue::contraptions::lifts::tests::a_clock_hand_that_was_held_is_held_as_it_is_read_back",
+            || {
+                let (mut s, world) = TestServer::with_extra_states(&[], &[(DRILL, 0)], |_| {});
+                with_test_world(world, || {
+                    let pos = [0, 70, 0];
+                    let drill = super::super::num(s.state(DRILL));
+                    let hands = [vec![([0, 1, 0], drill)], vec![([0, 2, 0], drill)]];
+                    for stalled in [[true, false], [false, true]] {
+                        for (hand, blocks) in [Hand::First, Hand::Minute].into_iter().zip(&hands) {
+                            let mut c = actors::bearing_actors(&*s.level().host, blocks);
+                            c.actors[0].stall = stalled[hand as usize];
+                            hand.put(0, pos, c);
+                        }
+                        let held = Held::Clock(create_engine::lifts::RunningClock {
+                            clock: create_engine::clock::Clock::default(),
+                            facing: Dir::Up,
+                            rpm: 16.0,
+                            hour: hands[0].clone(),
+                            minute: Some((1, hands[1].clone())),
+                        });
+                        let saved = lift_to_nbt(&s.level(), pos, &held, None);
+                        for hand in [Hand::First, Hand::Minute] {
+                            hand.put(0, pos, Carried::default());
+                        }
+                        let (_, held, _) = read_saved(&s.level(), &saved).unwrap();
+                        let Held::Clock(k) = held else { panic!() };
+                        assert_eq!(k.clock.stalled, stalled);
+                        for hand in [Hand::First, Hand::Minute] {
+                            hand.carried(|m| {
+                                assert_eq!(m[&(0, pos)].stalled, stalled[hand as usize]);
+                            });
+                        }
+                    }
+                });
+            },
+        );
+    }
+
     /// A clockwork bearing's hands sound once as they come back, at the hour hand's anchor.
     #[test]
     fn a_clockwork_bearing_sounds_once_as_its_hands_come_back() {

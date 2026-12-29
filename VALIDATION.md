@@ -46,8 +46,11 @@ played the bearings, wheel, harvesters, snow, pigs, clipboards and rides; the re
 - **Clipboards with nothing at their support (#1459)**, twelve (each way to hang, blank and written), pushed by pistons in
   the air: all stay where they land, the written ones with their pages, on both (main in single player only).
 
-Not played: Create itself beside it, the bell's sound by ear, ten ticks' peace on a train, a moving train as a 0.2.12
-world is closed, two players on one structure.
+- **After review**, played by the reviewer, mostly in creative: clock hands and a windmill go on from their angle after their
+  chunk was away and after a kill, cocoa is planted again, a 0.2.12 world with a windmill, clock, stalled arm and moving train goes on here and back.
+  A harvester spoiled ripe pitcher crops; with the fix 10 of 10 gave their plant (single player only).
+
+Not played: Create itself beside it, the bell's sound by ear, ten ticks' peace on a train, two players on one structure.
 
 ## Drains, words on displays, brackets, drops and the schematicannon (branch `fix/small-e3`), in game on Dev `814d486`
 

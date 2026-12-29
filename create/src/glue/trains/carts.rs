@@ -5198,6 +5198,8 @@ mod tests {
                     // The settings left the world with the block and ride with its actor.
                     assert!(with_world(|w| w.dims[0].rollers.is_empty()).unwrap());
                     assert_eq!(on.carried.rollers, [([0, 1, 0], settings.clone())]);
+                    let spare = create_engine::actors::SPARE_TICKS;
+                    assert_eq!(on.carried.spare_ticks, spare);
                     let [roller] = on.carried.actors.as_slice() else {
                         panic!(
                             "the roller should be the only actor: {:?}",
@@ -5214,6 +5216,7 @@ mod tests {
                     let state = |name: &str| super::super::car_of_text(&s, name);
                     let reloaded = decode_payload(&s, &body, state).unwrap();
                     assert_eq!(reloaded.carried.rollers, on.carried.rollers);
+                    assert_eq!(reloaded.carried.spare_ticks, spare);
                     assert_eq!(reloaded.carried.actors[0].filter, settings.0);
                     assert_eq!(reloaded.carried.actors[0].mode, settings.1);
                     let mut old = body;

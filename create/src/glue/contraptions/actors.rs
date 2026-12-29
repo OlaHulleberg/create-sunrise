@@ -5744,8 +5744,10 @@ fn harvest(lv: &mut ServerLevel<'_>, key: [i32; 3], a: &Actor, p: [i32; 3]) {
             })
             .collect();
         let p2: Vec<(&str, &str)> = p2.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-        // `cutCrop.canSurvive(world, pos) ? cutCrop : AIR`
-        if let Some(id) = super::state_with(&*lv.host, &name, &p2)
+        // `cutCrop.canSurvive(world, pos) ? cutCrop : AIR`. The lower half of a plant of two goes
+        // with its upper half (`DoublePlantBlock.updateShape`), here only after this.
+        if !p2.contains(&("half", "upper"))
+            && let Some(id) = super::state_with(&*lv.host, &name, &p2)
             && let Some(state) = super::unnum(id)
             && lv.level.can_survive(&*lv.host, p, state) == Ok(true)
         {
@@ -8143,16 +8145,23 @@ mod tests {
         isolated_assembly(
             "glue::contraptions::actors::tests::a_harvester_plants_again_only_what_can_stand_there",
             || {
-                let states: Vec<(&'static str, u16)> = CROPS
+                let mut states: Vec<(&'static str, u16)> = CROPS
                     .iter()
                     .flat_map(|(ripe, cut, _)| [(*cut, 0), (*ripe, 1)])
                     .collect();
-                let items = CROPS.map(|c| c.2);
+                states.extend([
+                    ("minecraft:pitcher_crop[age=0,half=upper]", 0),
+                    ("minecraft:pitcher_crop[age=4,half=lower]", 1),
+                    ("minecraft:pitcher_crop[age=4,half=upper]", 2),
+                ]);
+                let mut items = CROPS.map(|c| c.2).to_vec();
+                items.push("minecraft:pitcher_pod");
                 let (mut s, world) =
                     TestServer::with_extra_states_and_items(&states, &items, |r| {
                         for (ripe, _, _) in CROPS {
                             r.block_key(states::split(ripe).0);
                         }
+                        r.block_key("minecraft:pitcher_crop");
                     });
                 let rice = (s.state("example:rice[age=0]"), s.stack("example:rice", 1));
                 s.block_items.push((rice.0.block(), rice.1.item()));
@@ -8166,6 +8175,11 @@ mod tests {
                         let done = harvested(&mut s, ripe, (seed, 3));
                         assert_eq!(done, (AIR.to_owned(), one_less), "too dark");
                     }
+                    // Its lower half is still there, and goes after.
+                    s.place([4, 63, 4], "minecraft:pitcher_crop[age=4,half=lower]");
+                    let upper = "minecraft:pitcher_crop[age=4,half=upper]";
+                    let (left, _) = harvested(&mut s, upper, ("minecraft:pitcher_pod", 1));
+                    assert_eq!(left, AIR);
                 });
             },
         );
