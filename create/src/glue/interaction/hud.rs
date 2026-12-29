@@ -299,7 +299,9 @@ fn block_overlay(host: &dyn ClientHost, text_width: &dyn Fn(&str) -> f32) -> Opt
             return Some((Some(block), 0.0, 0.0, true));
         }
         let stress = &config::told().stress;
-        let part = create_engine::parts::parts_with(block, info, &Default::default(), stress);
+        let part = create_engine::parts::parts_with(block, info, &Default::default(), stress)
+            // `calculateStressApplied` of a pump that turns by itself: none.
+            .filter(|_| !super::super::own_speed::is_registered(host, state));
         Some(part.map_or((Some(block), 0.0, 0.0, false), |p| {
             (Some(block), p.impact, p.capacity, true)
         }))
@@ -1609,6 +1611,7 @@ pub(super) mod tests {
     #[test]
     fn an_addons_part_too_slow_for_its_speed_level_says_so() {
         use crate::api::kinetics::SpeedLevel;
+        use crate::glue::subsystem::Subsystem;
         isolated_assembly(
             "glue::interaction::hud::tests::an_addons_part_too_slow_for_its_speed_level_says_so",
             || {
@@ -1648,10 +1651,8 @@ pub(super) mod tests {
                     (15.0, true),
                 ] {
                     if rpm == -16.0 {
-                        config::set_rules(create_engine::config::Server {
-                            medium_speed: 16.0,
-                            ..Default::default()
-                        });
+                        let told = b"[kinetics.stats]\nmediumSpeed = 16.0\n";
+                        assert!(config::Config.server_message(&mut client, "create:config", told));
                     }
                     let speeds = Tag::List(vec![Tag::Float(rpm.to_bits()); 2]);
                     let data = Compound::from([

@@ -4416,9 +4416,17 @@ impl CreateWorld {
         &mut self,
         dim: usize,
         pos: [i32; 3],
-        saved: crate::kinetics::SavedKineticState,
+        mut saved: crate::kinetics::SavedKineticState,
     ) -> bool {
         let d = &mut self.dims[dim];
+        // One that turns by itself turns at what it says now, whatever it was saved at, and has
+        // left the network it was saved in as Create's.
+        if let Some(rpm) = d.settings.get(&pos).and_then(|s| s.own_speed) {
+            saved.speed = rpm;
+            if saved.source.take().is_some() {
+                saved.network = None;
+            }
+        }
         if !d.kinetics.restore_state(pos, saved) {
             return false;
         }
@@ -4626,13 +4634,9 @@ impl CreateWorld {
         };
         let old = d.settings.get(&pos).copied().unwrap_or_default();
         // `SequenceContext.fromGearshift(TURN_ANGLE, rotationSpeed, target)`.
-        let context = crate::kinetics::Context {
-            distance: false,
-            value: value.unsigned_abs() as f32,
-            run: 0,
-        };
-        d.kinetics
-            .set_sequence_context(pos, Some((context, context.value / 32.0)));
+        let turn = value.unsigned_abs() as f32;
+        let context = crate::kinetics::Context::from_gearshift(false, turn, 32.0);
+        d.kinetics.set_sequence_context(pos, Some(context));
         self.set_settings(dim, pos, state, Settings { crank, ..old });
         true
     }
@@ -7804,6 +7808,27 @@ impl CreateWorld {
         }
     }
 
+    /// Another mod's pump at `pos` turns by itself at `rpm`, joined to no network.
+    pub fn set_own_speed(&mut self, dim: usize, pos: [i32; 3], rpm: f32) {
+        let d = &self.dims[dim];
+        let Some(&state) = d.states.get(&pos) else {
+            return;
+        };
+        let old = d.settings.get(&pos).copied().unwrap_or_default();
+        let own_speed = Some(rpm);
+        if old.own_speed != own_speed {
+            self.set_settings(dim, pos, state, Settings { own_speed, ..old });
+        } else {
+            // Turned to another axis, it was stopped (`clearKineticInformation`).
+            self.dims[dim].kinetics.generate_again(pos);
+        }
+    }
+
+    /// [`Self::set_own_speed`] as its block entity loads.
+    pub fn load_own_speed(&mut self, dim: usize, pos: [i32; 3], rpm: f32) {
+        self.read_settings(dim, pos, |s| s.own_speed = Some(rpm));
+    }
+
     /// Creative tanks' sizes saved with a column (by controller).
     pub fn load_creative_tanks(
         &mut self,
@@ -8654,6 +8679,9 @@ impl CreateWorld {
     pub fn cog_at(&self, dim: usize, pos: [i32; 3]) -> Option<(bool, crate::kinetics::Axis)> {
         let d = &self.dims[dim];
         let (block, info) = d.states.get(&pos).and_then(|&s| self.table.get(s))?;
+        if d.settings.get(&pos).is_some_and(|s| s.own_speed.is_some()) {
+            return None;
+        }
         crate::parts::cog(block, info)
     }
 
@@ -8666,10 +8694,12 @@ impl CreateWorld {
         large: bool,
         axis: crate::kinetics::Axis,
     ) -> bool {
+        let d = &self.dims[dim];
         let read = |at| {
-            self.table
-                .get(*self.dims[dim].states.get(&at)?)
-                .map(|(b, i)| (b, *i))
+            if d.settings.get(&at).is_some_and(|s| s.own_speed.is_some()) {
+                return None;
+            }
+            self.table.get(*d.states.get(&at)?).map(|(b, i)| (b, *i))
         };
         crate::place::Neighbours(&read).valid_cog_position(pos, large, axis)
     }

@@ -136,7 +136,7 @@ notify_source_changed(host, level, meter_pos);
   `DisplayStats` (rows and columns). Lines are plain text (no coloured runs or click events) and
   are written to the target as-is (a nixie tube shows the first line), up to `MAX_ROWS` (256) lines
   of `MAX_COLUMNS` (1024) characters: more is cut off, as a block with very long text can't be
-  saved. The characters `U+E000` and `U+E001`, which mark Create's own coloured text, are left out.
+  saved. The characters `U+E000` to `U+E005`, which mark Create's own text, are left out.
   An empty list becomes one empty line, as `DisplaySource.transferData` gives a target. By default
   an addon source returns complete lines and is never labeled; the builders below make it a single
   line, label it or turn it into a progress bar.
@@ -216,7 +216,7 @@ No signature changed, so addons compile as before. What is different:
 
 - New: modes, single lines, labels, digits and progress bars (`with_modes`, `single_line`, `with_label`, `numeric`,
   `with_progress_bar`; `SourceQuery::mode`, `label` and `progress_bar`).
-- `provide_text`: at most 256 lines of 1,024 characters are taken, without `U+E000` and `U+E001`.
+- `provide_text`: at most 256 lines of 1,024 characters are taken, without `U+E000` to `U+E005`.
 - A source's name comes from `<namespace>.display_source.<path>` if the player's language has it; a long one is cut.
 - `notify_source_changed` may be called from any server hook; the links refresh in the level's next tick.
 - A block may have 256 sources and more, and a change of its sources while the screen is open no longer sets another one.

@@ -1724,9 +1724,14 @@ fn merge_block_data(lv: &mut ServerLevel<'_>, pos: [i32; 3], state: BlockState, 
         let tagged = crate::glue::block_in_tag(host.tags(), state.block(), "create:safe_nbt");
         let of = (tagged == Some(true), state.block() != states::key(block));
         let fluid = |id: &str| host.fluid_key(id).is_some();
+        // `ScrollValueBehaviour.isSafeNBT`: the setting of a pump that turns by itself.
+        let key = super::interaction::addon_settings::DATA_KEY;
+        let own = super::own_speed::is_registered(host, state);
+        let setting = data.get(&key.into()).filter(|_| own).cloned();
         saved_data::keep_printed(block, of, &mut data, fluid);
         // Its Java keys were read with the file, and are not again.
         data.insert(super::entity_data::MARKER.into(), Tag::Byte(1));
+        data.extend(setting.map(|value| (key.into(), value)));
         super::entity_data::merged(lv, pos, block, &data);
         persist::mark_pos_unsaved(lv.dim, pos);
     } else if super::addon_parts::has_type(&key) {
@@ -1736,7 +1741,10 @@ fn merge_block_data(lv: &mut ServerLevel<'_>, pos: [i32; 3], state: BlockState, 
     let picks = saved_data::has_pick(&data);
     if let Err(e) = be.merge_data(&mut *lv.host, data) {
         crate::create_log!("[create] a printed block's data was refused at {pos:?}: {e:?}");
-    } else if picks {
+        return;
+    }
+    super::own_speed::refresh(&*lv.host, lv.level, pos);
+    if picks {
         super::trains::tracks::printed(lv.dim, pos);
         super::trains::points::data_replaced(&*lv.host, lv.level, pos);
     }
@@ -6590,6 +6598,45 @@ mod hardening_tests {
                     let saved = &s.entity_data[&AT];
                     let marker = crate::glue::entity_data::MARKER;
                     assert!(saved.contains_key(&marker.into()), "{saved:?}");
+                });
+            },
+        );
+    }
+
+    /// `ScrollValueBehaviour.isSafeNBT`: a pump that turns by itself prints with its setting, kept
+    /// to its range, and turns at it.
+    #[test]
+    fn a_printed_pump_that_turns_by_itself_keeps_its_setting() {
+        use crate::glue::own_speed::tests::{PUMP, register, states};
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        isolated_assembly(
+            "glue::schematics::hardening_tests::a_printed_pump_that_turns_by_itself_keeps_its_setting",
+            || {
+                let (mut s, world) = TestServer::with_extra_states(&[], &states(), register);
+                with_test_world(world, || {
+                    let level = s.level_as(0, "minecraft:overworld").level;
+                    crate::glue::world::note_level(level, 0);
+                    s.entity_block(PUMP, *crate::glue::own_speed::tests::KIND.get().unwrap());
+                    let pos = [1, 64, 0];
+                    crate::glue::deployer_clicks::place(&mut s, pos, PUMP);
+                    // The test game names no other mod's.
+                    s.set_entity_kind(pos, crate::glue::kinetics::kind().unwrap());
+                    for (written, kept) in [(64, 64), (9999, 256)] {
+                        let file = Compound::from([
+                            ("ScrollValue".into(), Tag::Int(written)),
+                            ("Energy".into(), Tag::Int(7)),
+                        ]);
+                        let state = s.state(PUMP);
+                        merge_block_data(&mut s.level(), pos, state, &engine(&file));
+                        let data = &s.entity_data[&pos];
+                        assert_eq!(data.get(&"ScrollValue".into()), Some(&Tag::Int(kept)));
+                        assert!(!data.contains_key(&"Energy".into()));
+                        let speed = crate::glue::world::with_world(|w| {
+                            w.tick(0, &mut Vec::new());
+                            w.speed(0, pos)
+                        });
+                        assert_eq!(speed.flatten(), Some(kept as f32));
+                    }
                 });
             },
         );

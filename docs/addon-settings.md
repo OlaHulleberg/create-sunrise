@@ -28,12 +28,13 @@ its own shows no value box, and `get_value` and `set_value` find nothing there. 
 Re-registering the same block replaces its spec and type.
 
 The block id must be a valid `namespace:path` outside `create:` and `minecraft:`; malformed ids, reserved namespaces,
-blocks acting as one of Create's (`acts_as`) and Create's kinetic block entity type (or that of a block acting as one
-of Create's) are refused (`ActsAsCreate`), and so are blocks or block entity types with another addon role
-(`ConflictingRole`), except a kinetic part ([below](#a-setting-on-a-kinetic-part)). Roles that may not also be a
-settings block or share its type are an `acts_as` block, a kinetic forwarder, a belt processor, a Redstone Link, a
-spouting target, a railway edge point, a bogey, a track material, a rope pulley family member, an encased pole, a
-bracket or a girder; those registrations also refuse a block or type already registered here.
+blocks acting as one of Create's (`acts_as`) and Create's kinetic block entity type (or that of a block acting as one of
+Create's) are refused (`ActsAsCreate`), except a [pump that turns by
+itself](addon-alias-options.md#a-pump-that-turns-by-itself-aliasoptionswith_own_speed). So are blocks or block entity
+types with another addon role (`ConflictingRole`), except a kinetic part ([below](#a-setting-on-a-kinetic-part)). Roles
+that may not also be a settings block or share its type are an `acts_as` block, a kinetic forwarder, a belt processor, a
+Redstone Link, a spouting target, a railway edge point, a bogey, a track material, a rope pulley family member, an
+encased pole, a bracket or a girder; those registrations also refuse a block or type already registered here.
 
 The spec is validated at registration:
 

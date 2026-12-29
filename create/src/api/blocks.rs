@@ -78,15 +78,20 @@ pub enum ActsAsError {
     Unsupported { create_block: String },
     /// The block already acts as one of Create's, is a kinetic part, a belt processing machine, a
     /// Redstone Link participant, a spouting target, a railway edge point, a railway track
-    /// material or a bogey, or its
-    /// block entity type belongs to one.
+    /// material or a bogey, or has a setting (but a pump that turns by itself may), or its block
+    /// entity type belongs to one.
     AlreadyRegistered { block: String },
     /// Create's blocks are not in this game.
     NoCreate,
     /// `options.replacement` was given for a Create block that never uncases or converts into
     /// another block with a wrench.
     UnsupportedReplacement { create_block: String },
+    /// `options.own_speed` was given for a Create block other than the mechanical pump.
+    UnsupportedOwnSpeed { create_block: String },
 }
+
+/// The speed of a pump that turns by itself, in RPM, from its state and its block entity's data.
+pub type OwnSpeedFn = fn(&super::kinetics::PartQuery<'_>) -> f32;
 
 impl std::fmt::Display for ActsAsError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -113,6 +118,9 @@ impl std::fmt::Display for ActsAsError {
                     "`{create_block}` has no uncasing or wrench conversion to replace"
                 )
             }
+            Self::UnsupportedOwnSpeed { create_block } => {
+                write!(f, "no block acting as `{create_block}` can turn by itself")
+            }
         }
     }
 }
@@ -120,7 +128,7 @@ impl std::fmt::Display for ActsAsError {
 impl std::error::Error for ActsAsError {}
 
 /// Options for [`acts_as_with`].
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default)]
 #[non_exhaustive]
 pub struct AliasOptions {
     /// Keep the standing block's own block-entity renderer instead of Create's draws.
@@ -132,7 +140,24 @@ pub struct AliasOptions {
     /// cogwheels, encased fluid pipes, glass fluid pipes and fluid pipes). If the replacement
     /// is absent when a world opens, Create logs a warning and uses its default block.
     pub replacement: Option<String>,
+    /// The block turns by itself at this speed and joins no kinetic network (mechanical pumps
+    /// only).
+    pub own_speed: Option<OwnSpeedFn>,
 }
+
+impl PartialEq for AliasOptions {
+    fn eq(&self, other: &Self) -> bool {
+        let speeds = match (self.own_speed, other.own_speed) {
+            (Some(a), Some(b)) => std::ptr::fn_addr_eq(a, b),
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        speeds
+            && self.keep_own_renderer == other.keep_own_renderer
+            && self.replacement == other.replacement
+    }
+}
+
+impl Eq for AliasOptions {}
 
 impl AliasOptions {
     /// Default options: Create draws its parts for the alias and writes Create's blocks on
@@ -150,6 +175,19 @@ impl AliasOptions {
     /// Replace this alias with `block` when Create uncases or converts it with a wrench.
     pub fn with_replacement(mut self, block: impl Into<String>) -> Self {
         self.replacement = Some(block.into());
+        self
+    }
+
+    /// Has a block acting as `create:mechanical_pump` turn by itself at what `speed` says, in RPM:
+    /// an electric pump (in Java a `PumpBlockEntity` that sets its own `speed` and leaves
+    /// `attachKinetics` and `setSource` empty). Its pressure goes by that speed, whichever its
+    /// sign. It has no cog that others mesh with, and neither takes stress nor gives any.
+    ///
+    /// `speed` is asked as the block's state changes, as its block entity loads, and on
+    /// [`kinetics::refresh`](super::kinetics::refresh), which the block calls when its data
+    /// changes it (its energy runs out).
+    pub fn with_own_speed(mut self, speed: OwnSpeedFn) -> Self {
+        self.own_speed = Some(speed);
         self
     }
 }
@@ -244,7 +282,17 @@ pub fn acts_as_with(
             });
         }
     }
-    if crate::glue::addon_parts::is_registered_id(block)
+    if options.own_speed.is_some() && create != Block::MechanicalPump {
+        return Err(ActsAsError::UnsupportedOwnSpeed {
+            create_block: create_block.to_owned(),
+        });
+    }
+    // A pump that turns by itself may have its speed as a setting.
+    let set = options.own_speed.is_none()
+        && (crate::glue::interaction::addon_settings::is_registered_id(block)
+            || crate::glue::interaction::addon_settings::has_type(kind));
+    if set
+        || crate::glue::addon_parts::is_registered_id(block)
         || crate::glue::addon_parts::has_type(kind)
         || crate::glue::contraptions::hinge::is_registered_id(block)
         || crate::glue::contraptions::hinge::has_type(kind)
@@ -261,9 +309,7 @@ pub fn acts_as_with(
         || crate::glue::trains::bogeys::has_type(kind)
         || crate::glue::trains::track_materials::is_registered_id(block)
         || crate::glue::trains::track_materials::has_type(kind)
-        || crate::glue::interaction::addon_settings::is_registered_id(block)
         || crate::glue::interaction::addon_filters::is_registered_id(block)
-        || crate::glue::interaction::addon_settings::has_type(kind)
         || crate::glue::interaction::addon_filters::has_type(kind)
         || crate::glue::logistics::belt_inputs::is_registered_id(block)
     {
@@ -291,6 +337,9 @@ pub fn acts_as_with(
             },
         },
     )?;
+    if let Some(speed) = options.own_speed {
+        crate::glue::own_speed::register(block, speed);
+    }
     crate::glue::kinetics::attach_to_alias(r, kind);
     Ok(())
 }

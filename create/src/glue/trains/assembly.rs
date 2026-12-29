@@ -870,6 +870,11 @@ fn commit_assembly(
             local,
         };
         super::riding::sit_entity(lv.host, dim, rider, at);
+        let b = bogeys[laid.carriages[c].first].pos;
+        crate::glue::contraptions::seats::vacated(
+            lv,
+            [b[0] + local[0], b[1] + local[1], b[2] + local[2]],
+        );
     }
     let taken = laid.carriages.iter().zip(&cars).flat_map(|(shape, car)| {
         let b = bogeys[shape.first].pos;
@@ -1660,7 +1665,7 @@ pub(super) mod tests {
     pub(in crate::glue::trains) const SIGN_AT: [i32; 3] = [15, 67, 0];
     const CLOTH: &str = "create:white_table_cloth";
     /// Another mod's block whose actor reads its data as it stops ([`PLATE_READ`]).
-    const PLATE: &str = "example:plate";
+    pub(in crate::glue::trains) const PLATE: &str = "example:plate";
     thread_local! {
         static PLATE_READ: std::cell::RefCell<Vec<Option<Compound>>> =
             const { std::cell::RefCell::new(Vec::new()) };
@@ -1753,6 +1758,7 @@ pub(super) mod tests {
                         .build(),
                 );
                 r.block_key(PLATE);
+                crate::api::contraptions::register_seat(r, PLATE).unwrap();
                 use crate::api::contraptions::{MovementEvent, register_movement_behaviour};
                 register_movement_behaviour(r, PLATE, |host, c, event| {
                     if event == MovementEvent::StopMoving {

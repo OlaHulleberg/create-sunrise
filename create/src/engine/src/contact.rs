@@ -457,14 +457,15 @@ impl Structure<'_> {
         false
     }
 
-    /// How far the feet of `bounds` are under a floor that its last tick, going straight up, raised
+    /// How far the feet of `body` are under a floor that its last tick, going straight up, raised
     /// past them.
-    fn raised_past(&self, bounds: Aabb) -> f64 {
+    fn raised_past(&self, body: &Body) -> f64 {
         let [along, rise, across] = sub(self.at, self.before.0);
         if rise <= 0.0 || along != 0.0 || across != 0.0 || self.rotation != [0.0, 0.0, 0.0, 1.0] {
             return 0.0;
         }
-        let local = [0, 1, 2, 3, 4, 5].map(|i| bounds[i] - self.at[i % 3]);
+        let local = [0, 1, 2, 3, 4, 5].map(|i| body.bounds[i] - self.at[i % 3]);
+        let fell = (-body.moved[1]).max(0.0);
         let over = |b: &&Aabb| {
             [0, 2]
                 .iter()
@@ -474,7 +475,7 @@ impl Structure<'_> {
             .iter()
             .filter(over)
             .map(|b| b[4] - local[1])
-            .filter(|under| *under <= rise + SUNK)
+            .filter(|under| *under <= rise + fell + SUNK)
             .fold(0.0, f64::max)
     }
 
@@ -558,6 +559,10 @@ const CORE: f64 = 0.1;
 const PASSES: f64 = 0.5;
 const PASSING: u32 = 40;
 
+/// How long after a tick without a move of theirs a rider is behind the structure: the moves that were
+/// held up come a few at a time.
+const CATCHES_UP: u32 = 5;
+
 /// How thick a footing is.
 const THICKNESS: f64 = 0.1;
 
@@ -625,6 +630,10 @@ pub struct Afloat {
     level: u32,
     /// For how many ticks another player has been that near ([`PASSES`]).
     passed: u32,
+    /// For how many more ticks they are behind ([`CATCHES_UP`]).
+    behind: u32,
+    /// For how many ticks another player who is behind has had to come past here.
+    lets_by: u32,
 }
 
 /// How long the moves of a player on a structure may be held up on their way to the server.
@@ -658,6 +667,8 @@ impl Afloat {
             ago: 0,
             level: LEVEL_AGAIN,
             passed: 0,
+            behind: 0,
+            lets_by: 0,
         }
     }
 
@@ -709,6 +720,8 @@ impl Afloat {
     /// then, and counts on from the last it heard. So the footing lies there as well, except in the
     /// way of the bodies of `others`, whose clients know nothing of it, and down a slope: there it would
     /// be in their own way, not under it.
+    ///
+    /// None of that lies in the way of who is behind them for now ([`Afloat::lets_by`]).
     pub fn footing(&self, others: &[Aabb]) -> Vec<Aabb> {
         let most = |i: usize, way: f64| {
             let moves = self.moves.iter().map(|m| m[i] * way);
@@ -720,10 +733,14 @@ impl Afloat {
             let [to_x, to_z] = [0, 1].map(|i| self.at[2 * i] + from[i].max(to[i]) + 0.3);
             [x, top - THICKNESS, z, to_x, top, to_z]
         };
-        let mut footing = vec![at(
-            [most(0, -1.0), most(2, -1.0)],
-            [most(0, 1.0), most(2, 1.0)],
-        )];
+        let lets_by = (1..=PASSING).contains(&self.lets_by);
+        let mut footing = Vec::new();
+        if !lets_by {
+            footing.push(at(
+                [most(0, -1.0), most(2, -1.0)],
+                [most(0, 1.0), most(2, 1.0)],
+            ));
+        }
         let [x, y, z] = self.takes;
         let speed = x.hypot(z);
         // A fast lift takes them higher than that, and a slow client's moves come some at a time. So
@@ -742,7 +759,7 @@ impl Afloat {
             ]);
         }
         let level = y > -LEVEL && self.level >= LEVEL_AGAIN;
-        if self.longest > 0 && speed > LEVEL && level {
+        if self.longest > 0 && speed > LEVEL && level && !lets_by {
             let farthest = if y.abs() < LEVEL {
                 ALLOWED
             } else {
@@ -800,6 +817,39 @@ impl Afloat {
         };
     }
 
+    /// Whether moves of theirs are still to come: the server has them behind the structure.
+    pub fn is_behind(&self) -> bool {
+        self.behind > 0 && self.silent <= HELD_UP
+    }
+
+    /// The bodies of others on structures who are `behind` this tick. The structure takes them past
+    /// here at once when their moves come, and on a slope they would run into the footing: the
+    /// server refuses the move then, and puts them back.
+    pub fn lets_by(&mut self, behind: &[Aabb]) {
+        let [x, y, z] = self.at;
+        let far = length(self.takes);
+        let way = scale(self.takes, if far > 0.0 { ALLOWED / far } else { 0.0 });
+        let from = |o: &Aabb, i: usize| o[i] + way[i].min(0.0);
+        let to = |o: &Aabb, i: usize| o[3 + i] + way[i].max(0.0);
+        let [on_x, on_z] = [0, 2].map(|i| {
+            let moves = self.moves.iter().map(|m| m[i].abs());
+            moves.filter(|m| *m <= FARTHEST_AHEAD).fold(0.0, f64::max) + 0.3
+        });
+        let meets = behind.iter().any(|o| {
+            from(o, 0) < x + on_x
+                && to(o, 0) > x - on_x
+                && from(o, 2) < z + on_z
+                && to(o, 2) > z - on_z
+                && from(o, 1) < y - AROUND + HIGHEST
+                && to(o, 1) > y - AROUND - THICKNESS
+        });
+        self.lets_by = if meets {
+            self.lets_by.saturating_add(1)
+        } else {
+            self.lets_by.min(PASSING).saturating_sub(1)
+        };
+    }
+
     /// A tick on, at `at`, on a structure that `takes` them along if one holds them up: whether they
     /// need a footing. One who falls is not floating, and a footing would stand in their way, so they get
     /// none until they stopped falling a while ago; the server puts up with four seconds. Nor does
@@ -834,6 +884,11 @@ impl Afloat {
             self.silent.saturating_add(1)
         } else {
             0
+        };
+        self.behind = if self.silent > 0 {
+            CATCHES_UP
+        } else {
+            self.behind.saturating_sub(1)
         };
         self.ago += 1;
         if self.silent >= self.longest || self.ago > HELD_UP {
@@ -1142,7 +1197,7 @@ fn ride_on(
 ) -> Option<Ridden> {
     let mut body = Body { ..*body };
     let mut met = meet(s, &body, body.velocity);
-    let under = s.raised_past(body.bounds);
+    let under = s.raised_past(&body);
     if met.response[1] < under {
         // Short of its top, for the collider to push it out of as ever.
         body.shift(sweep(body.bounds, [0.0, under - under.min(SUNK), 0.0]));
@@ -1255,6 +1310,9 @@ pub enum Taker {
 /// From then on they stand still on it, so its speed is no speed of theirs. As it slows down they
 /// would fly on, and a way down of many ticks would take them through its floor in the next.
 ///
+/// Who a lift gave its speed rose by as much on their own, `rose` being how far it went up a tick
+/// ago: it may slow down in the ticks a client missed.
+///
 /// Who `hopped` took this tick elsewhere, to be where the server lets them ([`Trail`]): they did not
 /// fall or rise in it with the structure. Who `holds` on to a ladder beside a lift stays there as it
 /// goes down.
@@ -1264,6 +1322,7 @@ pub fn take_along(
     s: &Structure<'_>,
     body: &mut Body,
     stood: &Stood,
+    rose: f64,
     hopped: bool,
     sweep: &mut dyn FnMut(Aabb, V) -> V,
     free: &dyn Fn(Aabb) -> bool,
@@ -1294,9 +1353,8 @@ pub fn take_along(
     if !stood.touching || !goes || lets_go {
         return None;
     }
-    // A lift gave them its speed, and they rose by that on their own.
     let rise = body.moved[1];
-    if !sideways && rise > 0.0 && rise <= step[1] + SLOWS {
+    if !sideways && !hopped && rise > 0.0 && rise <= step[1].max(rose) + SLOWS {
         body.shift([0.0, -rise, 0.0]);
     }
     if !was.carries(body.bounds) {
@@ -1647,7 +1705,20 @@ pub fn carry(
             return None;
         }
         let before = (s.at, s.rotation);
-        return ride(&Structure { before, ..*s }, body, sweep);
+        // Who a lift took up keeps no more of its speed than it has now.
+        let [x, y, z] = sub(s.at, stood.left.0);
+        let lifted = stood.taker == Taker::This && x.hypot(z) <= STILL && y > STILL;
+        if lifted {
+            body.velocity[1] = body.velocity[1].min(STANDS[1]);
+        }
+        let mut ridden = ride(&Structure { before, ..*s }, body, sweep);
+        if let Some(r) = ridden
+            .as_mut()
+            .filter(|r| lifted && r.surface && !r.bounced)
+        {
+            r.velocity[1] += (s.at[1] - s.before.0[1]).max(0.0);
+        }
+        return ridden;
     }
     // One that goes the same way moves the body only by what is missing.
     let step = sub(s.at, s.before.0);
@@ -1697,6 +1768,13 @@ pub fn carry(
             Held::Lost => stood.height = None,
         }
     }
+    // What an elevator makes up for is no motion of its own, but its floor goes up all the same.
+    let drawn = Structure {
+        before: stood.left,
+        ..*s
+    };
+    let under = drawn.raised_past(body);
+    body.shift(sweep(body.bounds, [0.0, under - under.min(SUNK), 0.0]));
     let mut ridden = ride_on(s, body, taken, sweep);
     // Who touches a block's side is on the ground as well, also as they jump.
     if let Some(r) = ridden
@@ -2515,6 +2593,50 @@ mod tests {
         }
     }
 
+    /// Two riders in line on a train, whose moves were both held up as it began to climb.
+    #[test]
+    fn a_footing_is_not_in_the_way_of_who_is_still_behind() {
+        let way = [-0.8, 0.25, 0.0];
+        let first = [45.4, 108.87, 6.4];
+        let behind = [45.99, 107.95, 6.5];
+        let at = |[x, y, z]: V| [x - 0.3, y, z - 0.3, x + 0.3, y + 1.8, z + 0.3];
+        // As the game moves them: up, then along.
+        let next = add(behind, [-2.4, 0.75, 0.0]);
+        let mut path = at([next[0], next[1], behind[2]]);
+        path[3] = behind[0] + 0.3;
+        let hits = |on: &Afloat| {
+            on.footing(&[])
+                .iter()
+                .any(|f| crate::collider::overlaps(f, &path))
+        };
+        let mut on = Afloat::at(first);
+        on.takes = way;
+        hears(&mut on, way, [1; 20]);
+        on.at = first;
+        assert!(hits(&on), "it is in the way");
+        let mut late = Afloat::at(behind);
+        hears(&mut late, way, [1; 20]);
+        assert!(!late.is_behind());
+        hears(&mut late, way, [0]);
+        assert!(late.is_behind());
+        on.lets_by(&[at(behind)]);
+        assert!(!hits(&on));
+        hears(&mut late, way, [2, 1]);
+        assert!(late.is_behind(), "more may come");
+        // The server disconnects a rider who has no footing for 80 ticks.
+        let without = (0..200).filter(|_| {
+            on.lets_by(&[at(behind)]);
+            on.footing(&[]).is_empty()
+        });
+        assert!(without.count() < 50);
+        let mut level = Afloat::at([45.4, 107.95, 6.4]);
+        hears(&mut level, [-0.8, 0.0, 0.0], [1; 20]);
+        level.lets_by(&[at(add(level.at, [0.6, 0.0, 0.0]))]);
+        assert!(!level.footing(&[]).is_empty(), "under everyone's feet");
+        hears(&mut late, way, [0; 100]);
+        assert!(!late.is_behind(), "they are gone for good");
+    }
+
     #[test]
     fn a_footing_is_not_in_the_way_of_a_rider_put_back_on_a_slope() {
         let mut s = still(&plain);
@@ -2682,6 +2804,40 @@ mod tests {
     }
 
     #[test]
+    fn a_floor_that_makes_up_for_lost_time_takes_along_who_is_in_the_air_over_it() {
+        for (over, fell) in [(0.2, 0.0), (0.2, 0.5), (1.2, 0.1), (2.5, 0.9)] {
+            let mut s = still(&plain);
+            s.before.0[1] -= 0.2;
+            let mut b = standing([0.0; 3]);
+            let top = b.position[1];
+            b.shift([0.0, over - fell - 4.0, 0.0]);
+            (b.moved[1], b.velocity[1]) = (-fell, -fell);
+            let mut on = Stood {
+                left: (sub(s.at, [0.0, 4.0, 0.0]), s.rotation),
+                touching: false,
+                height: None,
+                taken: [0.0; 3],
+                taker: Taker::None,
+            };
+            let r = carry(&s, &mut b, &mut on, &mut |_, d| d).unwrap();
+            assert!((r.position[1] - top).abs() < 0.11, "{over} {fell}: {r:?}");
+            assert!(r.surface && r.velocity[1] >= 0.0, "{over} {fell}: {r:?}");
+        }
+        // Who is under it stays there.
+        let s = still(&plain);
+        let mut b = standing([0.0; 3]);
+        b.shift([0.0, -7.0, 0.0]);
+        let mut on = Stood {
+            left: (sub(s.at, [0.0, 4.0, 0.0]), s.rotation),
+            touching: false,
+            height: None,
+            taken: [0.0; 3],
+            taker: Taker::None,
+        };
+        assert_eq!(carry(&s, &mut b, &mut on, &mut |_, d| d), None);
+    }
+
+    #[test]
     fn only_a_floor_going_straight_up_and_not_turned_takes_along_what_it_passed() {
         let turned = [0.0, (0.1_f64 / 2.0).sin(), 0.0, (0.1_f64 / 2.0).cos()];
         let under = |shift: V, rotation| {
@@ -2690,7 +2846,7 @@ mod tests {
             s.rotation = rotation;
             let mut b = standing([0.0; 3]);
             b.shift([0.0, -0.5, 0.0]);
-            s.raised_past(b.bounds)
+            s.raised_past(&b)
         };
         let level = [0.0, 0.0, 0.0, 1.0];
         assert_eq!(under([0.0, 1.0, 0.0], level), 0.5);
@@ -3624,6 +3780,7 @@ mod tests {
                     &carriage(t, car),
                     &mut b,
                     &on,
+                    0.0,
                     false,
                     &mut |_, d| d,
                     &|_| true,
@@ -3716,6 +3873,7 @@ mod tests {
                 &floor(to, from),
                 &mut b,
                 &on,
+                0.0,
                 hopped,
                 &mut |_, d| d,
                 &|_| true,
@@ -3751,9 +3909,15 @@ mod tests {
                 taken: [0.0; 3],
                 taker: Taker::None,
             };
-            take_along(&floor(to, from), &mut b, &on, false, &mut |_, d| d, &|_| {
-                true
-            })
+            take_along(
+                &floor(to, from),
+                &mut b,
+                &on,
+                0.0,
+                false,
+                &mut |_, d| d,
+                &|_| true,
+            )
         };
         assert_eq!(held(50.0, 50.0, 49.51), None);
         assert_eq!(held(50.0, 40.5, 40.0), None);
@@ -3802,7 +3966,7 @@ mod tests {
                     taken: [0.0; 3],
                     taker: Taker::None,
                 };
-                if take_along(&s, &mut b, &on, false, &mut |_, d| d, &|_| true).is_some() {
+                if take_along(&s, &mut b, &on, 0.0, false, &mut |_, d| d, &|_| true).is_some() {
                     on.taker = Taker::This;
                 }
                 let r = carry(&s, &mut b, &mut on, &mut |_, d| d);
@@ -3816,6 +3980,70 @@ mod tests {
                 b.shift(sub(r.position, b.position));
                 b.velocity = r.velocity;
                 stood = Some(r.position[1] - y);
+            }
+        }
+    }
+
+    /// A lift going up at `own` blocks a tick whose client has missed ticks to make up for
+    /// (`Seen`), slower than before the freeze once it nears its floor.
+    #[test]
+    fn who_goes_up_on_a_lift_stays_on_it_as_it_makes_up_for_a_freeze() {
+        let level = [0.0, 0.0, 0.0, 1.0];
+        let planks: Vec<Aabb> = (0..25)
+            .map(|i| [f64::from(i % 5), f64::from(i / 5)])
+            .map(|[x, z]| [x, -0.5, z, x + 1.0, 0.5, z + 1.0])
+            .collect();
+        let runs = [(1.0, 0.0); 10];
+        let catches_up = |own: f64| [4.0, 4.0, 4.0, 2.5, 1.25, 0.6, 0.3].map(|more| (own, more));
+        let own = [1.0, 0.98, 0.68, 0.43, 0.18, 0.02, 0.0];
+        for (own, sent_back) in own.into_iter().flat_map(|own| [(own, false), (own, true)]) {
+            let ways = runs.into_iter().chain(catches_up(own));
+            let brakes = (0..20).map(|t| ((own - 0.03 * f64::from(t)).max(0.0), 0.0));
+            let mut b = Walker::at([3.3, 0.5001, 2.8]).body;
+            b.velocity = [0.0, 1.0, 0.0];
+            let (mut stood, mut rose, mut y) = (Some(0.5), 1.0, 0.0);
+            for (t, (own, more)) in ways.chain(brakes).enumerate() {
+                // The server may send them back in it: they are put where they were again.
+                let hopped = sent_back && more > 0.0;
+                b.moved = b.velocity;
+                if !hopped {
+                    b.shift(b.moved);
+                }
+                b.velocity[1] = (b.velocity[1] - 0.08) * 0.98;
+                let left = ([0.0, y, 0.0], level);
+                y += own + more;
+                let s = Structure {
+                    boxes: &planks,
+                    at: [0.0, y, 0.0],
+                    rotation: level,
+                    before: ([0.0, y - own, 0.0], level),
+                    shift: [0.0; 3],
+                    surface: &plain,
+                };
+                let mut on = Stood {
+                    left,
+                    touching: true,
+                    height: stood,
+                    taken: [0.0; 3],
+                    taker: Taker::None,
+                };
+                let took = take_along(&s, &mut b, &on, rose, hopped, &mut |_, d| d, &|_| true);
+                if took.is_some() {
+                    on.taker = Taker::This;
+                }
+                if let Some(r) = carry(&s, &mut b, &mut on, &mut |_, d| d) {
+                    b.shift(sub(r.position, b.position));
+                    b.velocity = r.velocity;
+                    if r.on_ground {
+                        stood = Some(r.position[1] - y);
+                    }
+                }
+                rose = own;
+                let over = b.position[1] - y - 0.5;
+                assert!(
+                    over.abs() < 0.1 && b.position[2] == 2.8,
+                    "{own} and {more}, {hopped}, tick {t}: {over} over it"
+                );
             }
         }
     }
@@ -3951,6 +4179,7 @@ mod tests {
                     &carriage(t, car),
                     &mut b,
                     &stood,
+                    0.0,
                     false,
                     &mut |_, d| d,
                     &|_| true,
@@ -4241,7 +4470,7 @@ mod tests {
                 taker: Taker::None,
             };
             let s = structure(2);
-            take_along(&s, &mut b, &on, false, &mut |_, d| d, &|_| true).unwrap();
+            take_along(&s, &mut b, &on, 0.0, false, &mut |_, d| d, &|_| true).unwrap();
             on.taker = Taker::This;
             let r = carry(&s, &mut b, &mut on, &mut |_, d| d).unwrap();
             assert!(r.surface, "{climbs}");
@@ -4273,7 +4502,7 @@ mod tests {
                 taken: [0.0; 3],
                 taker: Taker::None,
             };
-            take_along(&s, &mut b, &on, false, &mut ground, &|_| free).unwrap();
+            take_along(&s, &mut b, &on, 0.0, false, &mut ground, &|_| free).unwrap();
             length(sub(b.position, s.point_at([1.0, 0.5, 1.0])))
         };
         let slope = [0.9, -0.2, 0.0];

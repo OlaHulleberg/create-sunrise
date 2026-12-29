@@ -329,6 +329,7 @@ impl Hooks for Create {
             glue::contraptions::kept::note_removed(level, dim);
         }
         glue::addon_parts::placed(level, dim, pos, event.old, event.new, event.flags);
+        glue::own_speed::placed(level, dim, pos, event.new);
         glue::redstone::addon_links::placed(level, dim, pos, event.old, event.new, event.flags);
         glue::trains::points::placed(level, dim, pos, event.old, event.new, event.flags);
         glue::processing::air_source_placed(level, dim, pos, event.old, event.new);
@@ -922,7 +923,7 @@ impl Hooks for Create {
 
     fn player_tick_pre(&self, mut host: HostSide, event: &mut crate::platform::PlayerTickPreEvent) {
         for s in SUBSYSTEMS {
-            s.player_tick_pre(reborrow(&mut host), event);
+            s.player_tick_pre(reborrow(&mut host), event.player);
         }
     }
 
