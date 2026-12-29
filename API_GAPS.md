@@ -187,6 +187,11 @@ API, and remove it once the API has it and the port uses it.
   that does nothing in the air (named by id, so a new one of the game must be added). With another mod's item there, unless
   it is a block, or one of the game's that finds nothing to do (a bow without arrows, food when full, a brush), the off
   hand does nothing, where Create asks it. Asked in sunrise-org/sunrise#1068
+- **A click on another player**: neither `entity_interact` nor `entity_interact_specific` is called when the entity clicked is
+  a player (Dev `814d486`, dedicated server, two clients; the same clicks on a villager call both). Their docs name no
+  exception, and `Player.interactOn` runs for players too. Create uses: a schedule handed to a player in a conductor's seat
+  ([`ScheduleItem.java:70`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/trains/schedule/ScheduleItem.java#L70)).
+  The hooks called for players as for other entities would do. Not filed yet.
 - **An entity type's custom-data permission** (`EntityType.onlyOpCanSetNbt`): schematics apply vanilla's built-in
   policy to each entity and passenger. Unprivileged printing omits modded entity data until the SDK
   exposes its type's permission. Game-master actions may use registered modded types. sunrise-org/sunrise#6234
