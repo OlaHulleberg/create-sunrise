@@ -793,6 +793,43 @@ fn is_link(
     block.is_some_and(|(b, _)| b == Block::DisplayLink)
 }
 
+/// `DisplayTarget.reserve` of an addon's target.
+pub(crate) fn reserve_addon_line(
+    level: crate::platform::LevelRef,
+    on: [i32; 3],
+    line: i32,
+    link: [i32; 3],
+) {
+    if let Some(dim) = super::world::level_of(level) {
+        reserve_line(dim, on, line, link);
+    }
+}
+
+/// `DisplayTarget.isReserved` of an addon's target.
+pub(crate) fn line_reserved(
+    host: &dyn ServerHost,
+    level: crate::platform::LevelRef,
+    on: [i32; 3],
+    line: i32,
+    link: [i32; 3],
+) -> bool {
+    let Some(dim) = super::world::level_of(level) else {
+        return false;
+    };
+    let (reserved, freed) = with_world(|w| {
+        let table = &w.table;
+        let d = &mut w.dims[dim].displays;
+        let before = d.reserved.len();
+        let reserved = d.is_reserved(on, line, link, |p| is_link(table, host, level, p));
+        (reserved, d.reserved.len() < before)
+    })
+    .unwrap_or_default();
+    if freed {
+        persist::mark_pos_unsaved(dim, on);
+    }
+    reserved
+}
+
 /// `DisplayTargetStats` of a target; an addon target's rows and columns are clamped to
 /// `1..=MAX_ROWS` and `1..=MAX_COLUMNS`.
 fn stats_of(lv: &ServerLevel<'_>, link: [i32; 3], pos: [i32; 3], target: Target) -> Stats {
@@ -3870,6 +3907,119 @@ mod tests {
         }
     }
 
+    /// `reserve` and `isReserved` from an addon's `accept_text`: the second link stops at the
+    /// line the first keeps, until the first is gone.
+    #[test]
+    fn an_addon_target_reserves_lines_for_a_link() {
+        use super::*;
+        use crate::api::display::{
+            DisplaySource, DisplayStats, DisplayTarget, TargetText, register_source,
+            register_target,
+        };
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+        use std::sync::Mutex;
+
+        static WRITTEN: Mutex<Vec<([i32; 3], i32)>> = Mutex::new(Vec::new());
+        const LINK: &str = "create:display_link[facing=east,powered=false]";
+
+        /// `DisplayBoardTarget.acceptFlapText`'s loop.
+        fn accept(q: &mut TargetText<'_>) {
+            for i in 0..q.text.len() as i32 {
+                let line = q.line + i;
+                if i == 0 {
+                    q.reserve(q.pos, line);
+                } else if q.is_reserved(q.pos, line) {
+                    break;
+                }
+                WRITTEN.lock().unwrap().push((q.link, line));
+            }
+        }
+
+        isolated_assembly(
+            "glue::display::tests::an_addon_target_reserves_lines_for_a_link",
+            || {
+                let target = DisplayTarget::new(|_| DisplayStats::new(4, 24), accept);
+                register_target("mymod:reserving_board", target).unwrap();
+                let source = DisplaySource::new("mymod:three", "Three", |_| {
+                    vec!["a".into(), "b".into(), "c".into()]
+                });
+                register_source("mymod:three_lines", source).unwrap();
+                let (mut s, world) = TestServer::with_extra_states(
+                    &[],
+                    &[
+                        ("mymod:three_lines", 0),
+                        ("mymod:reserving_board", 0),
+                        (LINK, 0),
+                    ],
+                    |r| {
+                        r.block_key("create:display_link");
+                        r.block_key("mymod:three_lines");
+                        r.block_key("mymod:reserving_board");
+                    },
+                );
+                let board = [3, 64, 0];
+                // The second in the next chunk.
+                let (first, second) = ([1, 64, 0], [17, 64, 2]);
+                s.place(board, "mymod:reserving_board");
+                for link in [first, second] {
+                    s.place([link[0] - 1, 64, link[2]], "mymod:three_lines");
+                    s.place(link, LINK);
+                }
+                with_test_world(world, || {
+                    let level = s.level().level;
+                    crate::glue::world::note_level(level, 0);
+                    for (link, line) in [(first, 0), (second, 1)] {
+                        with_world(|w| {
+                            let to = create_engine::display::Link {
+                                target_offset: [board[0] - link[0], 0, -link[2]],
+                                target_line: line,
+                                source: Some(Source::Addon),
+                                addon_source: Some("mymod:three".into()),
+                                ..Default::default()
+                            };
+                            w.dims[0].displays.links.insert(link, to);
+                        });
+                    }
+                    let wrote = |s: &mut TestServer, link| {
+                        WRITTEN.lock().unwrap().clear();
+                        update(&mut s.level(), link);
+                        std::mem::take(&mut *WRITTEN.lock().unwrap())
+                    };
+                    let all = |link, from: i32| -> Vec<_> {
+                        (from..from + 3).map(|line| (link, line)).collect()
+                    };
+                    assert_eq!(wrote(&mut s, first), all(first, 0));
+                    assert_eq!(
+                        wrote(&mut s, second),
+                        all(second, 1),
+                        "line 0 is never kept"
+                    );
+                    assert_eq!(wrote(&mut s, first), [(first, 0)], "line 1 is the second's");
+                    assert_eq!(wrote(&mut s, second), all(second, 1), "not from itself");
+                    s.unloaded.insert([1, 0]);
+                    assert_eq!(wrote(&mut s, first), [(first, 0)], "it still stands there");
+                    s.unloaded.clear();
+                    s.place(second, "minecraft:air");
+                    persist::clear();
+                    assert_eq!(wrote(&mut s, first), all(first, 0));
+                    assert!(persist::marked(0, board), "saved as freed");
+                    // Moved down a line and back up, over the line it kept itself.
+                    let aim = |line| {
+                        with_world(|w| {
+                            let links = &mut w.dims[0].displays.links;
+                            links.get_mut(&first).unwrap().target_line = line;
+                        });
+                    };
+                    aim(1);
+                    assert_eq!(wrote(&mut s, first), all(first, 1));
+                    aim(0);
+                    assert_eq!(wrote(&mut s, first), all(first, 0), "its own");
+                });
+            },
+        );
+    }
+
     /// `getMultiblockBounds`: a link item outlines the whole nixie row or display board its target
     /// is in, any other block by its own shape.
     #[test]
@@ -3947,6 +4097,84 @@ mod tests {
                     let whole = Some(((low.0, high.1), true));
                     assert_eq!(target_bounds(&s, pos), whole, "{pos:?}");
                 }
+            },
+        );
+    }
+
+    /// `getMultiblockBounds` and `getLineOptionText` of an addon's target, and Create's own where
+    /// it gives none or panicked.
+    #[test]
+    fn an_addon_target_gives_its_outline_and_line_names() {
+        use super::client::target_bounds;
+        use super::link_screen::addon_line_name;
+        use crate::api::display::{
+            DisplayStats, DisplayTarget, TargetBounds, TargetText, register_target,
+        };
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::platform::Text;
+
+        fn bounds(
+            _: &dyn crate::platform::ClientHost,
+            [x, y, z]: [i32; 3],
+        ) -> Option<TargetBounds> {
+            let [x, y, z] = [x, y, z].map(f64::from);
+            match x as i32 {
+                0 => Some(TargetBounds::new(
+                    [x + 1.0, y, z + 1.0],
+                    [x - 2.0, y + 2.0, z],
+                )),
+                1 => Some(TargetBounds::new([x, f64::NAN, z], [x, y, f64::INFINITY])),
+                2 => None,
+                _ => panic!("no bounds"),
+            }
+        }
+
+        isolated_assembly(
+            "glue::display::tests::an_addon_target_gives_its_outline_and_line_names",
+            || {
+                const BOARD: &str = "mymod:wide_board";
+                let plain =
+                    DisplayTarget::new(|_| DisplayStats::new(4, 24), |_: &mut TargetText<'_>| ());
+                let named = plain
+                    .with_bounds(bounds)
+                    .with_line_name(|line| Text::literal(format!("Platform {}", line + 1)));
+                register_target(BOARD, named).unwrap();
+                let (mut s, _world) =
+                    TestServer::with_extra_states(&[], &[(BOARD, 0), ("mymod:other", 0)], |r| {
+                        r.block_key(BOARD);
+                        r.block_key("mymod:other");
+                    });
+                for x in 0..4 {
+                    s.place([x, 64, 0], BOARD);
+                }
+                s.place([5, 64, 0], "mymod:other");
+                let shape = |s: &TestServer, x| {
+                    let shape = crate::glue::outline::block_bounds(s, [x, 64, 0]);
+                    assert!(shape.is_some());
+                    shape
+                };
+                let own = |s: &TestServer, x, known| shape(s, x).map(|b| (b, known));
+                let whole = Some((([-2.0, 64.0, 0.0], [1.0, 66.0, 1.0]), true));
+                assert_eq!(target_bounds(&s, [0, 64, 0]), whole);
+                // None yet is asked again, a block without bounds of its own isn't.
+                for (x, known) in [(1, false), (2, false), (5, true)] {
+                    let own = shape(&s, x).map(|b| (b, known));
+                    assert_eq!(target_bounds(&s, [x, 64, 0]), own, "{x}");
+                }
+                let name = |s: &TestServer, x, line| addon_line_name(s, [x, 64, 0], line);
+                assert_eq!(name(&s, 0, 2).as_deref(), Some("Platform 3"));
+                assert_eq!(name(&s, 5, 2), None, "not a target");
+
+                // A panic drops the target: the block's own shape and Create's line names.
+                assert_eq!(target_bounds(&s, [3, 64, 0]), own(&s, 3, false));
+                assert_eq!(target_bounds(&s, [0, 64, 0]), own(&s, 0, true));
+                assert_eq!(name(&s, 0, 2), None);
+                register_target(BOARD, named).unwrap();
+                assert_eq!(target_bounds(&s, [0, 64, 0]), whole);
+                assert_eq!(name(&s, 0, 0).as_deref(), Some("Platform 1"));
+                register_target(BOARD, plain).unwrap();
+                assert_eq!(target_bounds(&s, [0, 64, 0]), own(&s, 0, true));
+                assert_eq!(name(&s, 0, 0), None);
             },
         );
     }

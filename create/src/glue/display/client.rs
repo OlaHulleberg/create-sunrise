@@ -4,6 +4,7 @@
 //! through its block entity's draw context, a board's as world text in its alpha
 //! (`submit_boards`).
 
+use crate::glue::addon_calls::Role;
 use crate::glue::config;
 use crate::glue::kept::Kept;
 use crate::glue::pipelines::{Pose, Textured};
@@ -394,14 +395,29 @@ fn draw_nixie(
 }
 
 /// `DisplayLinkBlockItem.getSelectionBounds`: the box of the target at `pos` a link item outlines,
-/// a display board's or nixie row's whole, and whether it is known: a board's size is told after
-/// its blocks.
+/// a display board's or nixie row's whole or an addon target's own, and whether it is known: a
+/// board's size is told after its blocks.
 pub(super) fn target_bounds(
     host: &dyn ClientHost,
     pos: [i32; 3],
 ) -> Option<(create_engine::outline::Corners, bool)> {
-    let shape = crate::glue::outline::block_bounds(host, pos)?;
+    let shape = crate::glue::outline::block_bounds(host, pos);
     let level = host.level(host.dimension())?;
+    let name = level.block_state(host, pos)?.block().id(host);
+    if let Some((name, target)) = name.and_then(|n| Some((n, crate::api::display::target_of(n)?))) {
+        let own = target
+            .bounds
+            .and_then(|bounds| Role::DisplayTarget.call(name, "bounds", || bounds(host, pos)))
+            .flatten()
+            .map(|b| (b.min, b.max))
+            .filter(|(min, max)| min.iter().chain(max).all(|v| v.is_finite()));
+        let block = pos.map(f64::from);
+        // One that gives none yet, or none any more, is asked again.
+        let known = target.bounds.is_none() || own.is_some();
+        let bounds = own.or(shape);
+        return Some((bounds.unwrap_or((block, block.map(|v| v + 1.0))), known));
+    }
+    let shape = shape?;
     let block_at = |p| {
         let state = level.block_state(host, p)?;
         let (block, info) = client_state(host, state)?;
