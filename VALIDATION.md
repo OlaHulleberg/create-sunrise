@@ -29,6 +29,25 @@ that is on and Create's own track observer, all three with the same kind of pick
 
 Not played: a gantry, a train taken apart on a turned track, picks on curves, a machine over a belt that is a point too (unit test).
 
+## Addon API: bogeys on several track types (branch `feat/api-bogey-tracks`, #1266), in game on Dev `814d486`
+
+`TrackTypes::with_also` names further track types a bogey runs on (`AbstractBogeyBlock.isOnIncompatibleTrack` overridden), and
+`Geometry::with_style_tracks` a bogey's types in one style (`getTrackType(style)`). Played on main `abdddcd6` with a throwaway addon (not
+committed), on a line of 300 blocks with 21 of the addon's type on it, single player and a dedicated server with one joined client.
+
+- **A bogey for both types that looks over both** crosses by schedule and comes back.
+- **One for both that looks over Create's alone** doesn't leave by schedule. Driven by hand it crosses at full speed (single player).
+- **With a second bogey:** beside Create's own it doesn't leave. Beside one that looks over both but runs on Create's alone it stops as
+  that one comes onto the addon's track (single player).
+- **In a style whose types the block names,** the same block doesn't leave on Create's track; with the whole line of the addon's type it
+  runs there and back (that part single player).
+- **Server restart** with the train on the addon's track: it goes on to its station and back.
+- **Refused:** a block's types for a style of Create's.
+- **Unit tests** also cover the three kinds of refused ids, a style no mod registered, and the columns loaded before an older railway
+  opens being told their track (left from #1560). Eleven deliberate breaks each fail one.
+
+Not played: curves, portals, a railway saved before track types with these bogeys.
+
 ## Creative fluid tanks on moving structures (branch `fix/creative-tank-joined`), in game on Dev `814d486`
 
 A creative fluid tank of 2x2x2 with lava, its block entity's data set by command, with no glue. Main is `6f08a6ed`.

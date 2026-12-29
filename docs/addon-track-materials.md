@@ -120,7 +120,7 @@ server-thread call and returns `None` when no world is open.
 ## Track types
 
 From the release after `6.0.11-0.2.12`. A material's track type says which bogeys run on it (`TrackMaterial.trackType`);
-several materials may share one. A bogey names the type it runs on and those its train looks for its way over ([Railway
+several materials may share one. A bogey names the types it runs on and those its train looks for its way over ([Railway
 bogeys](addon-bogeys.md)); Create's own bogeys run on `create:standard` alone.
 
 - **Routes:** a train looks for its way over the types every one of its bogeys names, so it goes round track of another

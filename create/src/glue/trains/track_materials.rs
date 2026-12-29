@@ -3120,6 +3120,44 @@ mod tests {
         );
     }
 
+    /// So are those whose columns were in before the railway could be read.
+    #[test]
+    fn an_older_railway_is_told_of_the_columns_loaded_before_it_opened() {
+        use super::super::railway_data;
+        unopened_material_world(
+            "glue::trains::track_materials::tests::an_older_railway_is_told_of_the_columns_loaded_before_it_opened",
+            |s| {
+                crate::glue::world::note_level(s.level().level, 0);
+                open_world(s);
+                railway_data::open(&mut s.level());
+                let laid = [[1, 64, 0], [2, 64, 0], [20, 64, 0]];
+                with_world(|w| {
+                    for pos in laid {
+                        let at = create_engine::network::Place { dim: 0, pos };
+                        w.railway
+                            .set_track(at, create_engine::track::TrackShape::Xo);
+                    }
+                });
+                railway_data::mark_unsaved();
+                assert!(railway_data::flush(&mut s.level()));
+                with_world(|w| w.railway = Default::default());
+                railway_data::forget();
+                for pos in laid {
+                    s.place(pos, &state_name(COPPER_BLOCK, "xo", false));
+                }
+                crate::glue::ensure_column_in(&mut s.level(), [0, 0]);
+                let told = || with_world(|w| w.railway.track_materials().len()).unwrap();
+                assert_eq!(told(), 0);
+                assert!(railway_data::open(&mut s.level()));
+                assert_eq!(with_world(|w| w.railway.tracks.len()), Some(3));
+                // The one in the next column is told of as that comes in.
+                assert_eq!(told(), 2);
+                crate::glue::ensure_column_in(&mut s.level(), [1, 0]);
+                assert_eq!(told(), 3);
+            },
+        );
+    }
+
     /// A railway saved before it kept materials has them once the columns of its track are in.
     #[test]
     fn an_older_railway_is_told_its_track_s_materials_as_the_columns_load() {
