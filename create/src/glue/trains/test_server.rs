@@ -3139,6 +3139,24 @@ impl BlockStatesBackend for TestServer {
             .ok_or(BlockStateError::UnknownBlock)
     }
 
+    /// The properties of the states of `block` a test names.
+    fn block_metadata_state_definition(
+        &self,
+        block: BlockKey,
+    ) -> Result<crate::platform::StateProperties<'_>, BlockStateError> {
+        let mut found = std::collections::BTreeMap::<String, Vec<String>>::new();
+        for (text, _) in self.states.iter().filter(|(_, s)| s.block() == block) {
+            for (k, v) in states::split(text).1 {
+                let values = found.entry(k.to_owned()).or_default();
+                if !values.iter().any(|x| x == v) {
+                    values.push(v.to_owned());
+                }
+            }
+        }
+        let found: Vec<_> = found.into_iter().collect();
+        Ok(crate::platform::StateProperties::of(found.leak()))
+    }
+
     fn block_states_of(&self, block: BlockKey) -> Option<BlockStateRange> {
         let first = self.block_state_default(block)?;
         let len = self

@@ -4734,7 +4734,7 @@ fn reached(lv: &ServerLevel<'_>, p: [i32; 3]) -> Option<(String, Props, actors::
         lv.state_in_tag(state, "minecraft:flowers") || lv.state_in_tag(state, "minecraft:saplings");
     let age = prop(&props, "age")
         .and_then(|v| v.parse::<u8>().ok())
-        .zip(actors::age_max(&name));
+        .zip(actors::age_max(&name).or_else(|| oldest(&*lv.host, state)));
     let r = actors::Reached {
         plant: actors::plant_of(&name, bush),
         age,
@@ -5661,6 +5661,15 @@ fn till(lv: &mut ServerLevel<'_>, p: [i32; 3]) {
 /// The UUID of the plough's fake player.
 const PLOUGH_PLAYER: u128 = 0x9e2f_aded_cafe_4ec2_c314_dad1_29ae_971e;
 
+/// The highest `age` of the block of `state`, as its definition has them.
+fn oldest(host: &dyn crate::platform::Host, state: crate::platform::BlockState) -> Option<u8> {
+    use crate::platform::BlockMetadata as _;
+    let states = host.block_states();
+    let properties = states.state_definition(state.block()).ok()?;
+    let ages = properties.iter().find(|p| p.name == "age")?.values;
+    ages.iter().filter_map(|v| v.parse().ok()).max()
+}
+
 /// `HarvesterMovementBehaviour.visitNewPosition` on the server.
 fn harvest(lv: &mut ServerLevel<'_>, key: [i32; 3], a: &Actor, p: [i32; 3]) {
     let Some((name, props, reached)) = reached(lv, p) else {
@@ -5673,8 +5682,14 @@ fn harvest(lv: &mut ServerLevel<'_>, key: [i32; 3], a: &Actor, p: [i32; 3]) {
     };
     let cut = actors::cut(&reached, rules.harvester_replants);
     let tool = shears.then(|| stack_of(lv, "minecraft:shears")).flatten();
+    let own = lv
+        .block_state(p)
+        .and_then(|s| super::own_item(&*lv.host, s))
+        .map(|i| i.name(&*lv.host));
     let drops = break_block(lv, p, tool.as_ref());
-    let mut seed = actors::planted_by(&name).filter(|_| replant);
+    let mut seed = actors::planted_by(&name)
+        .or(own.as_deref())
+        .filter(|_| replant);
     for stack in drops {
         let mut stack = Some(stack);
         if let Some(s) = &stack
@@ -5702,7 +5717,11 @@ fn harvest(lv: &mut ServerLevel<'_>, key: [i32; 3], a: &Actor, p: [i32; 3]) {
             })
             .collect();
         let p2: Vec<(&str, &str)> = p2.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-        if let Some(id) = super::state_with(&*lv.host, &name, &p2) {
+        // `cutCrop.canSurvive(world, pos) ? cutCrop : AIR`
+        if let Some(id) = super::state_with(&*lv.host, &name, &p2)
+            && let Some(state) = super::unnum(id)
+            && lv.level.can_survive(&*lv.host, p, state) == Ok(true)
+        {
             lv.set_num(p, id, update_all());
         }
     }
@@ -8002,6 +8021,92 @@ pub(super) fn run_command(host: &mut dyn ServerHost, event: &mut CommandCall<'_>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A harvester cuts what stands at the spot; the block there after, and what it gave.
+    fn harvested(
+        s: &mut crate::glue::trains::test_server::TestServer,
+        crop: &str,
+        gives: (&str, u32),
+    ) -> (String, Vec<(String, u32)>) {
+        const AT: [i32; 3] = [4, 64, 4];
+        let (state, gift) = (s.state(crop), s.stack(gives.0, gives.1));
+        s.place(AT, crop);
+        s.hollow.insert(state);
+        s.block_loot.insert(state, gift);
+        s.dropped_items.clear();
+        s.dropped.clear();
+        let mut by = Actor::new([0; 3], Kind::Harvester, Dir::North, -1);
+        by.position = Some([4.5, 64.5, 4.5]);
+        harvest(&mut s.level(), [100, 64, 100], &by, AT);
+        let left = s.level().block_state(AT).unwrap();
+        let left = s.level().host.block_state_string(left).unwrap();
+        let items = s.dropped_items.iter().map(|d| d.1.clone());
+        (left, items.zip(s.dropped.iter().map(|d| d.1)).collect())
+    }
+
+    /// `cutCrop.canSurvive(world, pos) ? cutCrop : AIR`: the seed is out of the drops either way.
+    #[test]
+    fn a_harvester_plants_again_only_what_can_stand_there() {
+        use crate::glue::trains::test_server::{AIR, TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+        const CROPS: [(&str, &str, &str); 6] = [
+            (
+                "minecraft:wheat[age=7]",
+                "minecraft:wheat[age=0]",
+                "minecraft:wheat_seeds",
+            ),
+            (
+                "minecraft:beetroots[age=3]",
+                "minecraft:beetroots[age=0]",
+                "minecraft:beetroot_seeds",
+            ),
+            (
+                "minecraft:nether_wart[age=3]",
+                "minecraft:nether_wart[age=0]",
+                "minecraft:nether_wart",
+            ),
+            (
+                "minecraft:cocoa[age=2,facing=north]",
+                "minecraft:cocoa[age=0,facing=north]",
+                "minecraft:cocoa_beans",
+            ),
+            (
+                "minecraft:sweet_berry_bush[age=3]",
+                "minecraft:sweet_berry_bush[age=1]",
+                "minecraft:sweet_berries",
+            ),
+            ("example:rice[age=5]", "example:rice[age=0]", "example:rice"),
+        ];
+        isolated_assembly(
+            "glue::contraptions::actors::tests::a_harvester_plants_again_only_what_can_stand_there",
+            || {
+                let states: Vec<(&'static str, u16)> = CROPS
+                    .iter()
+                    .flat_map(|(ripe, cut, _)| [(*cut, 0), (*ripe, 1)])
+                    .collect();
+                let items = CROPS.map(|c| c.2);
+                let (mut s, world) =
+                    TestServer::with_extra_states_and_items(&states, &items, |r| {
+                        for (ripe, _, _) in CROPS {
+                            r.block_key(states::split(ripe).0);
+                        }
+                    });
+                let rice = (s.state("example:rice[age=0]"), s.stack("example:rice", 1));
+                s.block_items.push((rice.0.block(), rice.1.item()));
+                with_test_world(world, || {
+                    for (ripe, cut, seed) in CROPS {
+                        let one_less = vec![(seed.to_owned(), 2)];
+                        let done = harvested(&mut s, ripe, (seed, 3));
+                        assert_eq!(done, (cut.to_owned(), one_less.clone()));
+                        let young = s.state(cut);
+                        s.falls.push(young);
+                        let done = harvested(&mut s, ripe, (seed, 3));
+                        assert_eq!(done, (AIR.to_owned(), one_less), "too dark");
+                    }
+                });
+            },
+        );
+    }
 
     #[test]
     fn addon_storage_rides_only_with_its_registered_entity() {
