@@ -104,8 +104,13 @@ pub(crate) fn refresh(host: &dyn ServerHost, level: LevelRef, pos: [i32; 3]) -> 
         .unwrap_or_default();
     let rpm = ask(state, &text, &data)?;
     Some(
-        dim.and_then(|dim| try_with_world_mut(|w| w.set_own_speed(dim, pos, rpm)))
-            .is_some(),
+        dim.and_then(|dim| {
+            try_with_world_mut(|w| {
+                w.set_own_speed(dim, pos, rpm);
+                super::kinetics::republish(w, dim, pos);
+            })
+        })
+        .is_some(),
     )
 }
 
@@ -290,6 +295,42 @@ pub(in crate::glue) mod tests {
                         let saved = with_world(|w| w.dims[0].kinetics.saved_state(POS));
                         assert_eq!(saved.flatten().map(|s| s.source), Some(None));
                     }
+                });
+            },
+        );
+    }
+
+    /// Turned to another axis (`KineticBlock.updateIndirectNeighbourShapes` stops it) by a write
+    /// or by the wrench's wheel, it turns on at the speed it had, and a refresh tells its clients.
+    #[test]
+    fn a_pump_turned_to_another_axis_turns_on() {
+        isolated_assembly(
+            "glue::own_speed::tests::a_pump_turned_to_another_axis_turns_on",
+            || {
+                let (mut s, world) = TestServer::with_extra_states(&[], &states(), register);
+                with_test_world(world, || {
+                    let level = s.level_as(0, "minecraft:overworld").level;
+                    crate::glue::world::note_level(level, 0);
+                    s.keep_entities_of_same_block = true;
+                    s.entity_block(PUMP, *KIND.get().unwrap());
+                    place(&mut s, POS, PUMP);
+                    assert_eq!(speeds().0, Some(32.0));
+                    place(&mut s, POS, &PUMP.replace("east", "up"));
+                    assert_eq!(speeds().0, Some(32.0), "written");
+                    let next = s.state(PUMP);
+                    let mut lv = TestServer::level(&mut s);
+                    assert!(crate::glue::items::wrench::switch_state(&mut lv, POS, next));
+                    assert_eq!(speeds().0, Some(32.0), "by the wheel");
+
+                    // Its mod wrote its own data alone: a refresh writes Create's again.
+                    let entity = s.block_entity(level, POS).unwrap();
+                    s.saves_apart = true;
+                    crate::glue::kinetics::publish_saved(&mut TestServer::level(&mut s));
+                    entity.replace_data(&mut s, Compound::new()).unwrap();
+                    assert!(refresh(&s, level, POS));
+                    crate::glue::kinetics::publish_saved(&mut TestServer::level(&mut s));
+                    let data = &s.entity_data[&POS];
+                    assert!(data.contains_key(&crate::glue::kinetics::SPEEDS.into()));
                 });
             },
         );

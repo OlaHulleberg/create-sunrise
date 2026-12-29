@@ -1473,7 +1473,7 @@ fn apply_events(lv: &mut ServerLevel<'_>, mut events: Vec<Event>) {
 }
 
 /// Publish the engine saved-change journals without advancing simulation.
-fn publish_saved(lv: &mut ServerLevel<'_>) {
+pub(in crate::glue) fn publish_saved(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     let again: Vec<[i32; 3]> = REPUBLISH.with_borrow_mut(|r| {
         let (now, later): (Vec<_>, Vec<_>) = r.drain(..).partition(|(d, _)| *d == dim);

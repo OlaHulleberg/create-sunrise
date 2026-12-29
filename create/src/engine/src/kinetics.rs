@@ -1349,6 +1349,22 @@ impl Kinetics {
         }
     }
 
+    /// `updateGeneratedRotation` of a generator without a source that lost its speed.
+    pub(crate) fn generate_again(&mut self, pos: [i32; 3]) {
+        let Some(&id) = self.at.get(&pos) else {
+            return;
+        };
+        let n = &self.nodes[id as usize];
+        if n.state.source.is_some() || n.state.theoretical == n.part.generated {
+            return;
+        }
+        let mut events = Vec::new();
+        self.update_generated_rotation(id, &mut events);
+        self.pending_events.extend(events);
+        self.mark_changed(id);
+        self.dirty.push(id);
+    }
+
     /// `KineticBlock.onPlace` / `updateIndirectNeighbourShapes`: retain the entity,
     /// changing its state-derived part without invoking updateGeneratedRotation. A write that
     /// keeps its kinetic information (`preventSpeedUpdate`, or `UPDATE_KNOWN_SHAPE`) changes
