@@ -36,7 +36,7 @@ These settings of Create are not in the port's files, and are passed over in a f
 
 | Setting | Why |
 |---|---|
-| `vaultCapacity` | A container's slots are fixed as its block is registered ([API_GAPS.md](../API_GAPS.md)) |
+| `vaultCapacity` | A container's slots are fixed as its block is registered ([API_GAPS.md](../API_GAPS.md)). A vault Create for Java saved with more puts the rest in its free slots, and what doesn't fit lies beside it |
 | `ignoreDeployerAttacks` | No mob turns on a deployer: the game takes no fake player as a target ([API_GAPS.md](../API_GAPS.md)) |
 | `syncPlayerPickupHitboxWithContraptionHitbox` | A mixin of Create's into how players pick items up |
 | `honey`, `chocolate` | The port's honey and chocolate have no fog |

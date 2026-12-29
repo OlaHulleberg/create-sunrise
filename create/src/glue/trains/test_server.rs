@@ -447,7 +447,7 @@ pub(in crate::glue) struct TestServer {
     /// The mobs and stand-ins of seat tests ([`TestServer::mob`], [`LevelRef::summon`]).
     pub(super) mobs: Vec<FakeMob>,
     /// What was summoned: the kind, where, and the data it was given.
-    pub(super) summons: Vec<(String, [f64; 3], Compound)>,
+    pub(in crate::glue) summons: Vec<(String, [f64; 3], Compound)>,
     /// Loaded chunks that do not tick entities (`isPositionEntityTicking`).
     pub(in crate::glue) not_ticking: HashSet<[i32; 2]>,
     /// `EntityRef::set_persistent` answers `Ok(false)`, as for a handle that does not resolve.

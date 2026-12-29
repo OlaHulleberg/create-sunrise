@@ -6665,6 +6665,17 @@ impl CreateWorld {
         }
     }
 
+    /// The deployer at `pos` has a new block entity: its first `read` fills its player's hand and
+    /// slots (`initHandler`), those of one that holds nothing yet.
+    pub fn new_deployer(&mut self, dim: usize, pos: [i32; 3]) {
+        if let Some(live) = self.dims[dim].deployers.get_mut(&pos)
+            && live.held.is_none()
+            && live.inventory.is_empty()
+        {
+            live.initialized = false;
+        }
+    }
+
     /// `DeployerBlockEntity.read`: a placed deployer takes `State`, `Mode`, `Timer`, `Powered`
     /// and `Owner` (when saved) at once. Its hand and inventory are its fake player's, which
     /// `read` fills only before the fake player exists (`deferredInventoryList`,
@@ -7690,20 +7701,37 @@ impl CreateWorld {
 
     /// `FluidTankBlockEntity.read` of a placed tank: its windows and a controller's contents
     /// change at once (its shape is the world's); a tank not found yet takes all of `saved` when
-    /// it is.
-    pub fn read_tank(&mut self, dim: usize, pos: [i32; 3], saved: crate::tank::SavedTank) {
+    /// it is. A turned copy may be led by another block than the one saved with the fluid: it pours
+    /// into its tank, as a controller's joining another's does.
+    pub fn read_tank(&mut self, dim: usize, pos: [i32; 3], mut saved: crate::tank::SavedTank) {
         let d = &mut self.dims[dim];
+        let a_block = d.tanks.a_block;
+        if let Some(m) = &mut saved.multi {
+            m.tank.truncate(m.capacity(a_block));
+        }
         let Some(part) = d.tanks.parts.get_mut(&pos) else {
             d.tank_saved.insert(pos, saved);
             return;
         };
         part.window = saved.part.window;
         if let Some(live) = d.tanks.multis.get_mut(&pos) {
-            live.window = saved.part.window;
+            if live.window != saved.part.window {
+                live.window = saved.part.window;
+                (d.tank_states).extend(crate::tank::blocks(pos, live.width, live.height));
+            }
             if let Some(m) = saved.multi {
                 live.tank = m.tank;
             }
             d.tank_changes.push(pos);
+        } else if let Some(m) = saved.multi
+            && let Some(fluid) = m.tank.fluid
+        {
+            let lead = part.controller;
+            if let Some(live) = d.tanks.multis.get_mut(&lead) {
+                let capacity = live.capacity(a_block);
+                live.tank.fill_amount(fluid, m.tank.amount, capacity);
+                d.tank_changes.push(lead);
+            }
         }
     }
 
@@ -20458,6 +20486,123 @@ mod tests {
         w.dims[0].burner_checks.clear();
         w.load_burner(0, spent, Burner::default());
         assert_eq!(w.dims[0].burner_checks, [spent]);
+    }
+
+    #[test]
+    fn a_new_deployer_takes_the_hand_it_was_saved_with_unless_it_holds_something() {
+        let at = [0, 8, 0];
+        let hand = |id: &str| Some((id.to_string(), 3));
+        for (has, reads) in [(None, "saved"), (hand("own"), "own")] {
+            let mut w = basin_world();
+            let live = crate::deployer::Deployer {
+                held: has,
+                initialized: true,
+                ..Default::default()
+            };
+            w.dims[0].deployers.insert(at, live);
+            let saved = crate::deployer::Deployer {
+                held: hand("saved"),
+                ..Default::default()
+            };
+            w.new_deployer(0, at);
+            w.read_deployer(0, at, saved);
+            assert_eq!(w.dims[0].deployers[&at].held, hand(reads));
+        }
+    }
+
+    #[test]
+    fn a_tank_read_from_a_turned_copy_keeps_the_fluid_of_its_old_lead_up_to_what_it_holds() {
+        use crate::tank::{Multi, Part, SavedTank, Tank};
+        let (lead, part) = ([0, 8, 0], [1, 8, 0]);
+        let mut w = basin_world();
+        let d = &mut w.dims[0];
+        let a_block = d.tanks.a_block;
+        let two = Multi {
+            width: 2,
+            height: 1,
+            ..Multi::default()
+        };
+        d.tanks.multis.insert(lead, two);
+        let of = |controller| Part {
+            controller,
+            window: true,
+            update_connectivity: false,
+        };
+        d.tanks.parts.insert(lead, of(lead));
+        d.tanks.parts.insert(part, of(lead));
+        let saved = |amount| SavedTank {
+            part: of(part),
+            multi: Some(Multi {
+                tank: Tank {
+                    fluid: Some(crate::tank::Fluid::Water),
+                    amount,
+                },
+                ..two
+            }),
+        };
+        w.read_tank(0, part, saved(a_block * 3));
+        assert_eq!(w.dims[0].tanks.multis[&lead].tank.amount, a_block * 3);
+        assert_eq!(w.dims[0].tank_changes, [lead]);
+        w.read_tank(0, lead, saved(u32::MAX));
+        assert_eq!(w.dims[0].tanks.multis[&lead].tank.amount, a_block * 4);
+    }
+
+    #[test]
+    fn a_tank_that_reads_no_windows_has_none_on_any_block() {
+        let lead = [0, 8, 0];
+        let mut w = basin_world();
+        for p in crate::tank::blocks(lead, 2, 1) {
+            w.dims[0].tanks.place(p);
+        }
+        w.take_tank_states(0);
+        let part = crate::tank::Part {
+            window: false,
+            ..w.dims[0].tanks.parts[&lead]
+        };
+        w.read_tank(0, lead, crate::tank::SavedTank { part, multi: None });
+        assert_eq!(w.take_tank_states(0).len(), 4);
+        assert!(!w.dims[0].tanks.multis[&lead].window);
+    }
+
+    #[test]
+    fn a_tank_read_before_its_blocks_came_forms_with_all_its_fluid() {
+        use crate::tank::{Fluid, Multi, Part, SavedTank, Tank};
+        let blocks: Vec<_> = crate::tank::blocks([0, 8, 0], 2, 1).collect();
+        for moved in [false, true] {
+            let mut w = basin_world();
+            let tanks = &mut w.dims[0].tanks;
+            let full = Tank {
+                fluid: Some(Fluid::Water),
+                amount: tanks.a_block * 4,
+            };
+            for &p in &blocks {
+                let part = Part {
+                    controller: if moved { p } else { blocks[0] },
+                    window: true,
+                    update_connectivity: moved,
+                };
+                let led = Multi {
+                    width: 2,
+                    height: 1,
+                    tank: full,
+                    ..Multi::default()
+                };
+                let multi = (p == blocks[0]).then_some(led);
+                tanks.restore(p, SavedTank { part, multi });
+            }
+            for &p in &blocks {
+                w.tick_fluid_entity(0, p, None);
+            }
+            let tanks = &w.dims[0].tanks;
+            let leads: Vec<_> = tanks.multis.keys().copied().collect();
+            assert_eq!(leads, [blocks[0]], "{moved}");
+            assert_eq!(tanks.multis[&blocks[0]].tank.amount, full.amount);
+            assert!(
+                blocks
+                    .iter()
+                    .all(|p| tanks.controller(*p) == Some(blocks[0]))
+            );
+        }
     }
 
     #[test]

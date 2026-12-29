@@ -329,6 +329,17 @@ impl PaletteState {
         &self.name
     }
 
+    /// `name[key=value,...]`.
+    pub fn text(&self) -> String {
+        let all: Vec<_> = (self.properties.iter())
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect();
+        match all.is_empty() {
+            true => self.name.clone(),
+            false => format!("{}[{}]", self.name, all.join(",")),
+        }
+    }
+
     pub fn into_parts(self) -> (String, BTreeMap<String, String>) {
         (self.name, self.properties)
     }

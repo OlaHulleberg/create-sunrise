@@ -82,6 +82,7 @@ pub mod hats;
 pub mod hose;
 pub mod hover;
 pub mod item_use_overrides;
+pub mod java_contents;
 pub mod joined;
 pub mod journal;
 pub mod kept;
