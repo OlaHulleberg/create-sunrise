@@ -45,8 +45,8 @@ Ids in `create:` or `minecraft:` and malformed ids are refused. A block register
 first callback stays. Blocks sharing one block entity type may each register with their own callback; Create's part is
 attached to the type once. `InvalidBlock` refuses a block (or type) that acts as one of Create's blocks, is Create's
 kinetic type, has another addon role (kinetic part or forwarder, Redstone Link, rope pulley, pole), or whose type takes
-no part (one the game declares). A machine over a belt (`processing`) or a spout target can be an edge point too,
-registered in any order. Kinetic parts and forwarders, Redstone Links, `acts_as`
+no part (one the game declares). From the release after `6.0.11-0.2.13` a machine over a belt (`processing`) or a spout
+target can be an edge point too, registered in any order. Kinetic parts and forwarders, Redstone Links, `acts_as`
 and the block families refuse edge point blocks in turn.
 
 ## The callback
@@ -73,7 +73,9 @@ still merge as before. A point refused, or with no track, keeps its cost and bin
 
 A structure (a bearing, a train) turns the pick with the block, as Create's `TrackTargetingBehaviour.transform` does
 for its own blocks: the addon needs no hook, and the point binds to the track it was turned to, facing the way it was
-turned. One answering `None` as it is turned does so once it answers `Some` again.
+turned. From the release after `6.0.11-0.2.13` one answering `None` as it is turned does so once it answers `Some`
+again. Until then the turn waits in its data as `RotatedAxis` and is applied to the pick found there: take that key off
+when writing a new pick.
 
 A behaviour fix that came with this: the port's `Network::bind` now makes Create's own track observers with no pick
 face the trains passing them on their right, as signals do (it bound them facing the other way). Their light and look
