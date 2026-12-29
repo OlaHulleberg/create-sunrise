@@ -792,7 +792,7 @@ fn solid_toward(lv: &ServerLevel<'_>, pos: [i32; 3], face: Dir) -> bool {
 /// `insertIntoTunnel`: `n` of the stack out of side `d` of the brass tunnel `t` (None: that side
 /// takes none of it, else what is left). Its filter must pass it; something taking items there
 /// takes what it does (and the flap swings out); else, ahead, the stack is thrown off the belt.
-fn insert_into_tunnel(
+pub(super) fn insert_into_tunnel(
     lv: &mut ServerLevel<'_>,
     t: [i32; 3],
     d: Dir,

@@ -55,7 +55,7 @@ pub(crate) mod client;
 pub(crate) mod depot;
 pub(crate) mod flaps;
 pub(crate) mod funnel;
-mod handlers;
+pub(in crate::glue) mod handlers;
 pub(crate) mod items;
 pub(crate) mod names;
 pub(crate) mod placement;
@@ -2158,6 +2158,9 @@ fn brass_from_packed(c: &Compound) -> Vec<([i32; 3], create_engine::tunnel::Save
         })
         .collect()
 }
+
+#[cfg(test)]
+mod filter_tests;
 
 #[cfg(test)]
 mod refused_tests;

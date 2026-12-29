@@ -5270,6 +5270,10 @@ impl PlayerModesBackend for TestServer {
         Some(mode != Some(crate::platform::GameMode::Adventure))
     }
 
+    fn player_can_use_game_master_blocks(&self, _: PlayerRef) -> Option<bool> {
+        Some(false)
+    }
+
     fn player_is_secondary_use_active(&self, _: PlayerRef) -> Option<bool> {
         Some(self.sneaking)
     }

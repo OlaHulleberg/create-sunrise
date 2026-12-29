@@ -771,7 +771,8 @@ mod tests {
                     assert_eq!(s.blocks[&beside], s.state(X), "joined along its axis only");
                     assert!(ends.iter().all(|p| s.blocks[p] == s.state(X)));
                     assert!(wrench(&mut s.level(), POS, player));
-                    look(&mut s);
+                    crate::glue::fluids::look_around(0, beside);
+                    crate::glue::fluids::tick_pipe_shapes(&mut s.level());
                     assert_ne!(s.blocks[&POS], s.state(X));
                     assert_ne!(s.blocks[&beside], s.state(X));
                 });

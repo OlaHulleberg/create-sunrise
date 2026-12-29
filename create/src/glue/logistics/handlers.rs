@@ -63,20 +63,14 @@ pub(in crate::glue) fn provide(
         Block::Depot | Block::TrackStation | Block::WeightedEjector => {
             Some(Box::new(DepotItems(at)))
         }
-        Block::Belt => {
-            // `BeltBlockEntity.registerCapabilities`: none where the belt cannot transport
-            // (`canTransportObjects`: not sideways or vertical).
-            let transports = with_world(|w| {
-                let Some(c) = w.dims[dim].belt_of.get(&side.pos).copied() else {
-                    return false;
-                };
-                w.dims[dim]
-                    .belts
-                    .get(&c)
-                    .is_some_and(|b| b.segment.transports())
-            })
-            .unwrap_or(false);
-            transports.then(|| Box::new(BeltItems(at)) as Box<dyn ResourceHandler<ItemResource>>)
+        Block::Belt => belt_items(at),
+        // `BeltTunnelBlockEntity.registerCapabilities`: the belt's below.
+        Block::AndesiteTunnel => belt_items(at.below()),
+        // `ItemDrainBlockEntity.registerCapabilities`: one for each horizontal side.
+        Block::ItemDrain => {
+            let from = super::belt_inputs::dir(side.side?);
+            (from.axis() != create_engine::kinetics::Axis::Y)
+                .then(|| Box::new(DrainItems { at, from }) as _)
         }
         Block::ItemVault => {
             let parts = with_world(|w| w.dims[dim].vaults.inventory(side.pos)).flatten()?;
@@ -95,6 +89,20 @@ pub(in crate::glue) fn provide(
     }
 }
 
+/// `BeltBlockEntity.registerCapabilities`: none where the belt cannot transport
+/// (`canTransportObjects`: not sideways or vertical).
+fn belt_items(at: At) -> Option<Box<dyn ResourceHandler<ItemResource>>> {
+    with_world(|w| {
+        let d = &w.dims[at.dim];
+        d.belts
+            .get(d.belt_of.get(&at.pos)?)
+            .map(|b| b.segment.transports())
+    })
+    .flatten()
+    .unwrap_or(false)
+    .then(|| Box::new(BeltItems(at)) as _)
+}
+
 #[derive(Clone, Copy)]
 struct At {
     level: LevelRef,
@@ -105,6 +113,14 @@ struct At {
 impl At {
     fn entity(&self, host: &dyn crate::platform::Host, pos: [i32; 3]) -> Option<BlockEntityRef> {
         host.block_entity(self.level, pos)
+    }
+
+    fn below(self) -> At {
+        let [x, y, z] = self.pos;
+        At {
+            pos: [x, y - 1, z],
+            ..self
+        }
     }
 }
 
@@ -761,10 +777,7 @@ struct TunnelItems(At);
 
 impl TunnelItems {
     fn belt(&self) -> BeltItems {
-        BeltItems(At {
-            pos: [self.0.pos[0], self.0.pos[1] - 1, self.0.pos[2]],
-            ..self.0
-        })
+        BeltItems(self.0.below())
     }
 
     fn target(&self, host: &mut dyn ServerHost) -> Option<create_engine::tunnel::HandlerTarget> {
@@ -846,6 +859,103 @@ impl ResourceHandler<ItemResource> for TunnelItems {
         amount: u32,
     ) -> Result<u32, TransactionError<Overanswered>> {
         self.belt().extract_at(host, tx, index, resource, amount)
+    }
+}
+
+/// `ItemDrainItemHandler`: a stack goes in from `from` while the drain holds none, one at a time
+/// when it can be emptied, and travels across; what the drain holds comes out by every side.
+struct DrainItems {
+    at: At,
+    from: create_engine::kinetics::Dir,
+}
+
+impl DrainItems {
+    fn held(&self, host: &mut dyn ServerHost) -> Option<ItemStack> {
+        let held = with_world(|w| {
+            let d = w.dims[self.at.dim].drains.get(&self.at.pos)?;
+            d.held.as_ref().map(|h| (h.item.clone(), h.count))
+        })
+        .flatten()?;
+        items::stack_of(&*host, &held.0, u32::from(held.1))
+    }
+}
+
+impl ResourceHandler<ItemResource> for DrainItems {
+    fn size(&self, _host: &mut dyn ServerHost) -> usize {
+        1
+    }
+    fn resource(&self, host: &mut dyn ServerHost, index: usize) -> Option<ItemResource> {
+        let held = (index == 0).then(|| self.held(host)).flatten()?;
+        Some(ItemResource::of(&held))
+    }
+    fn amount(&self, host: &mut dyn ServerHost, index: usize) -> u32 {
+        let held = (index == 0).then(|| self.held(host)).flatten();
+        held.map_or(0, |s| s.count())
+    }
+    /// `getSlotLimit`: 64, and no more than a stack goes in.
+    fn capacity(
+        &self,
+        host: &mut dyn ServerHost,
+        _index: usize,
+        resource: Option<&ItemResource>,
+    ) -> u32 {
+        resource.map_or(64, |r| limit(&*host, r))
+    }
+    fn insert_at(
+        &self,
+        host: &mut dyn ServerHost,
+        tx: &TransactionContext,
+        index: usize,
+        resource: &ItemResource,
+        amount: u32,
+    ) -> Result<u32, TransactionError<Overanswered>> {
+        let At { level, pos, dim } = self.at;
+        let count = amount.min(limit(&*host, resource));
+        let Some(stack) = resource.to_stack(count).filter(|_| index == 0) else {
+            return Ok(0);
+        };
+        let Some(dimension) = level.dimension().id(&*host).map(str::to_owned) else {
+            return Ok(0);
+        };
+        let item = items::key_of(&*host, &stack);
+        let toward = self.from.opposite();
+        let free = with_world(|w| w.dims[dim].drains.get(&pos).map(|d| d.held.is_none()));
+        if free.flatten() != Some(true) {
+            return Ok(0);
+        }
+        let Some(mut lv) = super::super::server::ServerLevel::new(host, &dimension) else {
+            return Ok(0);
+        };
+        let count = count as u8;
+        let singly = crate::glue::fluids::taken_singly(&mut lv, &item, count);
+        StoreJournal::enlist(host, tx, dim, Store::Drain, pos)?;
+        let took = with_world(|w| {
+            let d = w.dims[dim].drains.get_mut(&pos)?;
+            Some(create_engine::drain::insert(
+                d, &item, count, toward, &singly,
+            ))
+        });
+        Ok(took.flatten().map_or(0, u32::from))
+    }
+    fn extract_at(
+        &self,
+        host: &mut dyn ServerHost,
+        tx: &TransactionContext,
+        index: usize,
+        resource: &ItemResource,
+        amount: u32,
+    ) -> Result<u32, TransactionError<Overanswered>> {
+        let held = (index == 0).then(|| self.held(host)).flatten();
+        if amount == 0 || !held.is_some_and(|s| resource.matches(&s)) {
+            return Ok(0);
+        }
+        let At { pos, dim, .. } = self.at;
+        StoreJournal::enlist(host, tx, dim, Store::Drain, pos)?;
+        let taken = with_world(|w| {
+            let d = w.dims[dim].drains.get_mut(&pos)?;
+            Some(create_engine::drain::extract(d, amount))
+        });
+        Ok(taken.flatten().unwrap_or(0))
     }
 }
 
@@ -1548,6 +1658,162 @@ mod arrival_tests {
                     assert_eq!(s.sounds.len(), heard);
                 }
                 assert_eq!(s.sounds, ["minecraft:entity.item_frame.add_item"]);
+            },
+        );
+    }
+}
+
+/// Issue #1571: what a hopper beside each of these feeds and takes from.
+#[cfg(test)]
+pub(in crate::glue) mod hopper_tests {
+    use super::*;
+    use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+    use crate::glue::world::with_test_world;
+    use crate::platform::{Direction, HostTransaction as _};
+    use create_engine::belt::{Inventory, Item};
+    use create_engine::kinetics::Dir;
+
+    pub(in crate::glue) const AT: [i32; 3] = [0, 64, 0];
+    const BELOW: [i32; 3] = [0, 63, 0];
+    const DRAIN: &str = "create:item_drain";
+    const TUNNEL: &str = "create:andesite_tunnel[axis=x,shape=straight]";
+    const START: &str = "create:belt[casing=false,facing=east,part=start,slope=horizontal]";
+    const IRON: &str = "minecraft:iron_ingot";
+    const HONEY: &str = "minecraft:honey_bottle";
+    pub(in crate::glue) const SIDES: [Option<Direction>; 7] = [
+        None,
+        Some(Direction::Down),
+        Some(Direction::Up),
+        Some(Direction::North),
+        Some(Direction::South),
+        Some(Direction::West),
+        Some(Direction::East),
+    ];
+
+    pub(in crate::glue) fn blocks(
+        at: &'static [([i32; 3], &str)],
+        test: &str,
+        run: fn(&mut TestServer),
+    ) {
+        isolated_assembly(test, move || {
+            let states: Vec<_> = at.iter().map(|(_, b)| (*b, 0)).collect();
+            let (mut s, world) = TestServer::with_create(&states, &[IRON, HONEY]);
+            with_test_world(world, || {
+                s.whole_transactions = true;
+                for (pos, block) in at {
+                    let id = crate::glue::contraptions::num(s.state(block));
+                    s.container(*pos, block, 0);
+                    s.set_entity_kind(*pos, crate::glue::kinetics::kind().unwrap());
+                    with_world(|w| w.block_loaded(0, *pos, id));
+                }
+                crate::glue::world::note_level(s.level().level, 0);
+                run(&mut s);
+            });
+        });
+    }
+
+    /// Puts `stack` in (`give`) or takes it out, by `side`; `keep` what the transaction did.
+    pub(in crate::glue) fn moved(
+        s: &mut TestServer,
+        side: Option<Direction>,
+        stack: &ItemStack,
+        give: bool,
+        keep: bool,
+    ) -> Option<u32> {
+        let what = ItemResource::of(stack);
+        let mut lv = s.level();
+        let to = items::items_at(&mut lv, AT, side)?;
+        let mut n = None;
+        let _ = lv.host.transaction(|host, tx| {
+            let done = if give {
+                to.insert_at(host, tx, 0, &what, stack.count())
+            } else {
+                to.extract_at(host, tx, 0, &what, stack.count())
+            };
+            n = done.ok();
+            if keep { Ok(()) } else { Err(()) }
+        });
+        n
+    }
+
+    fn held() -> Option<(String, u8, Dir)> {
+        with_world(|w| w.dims[0].drains[&AT].held.clone())
+            .unwrap()
+            .map(|h| (h.item, h.count, h.from))
+    }
+
+    #[test]
+    fn a_drain_takes_a_stack_by_its_sides_and_gives_it_back() {
+        let at = &[(AT, DRAIN)];
+        blocks(
+            at,
+            "glue::logistics::handlers::hopper_tests::a_drain_takes_a_stack_by_its_sides_and_gives_it_back",
+            |s| {
+                let iron = s.stack(IRON, 5);
+                let honey = s.stack(HONEY, 3);
+                crate::glue::processing::recipes::install_emptying(&[(
+                    HONEY,
+                    create_engine::tank::Fluid::Honey,
+                )]);
+                for side in SIDES {
+                    let across = match side {
+                        Some(Direction::North) => Dir::South,
+                        Some(Direction::South) => Dir::North,
+                        Some(Direction::West) => Dir::East,
+                        Some(Direction::East) => Dir::West,
+                        _ => {
+                            assert_eq!(moved(s, side, &iron, true, true), None, "{side:?}");
+                            continue;
+                        }
+                    };
+                    assert_eq!(moved(s, side, &iron, true, false), Some(5));
+                    assert_eq!(held(), None, "given up");
+                    assert_eq!(moved(s, side, &iron, true, true), Some(5));
+                    assert_eq!(held(), Some((IRON.to_owned(), 5, across)));
+                    assert_eq!(moved(s, side, &iron, true, true), Some(0), "it holds one");
+                    assert_eq!(moved(s, side, &honey, false, true), Some(0));
+                    assert_eq!(moved(s, side, &s.stack(IRON, 2), false, false), Some(2));
+                    assert_eq!(moved(s, side, &s.stack(IRON, 2), false, true), Some(2));
+                    assert_eq!(held(), Some((IRON.to_owned(), 3, across)));
+                    assert_eq!(moved(s, side, &iron, false, true), Some(3));
+                    assert_eq!(held(), None);
+                    assert_eq!(moved(s, side, &honey, true, true), Some(1), "one to empty");
+                    assert_eq!(moved(s, side, &honey, false, true), Some(1));
+                }
+            },
+        );
+    }
+
+    #[test]
+    fn an_andesite_tunnel_gives_and_takes_for_the_belt_below() {
+        let at = &[(AT, TUNNEL), (BELOW, START)];
+        blocks(
+            at,
+            "glue::logistics::handlers::hopper_tests::an_andesite_tunnel_gives_and_takes_for_the_belt_below",
+            |s| {
+                let iron = s.stack(IRON, 5);
+                assert_eq!(moved(s, None, &iron, true, true), None, "no belt yet");
+                with_world(|w| {
+                    let mut item = Item::new(IRON, 5, 0, false);
+                    item.position = 0.5;
+                    let belt = create_engine::world::Belt {
+                        chain: vec![BELOW, [1, 63, 0]],
+                        segment: create_engine::belt::Segment {
+                            facing: Dir::East,
+                            slope: create_engine::belt::Slope::Horizontal,
+                            part: create_engine::belt::Part::Start,
+                        },
+                        items: Inventory::fresh(vec![item]),
+                        passengers: Default::default(),
+                    };
+                    w.dims[0].belt_of.insert(BELOW, BELOW);
+                    w.dims[0].belts.insert(BELOW, belt);
+                });
+                for side in SIDES {
+                    assert_eq!(moved(s, side, &iron, false, false), Some(5), "{side:?}");
+                }
+                assert_eq!(moved(s, None, &iron, false, true), Some(5));
+                assert_eq!(moved(s, None, &iron, false, true), Some(0));
             },
         );
     }

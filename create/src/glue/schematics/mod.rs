@@ -2588,6 +2588,15 @@ impl CannonShown {
     }
 }
 
+/// The cannon at `pos` came with `nbt`: what its open screen shows.
+fn cannon_told(host: &dyn Host, pos: [i32; 3], nbt: &Compound) {
+    CANNON_SHOWN.with_borrow_mut(|shown| {
+        if let Some(s) = shown.as_mut().filter(|s| s.pos == pos) {
+            s.take(host, nbt);
+        }
+    });
+}
+
 /// What the screen of the cannon at `pos` shows, as this client was told: `screens::cannon_data`
 /// and the item it waits for.
 fn cannon_shown(host: &dyn ClientHost, pos: Option<[i32; 3]>) -> (Vec<i32>, Option<ItemStack>) {
@@ -2842,13 +2851,9 @@ impl BlockEntityPart for SchematicEntity {
         &self,
         event: &mut crate::platform::BlockEntityDataReceivedEvent<'_>,
     ) {
-        event.subject.with_view(|v| {
-            CANNON_SHOWN.with_borrow_mut(|shown| {
-                if let Some(s) = shown.as_mut().filter(|s| s.pos == v.position()) {
-                    s.take(event.subject.host(), v.nbt());
-                }
-            });
-        });
+        event
+            .subject
+            .with_view(|v| cannon_told(event.subject.host(), v.position(), v.nbt()));
     }
 
     fn block_entity_on_load(&self, event: &mut BlockEntityOnLoadEvent<'_>) {
@@ -6057,6 +6062,105 @@ mod hardening_tests {
                     assert_eq!(told.unwrap().get(&shots::FLIGHTS.into()), Some(&flights));
                     let none = Some(&Tag::String("".into()));
                     assert_eq!(s.entity_data[&pos].get(&MISSING.into()), none);
+                });
+            },
+        );
+    }
+
+    /// The open screen shows what is told of its cannon, and of no other.
+    #[test]
+    fn an_open_cannon_screen_shows_what_its_cannon_tells() {
+        use crate::glue::interaction::TestClient;
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        isolated_assembly(
+            "glue::schematics::hardening_tests::an_open_cannon_screen_shows_what_its_cannon_tells",
+            || {
+                let (mut s, _) = TestServer::with_extra_states_and_items(
+                    &[(CANNON, 0)],
+                    &["minecraft:dirt", "minecraft:stone"],
+                    crate::glue::kinetics::register_kinetics,
+                );
+                let pos = [0, 64, 0];
+                let told = |n: i32, item: &str| {
+                    let stack =
+                        Tag::compound([("id", Tag::String(item.into())), ("count", Tag::Int(1))]);
+                    nbt(&[(SCREEN, Tag::IntArray(vec![n])), (MISSING, stack)])
+                };
+                let kind = crate::glue::kinetics::kind().unwrap();
+                s.with_entity(pos, CANNON, kind, told(1, "minecraft:stone"));
+                s.join(1);
+                let client = TestClient {
+                    player: crate::glue::player_of(&s, 1).unwrap(),
+                    server: s,
+                    head: None,
+                    main_hand: None,
+                    target: None,
+                };
+                let shown = || {
+                    let (data, missing) = cannon_shown(&client, Some(pos));
+                    (data, missing.map(|m| m.item().name(&client)))
+                };
+                let of = |n, item: &str| (vec![n], Some(item.to_owned()));
+                assert_eq!(shown(), of(1, "minecraft:stone"));
+                cannon_told(&client, [1, 64, 0], &told(2, "minecraft:dirt"));
+                assert_eq!(shown(), of(1, "minecraft:stone"), "another cannon's");
+                cannon_told(&client, pos, &told(3, "minecraft:dirt"));
+                assert_eq!(shown(), of(3, "minecraft:dirt"));
+            },
+        );
+    }
+
+    /// `SchematicPlacePacket.handle`: a banner of a file written by an older game is named as
+    /// this one names it.
+    #[test]
+    fn a_creative_print_brings_an_old_banner_up_to_date() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        const BANNER: &str = "minecraft:white_banner[rotation=0]";
+        isolated_assembly(
+            "glue::schematics::hardening_tests::a_creative_print_brings_an_old_banner_up_to_date",
+            || {
+                let (mut s, world) = TestServer::with_extra_states_and_items(
+                    &[(BANNER, 0)],
+                    &["minecraft:white_banner", SCHEMATIC],
+                    |r| {
+                        crate::glue::kinetics::register_kinetics(r);
+                        r.block_key("minecraft:white_banner");
+                    },
+                );
+                for tag in ["minecraft:banners", "create:safe_nbt"] {
+                    s.tag_block(tag, "minecraft:white_banner");
+                }
+                let name = sch::Nbt::String("\"Old\"".into());
+                let old = Structure {
+                    data_version: Some(3955),
+                    size: [1, 1, 1],
+                    palette: vec![palette_state(BANNER)],
+                    blocks: vec![sch::BlockInfo {
+                        pos: [0; 3],
+                        state: 0,
+                        nbt: Some(sch::Nbt::compound([("CustomName", name)])),
+                    }],
+                    entities: Vec::new(),
+                };
+                let bytes = body::encode_structure(&old).unwrap();
+                let file = body::Uploaded::new("Alex", "flag.nbt").unwrap();
+                body::store_upload(&s, file, sch::SchematicUpload::Table, &bytes).unwrap();
+                crate::glue::world::with_test_world(world, || {
+                    let at = [10, 70, 10];
+                    s.join(1);
+                    s.set_game_mode(1, crate::platform::GameMode::Creative);
+                    let player = crate::glue::player_of(&s, 1).unwrap();
+                    let mut stack = packages::body::new_stack(&s, SCHEMATIC, 1).unwrap();
+                    let mut data = SchematicData::written("flag.nbt", "Alex", [1; 3]);
+                    (data.deployed, data.anchor) = (Some(true), Some(at));
+                    body::set_schematic_data(&mut stack, &data);
+                    player.set_inventory_slot(&mut s, 3, Some(stack)).unwrap();
+                    s.keep_entities_of_same_block = true;
+                    s.entity_block(BANNER, crate::glue::kinetics::kind().unwrap());
+                    super::printed(&mut s, player, &[3]);
+                    assert_eq!(s.blocks.get(&at), Some(&s.state(BANNER)));
+                    let name = s.entity_data[&at].get(&"CustomName".into());
+                    assert_eq!(name, Some(&Tag::String("Old".into())));
                 });
             },
         );

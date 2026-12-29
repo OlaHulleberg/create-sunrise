@@ -137,6 +137,8 @@ pub(in crate::glue) mod tests {
     const COG: &str = "create:cogwheel[axis=x,waterlogged=false]";
     const POS: [i32; 3] = [0, 64, 0];
     const BESIDE: [i32; 3] = [0, 65, 0];
+    /// Set to this, the pump's mod answers no number.
+    const BROKEN: i32 = 13;
     pub(in crate::glue) static KIND: OnceLock<BlockEntityTypeKey> = OnceLock::new();
 
     /// The cogwheel and every state of Create's pump and the electric one, each numbered in its
@@ -172,10 +174,18 @@ pub(in crate::glue) mod tests {
         if q.property("powered") == Some("true") {
             return 0.0;
         }
-        setting().value_in(q.data) as f32
+        match setting().value_in(q.data) {
+            BROKEN => f32::NAN,
+            rpm => rpm as f32,
+        }
     }
 
     pub(in crate::glue) fn register(r: &mut dyn Registrar) {
+        let kind = register_pump(r);
+        register_scroll_value(r, "mymod:electric_pump", &kind, setting()).unwrap();
+    }
+
+    fn register_pump(r: &mut dyn Registrar) -> BlockEntityTypeKey {
         crate::glue::kinetics::register_kinetics(r);
         let kind = (r.block_entity_type("mymod:electric_pump"))
             .blocks(&["mymod:electric_pump"])
@@ -184,7 +194,7 @@ pub(in crate::glue) mod tests {
         let options = AliasOptions::new().with_own_speed(speed);
         let pump = "create:mechanical_pump";
         acts_as_with(r, "mymod:electric_pump", &kind, pump, options).unwrap();
-        register_scroll_value(r, "mymod:electric_pump", &kind, setting()).unwrap();
+        kind
     }
 
     fn speeds() -> (Option<f32>, Option<f32>) {
@@ -221,6 +231,12 @@ pub(in crate::glue) mod tests {
                     assert_eq!(speeds().0, Some(128.0));
                     assert!(refresh(&s, level, POS));
                     assert_eq!(speeds(), (Some(64.0), Some(0.0)));
+                    // A structure put it back with its data.
+                    for (set, turns) in [(BROKEN, 0.0), (64, 64.0)] {
+                        entity.replace_data(&mut s, rpm(set)).unwrap();
+                        crate::glue::addon_parts::data_replaced(&s, level, POS);
+                        assert_eq!(speeds(), (Some(turns), Some(0.0)), "{set}");
+                    }
 
                     // A state change asks by itself.
                     place(&mut s, POS, OFF);
@@ -374,6 +390,43 @@ pub(in crate::glue) mod tests {
                         })
                     );
                 });
+            },
+        );
+    }
+
+    /// `IRotate.hideStressImpact`: goggles tell the stress of Create's pump and none of it.
+    #[test]
+    fn goggles_tell_no_stress_of_it() {
+        use crate::glue::interaction::{TestClient, block_target, tells};
+        use crate::platform::{Identifier, ItemStack};
+        isolated_assembly(
+            "glue::own_speed::tests::goggles_tell_no_stress_of_it",
+            || {
+                let items = ["create:goggles"];
+                let told = [PUMP, CREATE_S].map(|pump| {
+                    let (mut s, _) =
+                        TestServer::with_extra_states_and_items(&states(), &items, |r| {
+                            // No setting: its box would hide what goggles tell.
+                            register_pump(r);
+                            let _ = crate::api::goggles::add_wearing_item("create:goggles");
+                        });
+                    s.join(1);
+                    let data = Compound::from([(
+                        crate::glue::kinetics::THEORY.into(),
+                        Tag::Float(32.0f32.to_bits()),
+                    )]);
+                    s.with_entity(POS, pump, *KIND.get().unwrap(), data);
+                    let goggles = Identifier::parse("create:goggles").unwrap();
+                    let client = TestClient {
+                        player: crate::glue::player_of(&s, 1).unwrap(),
+                        head: Some(ItemStack::of(s.item_key(&goggles).unwrap())),
+                        main_hand: None,
+                        target: Some(block_target(POS, s.state(pump))),
+                        server: s,
+                    };
+                    tells(&client)
+                });
+                assert_eq!(told, [false, true]);
             },
         );
     }

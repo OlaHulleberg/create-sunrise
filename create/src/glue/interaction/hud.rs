@@ -1416,6 +1416,11 @@ pub(super) mod tests {
             .is_some_and(|s| s.item().id(q.host()) == Some("minecraft:compass"))
     }
 
+    /// Whether anything stands beside the crosshair.
+    pub(in crate::glue) fn tells(client: &TestClient) -> bool {
+        collect_overlay(client, &|s| s.len() as f32).is_some()
+    }
+
     pub(in crate::glue) fn block_target(
         pos: [i32; 3],
         state: crate::platform::BlockState,

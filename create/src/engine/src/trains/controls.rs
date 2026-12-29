@@ -267,6 +267,20 @@ mod tests {
         assert!(Railway::default().drive(9, Manual::default()).is_none());
     }
 
+    /// `Navigation.cancelNavigation` clears `train.reservedSignalBlocks`.
+    #[test]
+    fn a_train_taken_over_holds_no_section_of_its_way() {
+        let (mut r, schedule) = to_far();
+        let id = r.trains[0].id;
+        r.trains[0].set_schedule(schedule, false);
+        let far = r.net.stations.iter().position(|s| s.0 == at([500, 64, 1]));
+        assert!(r.navigate(0, &[far.unwrap()]));
+        r.trains[0].train.reserved.push(at([100, 64, 0]));
+        assert!(r.start_controlling(id));
+        assert!(r.trains[0].train.nav.is_none());
+        assert!(r.trains[0].train.reserved.is_empty());
+    }
+
     #[test]
     fn left_and_right_are_the_driver_s_whichever_end_of_the_train_leads() {
         use crate::train_controls::{Driving, FORWARD, LEFT, RIGHT};

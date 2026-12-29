@@ -720,7 +720,7 @@ pub(crate) fn drop_drained(lv: &mut ServerLevel<'_>) -> bool {
 }
 
 /// What emptying one of a stack of `count` coming in gives: a drain takes such a stack one by one.
-fn taken_singly(
+pub(crate) fn taken_singly(
     lv: &mut ServerLevel<'_>,
     item: &str,
     count: u8,
