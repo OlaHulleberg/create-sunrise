@@ -2861,11 +2861,20 @@ impl Displays {
         }
     }
 
-    /// `DisplayTarget.reserve` (line 0 is never reserved).
-    pub fn reserve(&mut self, target: [i32; 3], line: i32, link: [i32; 3]) {
-        if line != 0 {
-            self.reserved.insert((target, line), link);
-        }
+    /// `DisplayTarget.reserve` (line 0 is never reserved). True when that is news to save with the
+    /// target.
+    pub fn reserve(&mut self, target: [i32; 3], line: i32, link: [i32; 3]) -> bool {
+        line != 0 && self.reserved.insert((target, line), link) != Some(link)
+    }
+
+    /// The lines reserved at the targets of a column, to save with it: (target, line, link).
+    pub fn reserved_in(&self, cx: i32, cz: i32) -> Vec<([i32; 3], i32, [i32; 3])> {
+        let mut out: Vec<_> = (self.reserved.iter())
+            .filter(|((p, _), _)| (p[0] >> 4, p[2] >> 4) == (cx, cz))
+            .map(|((target, line), link)| (*target, *line, *link))
+            .collect();
+        out.sort_unstable();
+        out
     }
 
     /// Forgets a column (`chunk_unload`).
@@ -4711,9 +4720,12 @@ mod tests {
         let mut d = Displays::default();
         let (board, a, b) = ([0, 0, 0], [5, 0, 0], [6, 0, 0]);
         // Line 0 is never reserved; line 1 by link `b` while it is a link.
-        d.reserve(board, 0, a);
+        assert!(!d.reserve(board, 0, a));
         assert!(d.reserved.is_empty());
-        d.reserve(board, 1, b);
+        assert!(d.reserve(board, 1, b));
+        assert!(!d.reserve(board, 1, b), "saved already");
+        assert_eq!(d.reserved_in(board[0] >> 4, board[2] >> 4), [(board, 1, b)]);
+        assert!(d.reserved_in((board[0] >> 4) + 1, board[2] >> 4).is_empty());
         assert!(d.is_reserved(board, 1, a, |_| true));
         assert!(!d.is_reserved(board, 1, b, |_| true), "not for itself");
         assert!(
