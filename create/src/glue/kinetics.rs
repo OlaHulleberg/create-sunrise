@@ -1608,24 +1608,23 @@ pub(in crate::glue) fn publish_saved(lv: &mut ServerLevel<'_>) {
         }
     }
     let changed = with_world(|w| w.take_kinetic_changes(dim)).unwrap_or_default();
+    let mut written = Vec::with_capacity(changed.len());
     for pos in changed {
-        if states::any_alias() && !alias_entity_kept(lv, pos, lv.host.block_entity(lv.level, pos)) {
+        let entity = lv.host.block_entity(lv.level, pos);
+        if states::any_alias() && !alias_entity_kept(lv, pos, entity) {
             continue;
         }
+        let Some((entity, mut data)) = entity.and_then(|e| Some((e, e.data(&*lv.host)?))) else {
+            continue;
+        };
         for (key, value) in saved_fields(dim, pos) {
-            match value {
-                Tag::Compound(value) => {
-                    lv.write_entity_field(pos, key, value);
-                }
-                value => {
-                    if let Some(entity) = lv.host.block_entity(lv.level, pos) {
-                        let data = Compound::from([(key.into(), value)]);
-                        let _ = entity.merge_data(&mut *lv.host, data);
-                    }
-                }
-            }
+            data.insert(key.into(), value);
+        }
+        if entity.replace_data(&mut *lv.host, data).is_ok() {
+            written.push(pos);
         }
     }
+    with_world(|w| w.kinetic_written(dim, &written));
     CAME.with_borrow_mut(|c| {
         if let Some(c) = c.get_mut(dim) {
             *c = HashMap::new();

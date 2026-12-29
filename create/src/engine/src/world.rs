@@ -6298,13 +6298,14 @@ impl CreateWorld {
         records
     }
 
-    /// The kinetic parts whose block entities have fields to write: a part that came in and is as
-    /// it was saved has none, unless its block keeps more than the part.
+    /// The kinetic parts whose block entities have fields to write: one that holds what the part has
+    /// now gets none, unless its block keeps more than the part. The caller tells which it wrote
+    /// ([`CreateWorld::kinetic_written`]).
     pub fn take_kinetic_changes(&mut self, dim: usize) -> std::collections::HashSet<[i32; 3]> {
         let k = &mut self.dims[dim].kinetics;
-        let (mut changed, unchanged) = (k.take_saved_changes(), k.take_unchanged());
+        let mut changed = k.take_saved_changes();
         changed.retain(|p| {
-            !unchanged.contains(p)
+            !self.dims[dim].kinetics.is_held(*p)
                 || matches!(
                     self.block_at(dim, *p),
                     Some(Block::WaterWheel | Block::LargeWaterWheel | Block::PoweredShaft)
@@ -6315,11 +6316,18 @@ impl CreateWorld {
         changed
     }
 
+    /// The block entities at `written` hold what their parts have now.
+    pub fn kinetic_written(&mut self, dim: usize, written: &[[i32; 3]]) {
+        for pos in written {
+            self.dims[dim].kinetics.note_held(*pos);
+        }
+    }
+
     /// The block entity at `pos` was given data the world did not read.
     pub fn data_given(&mut self, dim: usize, pos: [i32; 3]) {
         if let Some(d) = self.dims.get_mut(dim) {
             d.belt_written.remove(&pos);
-            d.kinetics.forget_restored(pos);
+            d.kinetics.forget_held(pos);
         }
     }
 
@@ -17652,6 +17660,66 @@ mod tests {
         // Its flow score is no part of the kinetic state, so it is written though that is as saved.
         assert_eq!(reloaded, saved);
         assert!(w.take_kinetic_changes(0).contains(&wheel));
+    }
+
+    #[test]
+    fn a_line_that_comes_back_a_column_at_a_time_writes_nothing_it_holds() {
+        let names: Vec<(&str, Vec<(&str, &str)>)> = vec![
+            ("create:creative_motor", vec![("facing", "east")]),
+            ("create:shaft", vec![("axis", "x")]),
+        ];
+        let mut w = near_columns_loaded(CreateWorld::new(StateTable::new(
+            10,
+            names.iter().map(|(n, p)| (*n, p.iter().copied())),
+        )));
+        let line = |x: i32| ([x, 8, 0], if x == 0 { 10 } else { 11 });
+        for (pos, state) in (0..24).map(line) {
+            w.block_changed(0, pos, 0, state);
+        }
+        let tick = |w: &mut CreateWorld| {
+            w.tick(0, &mut Vec::new());
+            let changed: Vec<_> = w.take_kinetic_changes(0).into_iter().collect();
+            w.kinetic_written(0, &changed);
+            changed
+        };
+        assert_eq!(tick(&mut w).len(), 24);
+        (0..4).for_each(|_| _ = tick(&mut w));
+        let saved: Vec<_> = (0..24)
+            .map(|x| w.dims[0].kinetics.saved_state(line(x).0).unwrap())
+            .collect();
+        assert!(
+            saved
+                .iter()
+                .all(|s| s.network.is_some_and(|n| n.size == 24))
+        );
+        for column in 0..2 {
+            w.column_unloaded(0, column, 0);
+        }
+        tick(&mut w);
+        for column in 0..2 {
+            w.column_loaded(0, column, 0);
+            for (pos, state) in (column * 16..(column * 16 + 16).min(24)).map(line) {
+                w.block_loaded(0, pos, state);
+                assert!(
+                    w.dims[0]
+                        .kinetics
+                        .restore_state(pos, saved[pos[0] as usize])
+                );
+            }
+            for _ in 0..3 {
+                assert_eq!(tick(&mut w), <[[i32; 3]; 0]>::default());
+            }
+        }
+        assert!(
+            (0..24).all(|x| w.dims[0].kinetics.saved_state(line(x).0) == Some(saved[x as usize]))
+        );
+        // What does change is written, and what was written is known.
+        w.block_changed(0, line(20).0, 11, 0);
+        assert!(!tick(&mut w).is_empty());
+        w.data_given(0, line(3).0);
+        w.dims[0].kinetics.mark_saved_changed(line(3).0);
+        w.dims[0].kinetics.mark_saved_changed(line(4).0);
+        assert_eq!(tick(&mut w), [line(3).0]);
     }
 
     #[test]
