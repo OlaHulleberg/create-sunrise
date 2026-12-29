@@ -155,7 +155,7 @@ pub(crate) fn draw(host: &dyn ClientHost, pos: [i32; 3], draw: &mut dyn BlockEnt
         .and_then(|state| super::super::client_state(host, state))
         .and_then(|(_, info)| info.facing);
     let diode = matches!(block, B::PulseRepeater | B::PulseExtender | B::PulseTimer);
-    let Some(value) = super::board::seen(pos) else {
+    let Some(value) = super::board::seen(host, pos) else {
         return;
     };
     let degrees = host
@@ -291,7 +291,7 @@ pub(super) fn addon_values(
     let Some(box_) = super::addon_settings::client_box_on_side(host, pos, side, wrench) else {
         return;
     };
-    let Some(value) = super::board::seen(pos) else {
+    let Some(value) = super::board::seen(host, pos) else {
         return;
     };
     let Some(frame) = super::hud::BoxFrame::of(host, pos, side, box_.slot, box_.scale) else {

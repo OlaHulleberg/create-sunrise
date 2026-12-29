@@ -516,6 +516,8 @@ pub(in crate::glue) struct TestServer {
     /// A transaction is handed this server instead of the SDK fake, and puts back the fake's
     /// players, level and attachments and [`Self::entity_data`] when it aborts.
     pub(in crate::glue) whole_transactions: bool,
+    /// Items are named by a key, and a client reads each key as itself.
+    pub(in crate::glue) keyed_names: bool,
     /// The fuel of the furnace carts; None refuses a new one.
     pub(in crate::glue) furnace_fuel: Option<i32>,
     /// A write of another state of the same block keeps its block entity and data, as the game
@@ -783,6 +785,7 @@ impl TestServer {
             hidden_entities: HashSet::new(),
             set_changed: Vec::new(),
             resent: Vec::new(),
+            keyed_names: false,
             whole_transactions: false,
             furnace_fuel: None,
             keep_entities_of_same_block: false,
@@ -3300,7 +3303,12 @@ impl ItemsHost for TestServer {
         stack: &ItemStack,
     ) -> Result<crate::platform::Text, crate::platform::TextFormError> {
         use crate::glue::names::Named as _;
-        Ok(crate::platform::Text::literal(stack.item().name(self)))
+        let id = stack.item().name(self);
+        if self.keyed_names {
+            let key = format!("item.{}", id.replace(':', "."));
+            return Ok(crate::platform::Text::translate(key, Vec::new()));
+        }
+        Ok(crate::platform::Text::literal(id))
     }
 
     fn creative_tabs(
@@ -4058,8 +4066,8 @@ impl crate::platform::prelude::PayloadsClientHost for TestServer {
 
 /// Its client has no language: a text shows its key.
 impl crate::platform::prelude::ConfigClientHost for TestServer {
-    fn translate(&self, _: &str) -> Option<String> {
-        None
+    fn translate(&self, key: &str) -> Option<String> {
+        self.keyed_names.then(|| key.to_owned())
     }
 }
 
@@ -5287,6 +5295,10 @@ impl PlayerModesBackend for TestServer {
     fn player_may_build(&self, player: PlayerRef) -> Option<bool> {
         let mode = PlayerModesBackend::player_game_mode(&self.fake, player);
         Some(mode != Some(crate::platform::GameMode::Adventure))
+    }
+
+    fn player_can_use_game_master_blocks(&self, _: PlayerRef) -> Option<bool> {
+        Some(false)
     }
 
     fn player_is_secondary_use_active(&self, _: PlayerRef) -> Option<bool> {

@@ -177,6 +177,75 @@ pub(crate) fn empty(
     })
 }
 
+/// `GenericItemFilling.canItemBeFilled` of one of `stack`: a tank of it has room.
+pub(crate) fn has_room(host: &mut dyn ServerHost, stack: &ItemStack) -> bool {
+    let id = items::id_of(&*host, stack);
+    fillable(&id)
+        && ask(host, &id, stack.clone(), |host, _, handler| {
+            handler.is_some_and(|h| {
+                (0..h.size(host)).any(|i| h.amount(host, i) < h.capacity(host, i, None))
+            })
+        }) == Some(true)
+}
+
+/// Whether item `id` is one a handler fills: Create fills buckets itself, and never a milk bucket.
+fn fillable(id: &str) -> bool {
+    !matches!(id, "minecraft:bucket" | "minecraft:milk_bucket") && has_handler(id)
+}
+
+/// `GenericItemFilling.getRequiredAmountForItem` of one of `stack`, which stays as it is: how much
+/// of the `available` `fluid` it takes. None when it takes none.
+pub(crate) fn takes(
+    host: &mut dyn ServerHost,
+    stack: &ItemStack,
+    fluid: Fluid,
+    available: u32,
+) -> Option<u32> {
+    let id = items::id_of(&*host, stack);
+    if !fillable(&id) {
+        return None;
+    }
+    ask(host, &id, stack.clone(), |host, tx, handler| {
+        put(host, tx, handler, fluid, available.min(i32::MAX as u32))
+    })?
+}
+
+/// `GenericItemFilling.fillItem` of one of `stack`, which itself stays as it is: what it is with
+/// `amount` of `fluid` in it (nothing, if filling uses it up). None when it doesn't take just that.
+pub(crate) fn fill(
+    host: &mut dyn ServerHost,
+    stack: &ItemStack,
+    fluid: Fluid,
+    amount: u32,
+) -> Option<Option<ItemStack>> {
+    let id = items::id_of(&*host, stack);
+    let one = items::with_count(stack, 1)?;
+    let filled = host.scratch_slots(one, |host, tx, place| {
+        let took = with_handler(host, tx, place, &id, |host, tx, handler| {
+            put(host, tx, handler, fluid, amount)
+        });
+        if took.flatten() == Some(amount) {
+            Ok(())
+        } else {
+            Err(())
+        }
+    });
+    let ((), (first, second)) = filled.ok()?;
+    Some(first.or(second))
+}
+
+fn put(
+    host: &mut dyn ServerHost,
+    tx: &TransactionContext,
+    handler: Handler<'_>,
+    fluid: Fluid,
+    amount: u32,
+) -> Option<u32> {
+    let resource = FluidResource::of(&super::handler::stack_of(&*host, fluid, amount)?);
+    let took = handler?.insert(host, tx, &resource, amount).ok()?;
+    (took > 0).then_some(took)
+}
+
 #[cfg(test)]
 pub(in crate::glue) mod tests {
     use super::*;
@@ -194,7 +263,7 @@ pub(in crate::glue) mod tests {
     const FLASK: &str = "tankprobe:flask";
     const FULL_FLASK: &str = "tankprobe:full_flask";
     const POUCH: &str = "tankprobe:pouch";
-    const BOMB: &str = "tankprobe:bomb";
+    pub(in crate::glue) const BOMB: &str = "tankprobe:bomb";
     /// A block's item with a tank.
     const CASK: &str = "minecraft:stone";
     const DRAIN: &str = "create:item_drain";
@@ -224,12 +293,15 @@ pub(in crate::glue) mod tests {
         }
         fn insert_at(
             &self,
-            _: &mut dyn ServerHost,
+            host: &mut dyn ServerHost,
             _: &TransactionContext,
             _: usize,
             _: &FluidResource,
             _: u32,
         ) -> Result<u32, TransactionError<Overanswered>> {
+            let is = self.0.resource(host).unwrap();
+            let bomb = is.as_stack().item().name(&*host) == BOMB;
+            assert!(!bomb, "the bomb went off");
             Ok(0)
         }
         fn extract_at(

@@ -86,9 +86,9 @@ use std::collections::HashMap;
 pub use client::animated;
 #[cfg(test)]
 pub(crate) use machines::drop_drained;
-pub(crate) use machines::insert_into_drain_sim;
 #[cfg(test)]
 pub(crate) use machines::tick_drain;
+pub(crate) use machines::{insert_into_drain_sim, taken_singly};
 
 /// Whether emptying `item` gives water (`GenericItemEmptying.emptyItem(..).getFluid()`): a
 /// water bucket, a water bottle.

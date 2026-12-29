@@ -140,7 +140,7 @@ impl Found {
     }
 }
 
-fn dir(side: Direction) -> Dir {
+pub(super) fn dir(side: Direction) -> Dir {
     Dir::ALL
         .into_iter()
         .find(|d| items::face(*d) == side)

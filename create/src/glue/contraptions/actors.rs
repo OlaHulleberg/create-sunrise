@@ -991,7 +991,7 @@ fn take_container(
     })
 }
 
-const POT: &str = "minecraft:decorated_pot";
+pub(super) const POT: &str = "minecraft:decorated_pot";
 
 fn is_pot(lv: &ServerLevel<'_>, pos: [i32; 3]) -> bool {
     lv.block_name(pos).as_deref() == Some(POT)

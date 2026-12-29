@@ -9,6 +9,31 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Spouts, hoppers, deployers' hands and blocks on structures (branch `fix/small-f1`), in game on Dev `814d486`
+
+Survival with 20 health and no effects, scenes built in creative and with commands; single player and a dedicated server with a joined client, main
+`af868a19` beside this branch with the same scripts. Items were counted on both.
+
+- **Other mods' fluid items (#1615)**, with a small test mod's canister, a flask that takes one amount only and an item that panics: under a spout, on a basin
+  and on a creative tank, single and three in a stack, empty, partly full, full and with another fluid. Main fills none, this branch all that have room, one
+  at a time, with nothing lost or doubled. A bucket and iron ingots are as before.
+- **The material checklist on a clipboard (#1615)** opened in English and German: main has the blocks in English in both, this branch in the reader's language.
+- **Hoppers (#1571)** over, west and north of 22 of Create's blocks, and a hopper under each. An item drain, an andesite tunnel and a stock ticker take from
+  them now, on main they don't. The other 19 are the same on both. A drain fed with water buckets, honey, canisters, iron and an item that panics empties
+  what it can and passes the rest on, all counted.
+- **A display link after `/data merge` (#1571)**: on main its sign stays blank, on this branch it shows the speed.
+- **A brass tunnel with the filter "holds lava" (#1571)** on the side a belt enters: three canisters of lava go through and three of water wait before it, on
+  both. The canisters had levels no filter had seen before.
+- **Deployers holding a dyed chestplate, a potion, a tipped arrow and an enchanted sword (#1235)**, given and taken back by hand: main draws the plain item,
+  this branch the item with its colour and glint. Each came back once.
+- **Nine blocks of the game on a piston (#1239)**: a decorated pot vanishes on main while it moves and stands now, without its patterns. A shelf and a campfire look
+  empty while they move, on both (API_GAPS). Chiseled bookshelf, brewing stand, lectern, sign, creeper head and chest look right on both. What they hold is
+  the same after landing.
+
+Each of the 2411 tests of `create` was run alone (#1281): seven needed another to run first, now none does.
+
+Not played: Create itself beside it, the clipboard's tip and the addon boxes of #1286 (tests only), a replaced sign's lines, train conditions with fluid items.
+
 ## Working blocks and bearings on moving structures (#1403, #1310, #1246, #1398, #1463, #1508, #1459), in game on Dev `814d486`
 
 Survival, 20 health, no damage resistance; scenes were built in creative. Main (`af868a19`) beside this branch with the
