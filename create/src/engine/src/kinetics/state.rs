@@ -112,4 +112,7 @@ pub struct SavedKineticState {
     pub source: Option<[i32; 3]>,
     pub network: Option<SavedNetwork>,
     pub needs_speed_update: bool,
+    /// Of a part that turns by one that isn't loaded, if it is known: the part that turns those in
+    /// turn, by way of all that aren't loaded, or none where they stand.
+    pub through: Option<Option<[i32; 3]>>,
 }

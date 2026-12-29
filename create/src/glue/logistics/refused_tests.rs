@@ -103,6 +103,7 @@ fn spin(pos: [i32; 3], speed: f32) {
         source: None,
         network: None,
         needs_speed_update: false,
+        through: None,
     };
     let set = with_world(|w| w.restore_kinetic_state(0, pos, saved));
     assert_eq!(set, Some(true));
