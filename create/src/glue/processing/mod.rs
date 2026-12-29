@@ -484,6 +484,7 @@ impl Subsystem for Processing {
             crusher::HEARD_KEY,
             millstone::HEARD_KEY,
             millstone::MILL_KEY,
+            deployer::HELD_KEY,
         ]
     }
 
