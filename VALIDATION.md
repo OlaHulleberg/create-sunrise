@@ -9,6 +9,40 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Large ghosts, engines, many belts (branch `fix/speed-f2`), in game on Dev `814d486`
+
+Speeds: single player, the player in creative or spectator, a software renderer, main beside this branch with the same scripts, run in turn, median of three runs (range of the
+runs). A build machine shared with others. Measured on earlier builds of the same changes; on the last one only the loading belts again, and 1,000 running belts right after it: 12.5 ms twice.
+
+| | Main | This branch |
+| --- | --- | --- |
+| Ghost of 50,000 blocks, a frame (without it: 4 to 11 ms) | 314 ms (150 to 318) | 8.1 ms (8.0 to 8.8) |
+| 250 steam engines without a shaft, a frame | 1.56 ms (1.49 to 1.81); 0.2.12: 0.79 (2 runs) | 0.83 ms (0.78 to 0.83) |
+| The same, a shaft at rest | 3.22 ms (3.21 to 3.26); 0.2.12: 1.52 | 1.54 ms (1.53 to 1.55) |
+| The same, a turning shaft | 3.47 ms (3.45 to 4.74); 0.2.12: 2.97 | 3.69 ms (3.43 to 4.39) |
+| 1,000 running belts of 64 blocks, a tick | 37 ms (36 to 43) | 14 ms (13 to 15) |
+| 100 and 4,000 such belts, a tick (one run) | 5.1 and 264 ms | 3.2 and 41 ms |
+| 1,000 belts loading together, server CPU time | 6.4 s (6.3 to 6.9) | 3.6 s (3.5 to 4.9) |
+| The longest tick of it | 1.99 s (1.95 to 2.42) | 1.92 s (1.80 to 3.13) |
+
+- **Belts loading**: main writes all 64,000 segments again two ticks after the first, about 0.8 s; this branch doesn't. The first load after the belts were built still
+  writes once (two more runs on the last build: longest tick 1.74 and 1.66 s, 3.2 and 3.1 s of server time): the saved size of the network is the one last told, as `KineticBlockEntity.networkSize`.
+- **Loose items (#1525)**: unchanged. 1,000 on 50 platforms take main 15.9 to 37 ms a tick; the 139 ms of the issue never came back. Asking for less of each item was tried, gave
+  nothing beyond the noise of the machine and was left out; the survival play below still had it in.
+- **Girders**: 0.92 ms a frame with 0.90 without on main, one run; 0.2.12 no faster.
+- **Pictures**, single player, same world seed: 29 of a ghost (from all sides, turned, mirrored, by night) and 12 of engines whose shaft comes, goes and is pushed away. They differ
+  from main's only in the clouds, a toast, specks on the swaying item in the hand (as between two runs of this branch) and the flicker of the real nixie tubes (as between two runs of main). On the server the same script's pictures were looked at. After three resource reloads the ghost is there as before.
+- **World data**: 100 small factories (belts, presses, millstones, clutches, gearshifts) stepped 1,400 ticks with the clock stopped: 3,000 block entities, three runs of main and two of
+  this branch. They differ only in what chance decides (crushing and milling yields, where an item lies on a depot, a seed that fell on one), and in the same places as
+  two runs of main.
+- **Survival with 20 health** (building in creative), single player and a dedicated server with a joined client, main and this branch: six belts over chunk borders with 60 diamonds, a
+  turning platform with 20 loose gold ingots, three engines. Counted, the game killed, opened and counted again: all there, all belts whole and turning, the ingots picked up by
+  walking over them. A world made by 0.2.12, opened here and then by 0.2.12 again, likewise.
+- **Unit tests**: two worlds changed alike at random, one of them walking every block entity in full, end the same after each tick (200 more seeds by hand); a line that loads a column
+  at a time writes nothing; pipes are walked in the order of all; an engine is drawn anew when its shaft comes, turns or goes; a ghost's faces are shaded and hidden as a block's.
+
+Not played: a real graphics card, more than one player.
+
 ## Leftovers of addon edge points (branch `fix/edge-point-leftovers`, #1238), in game on Dev `814d486`
 
 Played with a throwaway addon (not committed): a directional point that answers `None` while its `on` property is `false`, beside one
