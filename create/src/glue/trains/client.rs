@@ -757,6 +757,26 @@ pub(in crate::glue) mod tests {
         trains().insert(id, t);
     }
 
+    /// The bogeys of train `id`, which the client knows: its carriages' (`shapes`), each another
+    /// mod's with its block in the cell given, or one of Create's.
+    pub(in crate::glue) fn rides_on(id: u32, shapes: &[(u8, bool)], cells: &[Option<[i32; 3]>]) {
+        let mut trains = trains();
+        let t = trains.get_mut(&id).unwrap();
+        t.shapes = shapes.to_vec();
+        t.kinds = cells
+            .iter()
+            .map(|cell| {
+                Kind::of(&create_engine::trains::BogeyKind {
+                    radius: 0.5,
+                    spacing: 2.0,
+                    block: cell.map(|_| 0),
+                    cell: cell.unwrap_or_default(),
+                    look: None,
+                })
+            })
+            .collect();
+    }
+
     pub(in crate::glue) fn goes_on(id: u32) {
         let mut trains = trains();
         let t = trains.get_mut(&id).unwrap();
@@ -855,6 +875,37 @@ pub(in crate::glue) mod tests {
         t.roll_wheels();
         let stock = -(1.0 / BogeySize::Small.wheel_radius()).to_degrees();
         assert!((t.wheels[0][1] - t.wheels[0][0] - stock).abs() < 1e-9);
+    }
+
+    /// Told of the track ahead, a train stops by its bogeys' own wheel spacing, as the server's
+    /// (`Train.tick`, `CarriageBogey.type.getWheelPointSpacing`).
+    #[test]
+    fn a_train_told_of_its_way_stops_by_its_own_bogey_s_wheel_spacing() {
+        let mut way = 7u32.to_le_bytes().to_vec();
+        way.push(0);
+        way.extend_from_slice(&[0; 24]);
+        way.extend([50.0f32, 0.0, 0.0].iter().flat_map(|v| v.to_le_bytes()));
+        let way = Arc::new(Way::decode(&way).unwrap());
+        let stops = |spacing: f32| {
+            let mut t = train_with_bogey([1.0, 0.0, 0.0]);
+            t.kinds = vec![Kind::of(&create_engine::trains::BogeyKind {
+                radius: 0.5,
+                spacing,
+                block: Some(0),
+                cell: [0; 3],
+                look: None,
+            })];
+            t.way = Some(way.clone());
+            t.take_way();
+            assert!(t.course.is_some(), "it runs on its way");
+            let part = Some(Part::Bogey(0));
+            let pose = *t.bogeys[0].unwrap().1.pose();
+            Drawn::new(pose, 1000.0, on(t.course.as_ref(), part))
+                .at(0.0)
+                .at[0]
+        };
+        // Its anchor stands half the spacing short of the end.
+        assert!((stops(2.0) - stops(5.0) - 1.5).abs() < 1.0e-6);
     }
 
     /// A carriage on one bogey is heard and thrown from as that one, whichever is asked for.

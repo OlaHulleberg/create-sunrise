@@ -9,6 +9,27 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Trains on very close wheels (branch `fix/close-wheels`, #1266), in game on Dev `814d486`
+
+A train on another mod's bogey with its wheels 1/16 apart, the closest allowed, could land on the far side of its station when taken
+apart: it stops up to 0.04 past the middle of the station's track, and then its other end is the nearer one. It now lies the way its
+station assembles trains (`getAssemblyDirection`), as in Create. Played with a throwaway addon (not committed): one carriage, sent by
+schedule to a station that picked its track, some 40 to 70 blocks on. "Main" is `4605161c`.
+
+| The bogey's middle past the station's | Main, single player | This branch, single player | This branch, dedicated server and one client |
+| --- | --- | --- | --- |
+| more than 0.004 | 3 of 3 on the wrong side | 3 of 3 right | 2 of 2 right |
+| less than -0.004 | not played | 2 of 2 right | not played |
+| more than 0.004, the world closed and opened before it is taken apart | not played | right | not played |
+
+- **Still so:** a station that picked no track (placed by a command, or saved before stations kept their pick) has no way of its own, and
+  trains stop at it from either side. There such a train still lands by its nearer end: past the middle, on the wrong side (played).
+- **Tests** for what #1266 lists as untested: a bogey's block put back as a save is read, its cell not drawn in the carriage as well,
+  the client's course stopping by the bogey's own wheel spacing, the drawn state's name sent to clients, an unregistered style not drawn
+  by the default style's renderer, and only the wheels' loop taking the style's sound. Thirteen deliberate breaks each fail one test.
+
+Not played: a station along z; wheels 1/8 and 1/4 apart (an engine test covers both).
+
 ## Moving structures, last part (#1622, #1624, #1464, #1542, #1504, #1563), in game on Dev `814d486`
 
 Survival, 20 health, no damage resistance; scenes were built in creative. "Server" is a dedicated server with a joined client.

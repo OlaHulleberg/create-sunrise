@@ -253,17 +253,21 @@ fn station_track(dim: usize, pos: [i32; 3]) -> Option<([i32; 3], TrackShape, Opt
             dim,
             pos: target.track,
         })?;
-        if target.bezier.is_some() || !matches!(shape, TrackShape::Xo | TrackShape::Zo) {
-            return None;
-        }
-        let picked = r.targets.contains_key(&place).then(|| {
-            let a = along(shape);
-            let s = if target.front { 1 } else { -1 };
-            [a[0] * s, 0, a[2] * s]
-        });
+        let picked = way(target, shape)?;
+        let picked = r.targets.contains_key(&place).then_some(picked);
         Some((target.track, shape, picked))
     })
     .flatten()
+}
+
+/// `getAssemblyDirection` at `target` on a track of `shape`: the axis times the step; none on a
+/// curve or a track not straight along x or z.
+fn way(target: &create_engine::network::Target, shape: TrackShape) -> Option<[i32; 3]> {
+    if target.bezier.is_some() || !matches!(shape, TrackShape::Xo | TrackShape::Zo) {
+        return None;
+    }
+    let step = if target.front { 1 } else { -1 };
+    Some(along(shape).map(|v| v * step))
 }
 
 /// The unit along a straight track.
@@ -369,12 +373,16 @@ pub fn disassemble(lv: &mut ServerLevel<'_>, pos: [i32; 3], player: Option<Playe
         let id = r.present_train(place)?.id;
         let i = r.trains.iter().position(|t| t.id == id)?;
         let track = r.net.bound.get(&place)?.track;
+        // One with no pick has no way of its own: trains stop at it from either.
+        let picked = r.targets.get(&place);
+        let shape = r.tracks.get(&Place { dim, pos: track });
+        let way = picked.zip(shape).and_then(|(p, shape)| way(p, *shape));
         let g = &r.net.graph;
         let train = &r.trains[i].train;
         // Each carriage's front, for the quarter it lands turned by, and the cell its leading
         // bogey lands in, counted in whole blocks from the station's track
         // (`Train.disassemble`).
-        let cells = train.disassembly_cells(g, track);
+        let cells = train.disassembly_cells(g, track, way.map(|[x, _, z]| [x, z]));
         let heading = r.trains[i].heading;
         let lands: Vec<Landing> = (0..train.carriages.len())
             .map(|c| {
