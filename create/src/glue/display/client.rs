@@ -4,6 +4,7 @@
 //! through its block entity's draw context, a board's as world text in its alpha
 //! (`submit_boards`).
 
+use crate::glue::addon_calls::Role;
 use crate::glue::config;
 use crate::glue::kept::Kept;
 use crate::glue::pipelines::{Pose, Textured};
@@ -391,6 +392,71 @@ fn draw_nixie(
         return;
     };
     draw_nixie_text(host, draw, state, block, facing, &left, &right);
+}
+
+/// `DisplayLinkBlockItem.getSelectionBounds`: the box of the target at `pos` a link item outlines,
+/// a display board's or nixie row's whole or an addon target's own, and whether it is known: a
+/// board's size is told after its blocks.
+pub(super) fn target_bounds(
+    host: &dyn ClientHost,
+    pos: [i32; 3],
+) -> Option<(create_engine::outline::Corners, bool)> {
+    let shape = crate::glue::outline::block_bounds(host, pos);
+    let level = host.level(host.dimension())?;
+    let name = level.block_state(host, pos)?.block().id(host);
+    if let Some((name, target)) = name.and_then(|n| Some((n, crate::api::display::target_of(n)?))) {
+        let own = target
+            .bounds
+            .and_then(|bounds| Role::DisplayTarget.call(name, "bounds", || bounds(host, pos)))
+            .flatten()
+            .map(|b| (b.min, b.max))
+            .filter(|(min, max)| min.iter().chain(max).all(|v| v.is_finite()));
+        let block = pos.map(f64::from);
+        // One that gives none yet, or none any more, is asked again.
+        let known = target.bounds.is_none() || own.is_some();
+        let bounds = own.or(shape);
+        return Some((bounds.unwrap_or((block, block.map(|v| v + 1.0))), known));
+    }
+    let shape = shape?;
+    let block_at = |p| {
+        let state = level.block_state(host, p)?;
+        let (block, info) = client_state(host, state)?;
+        let property = move |key: &str| level.block_property(host, p, key).map(str::to_owned);
+        Some((block, info.facing?, info.waterlogged, property))
+    };
+    let (block, facing, ..) = match block_at(pos) {
+        Some(found) => found,
+        None => return Some((shape, true)),
+    };
+    if display::is_nixie(block) {
+        let row = display::walk_nixies(pos, |p| {
+            let (block, facing, waterlogged, property) = block_at(p)?;
+            display::is_nixie(block).then_some(())?;
+            Some(display::NixieState {
+                facing,
+                face: Face::read(&property("double_face")?)?,
+                waterlogged,
+            })
+        });
+        return Some((display::row_bounds(shape, pos, &row), true));
+    }
+    if block != Block::DisplayBoard {
+        return Some((shape, true));
+    }
+    let controller = display::controller_pos(pos, facing, |p| {
+        let (block, facing, waterlogged, property) = block_at(p)?;
+        (block == Block::DisplayBoard).then(|| display::BoardState {
+            facing,
+            up: property("up").as_deref() == Some("true"),
+            down: property("down").as_deref() == Some("true"),
+            waterlogged,
+        })
+    });
+    let whole = controller.and_then(|at| {
+        let size = DISPLAYS.with_borrow(|d| d.boards.get(&at).map(|b| [b.x_size, b.y_size]))?;
+        Some(display::board_bounds(shape, pos, at, facing, size))
+    });
+    Some((whole.unwrap_or(shape), whole.is_some()))
 }
 
 /// `NixieTubeBlockEntity.tick` on a client (`signalState`): the state of the train signal the

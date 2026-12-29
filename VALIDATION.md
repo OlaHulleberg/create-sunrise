@@ -90,6 +90,33 @@ in 8 of 32, on main in 7 of 16.
 Not played: a real connection between two machines, a train through a portal while frozen, and an elevator with other
 mods' floors.
 
+## Faults found by playing (branch `fix/played-first`), in game on Dev `814d486`
+
+Survival with 20 health, no damage resistance (building in creative), single player and a dedicated server with a joined client, real key
+presses, main (`91298913`, `585e801c`) beside this branch with the same scripts.
+
+- **A schedule goes on after somebody drove the train** (#1594): 10 of 10 in single player, 8 of 8 on a server, and 4 of 4 with one player driving and
+  another pressing the driver. Main: 0 of 3. A world of 0.2.12 with a train stuck that way (single player, one world each): it leaves by itself when
+  the driver had been pressed, or after one press.
+- **Wide curve onto an existing track** (#1545): 31 tracks shown, laid and taken; with exactly 31 it is laid, with 30 refused and none lost; plain
+  36 and 35. The tip on the hotbar shows the count and the bound key. Also an S bend, bare ground, sprint on R, "Toggle sprint", and paving over a gap (planks counted, single player).
+- **An addon's turning part on a structure** (#1041), with a test addon using `client::spin`: mechanical bearing and rope pulley in both modes;
+  windmill, clockwork, piston, gantry, train and minecart in single player. An addon calling `draw.spin` or `draw.keep` itself is still wrong (API_GAPS.md).
+- **Tanks filled by a command** (#1011), 1x1x1 to 3x3x8: the fluid shows at once, also after a change, from afar and after joining again. 200 resting
+  tanks: none drawn anew. Basin, drain and spout looked at in single player.
+- **The key over the schematic tools** (#1595): Left Alt, G, 5, left mouse button, not bound, and in German.
+- **A cannon waiting for a banner of 100 KB** (#1187): its open screen runs at 9.2 frames a second, main 4.1 (server: 9.1 and 5.4), and
+  looking at it costs under 1 ms a frame, main 18 to 25. Status, bar and item change while the screen is open, and a second cannon shows its own. Goggles still tell of shafts, belts, chain drives and crushing wheels, overstressed or not. A
+  creative print of 16,000 banners or clipboards, twice each: 1.0 and 1.7 s, main 1.1 and 2.0 s.
+
+**After review**: with the schedule resumed by somebody else, a train no longer drives on against the player at the controls. Two players on a
+server: before, it sped up while the driver held S; now they brake and back up, and it goes on once they let go. In Create the two pull against each
+other. And `client::still`, so that what an addon draws after its turning part rides along on a bearing. Also played in review: the schedule after a hand
+drive at a red signal, in a station's wait and under way (19 of 19 on a server); wide curves clicked with 150 ms delay (17 of 17, tracks counted);
+a boiler's needle; addon parts on a windmill, gantry, piston, train and cart on a server; tanks filled by pumps.
+
+Not played: Create itself beside it, and these last two changes in single player.
+
 ## Stack sizes, switches, engines, fluid items, F1 and languages (branch `fix/items-e2`), in game on Dev `814d486`
 
 Survival with 20 health and no effects, scenes built with commands; single player and a dedicated server with a joined client, main `e5eed314` beside
@@ -429,6 +456,29 @@ panics on a given value and one whose text does.
 
 Not played: switches on moving structures and in schematics with such a value.
 
+## A display link's outline round a whole board or nixie row (branch `fix/display-target-outline`), in game on Dev `814d486`
+
+Create outlines the whole target of the display link in hand (`DisplayTarget.getMultiblockBounds`); the port outlined
+the one block clicked.
+
+Single player, a display link selected on:
+
+- Boards three wide and two high facing each way, from a lower and an upper board: the whole board is outlined. A lone
+  board by itself; made two wide while selected it keeps the box it had, as Create does, and a new selection takes both.
+- Nixie tubes: rows of three on the floor along x and along z, and red ones up a wall: the whole row.
+- A sign and a stone: their own shape, as before.
+
+Dedicated server with a separate client: boards of two facings and a row of tubes, a board again after going 1000 blocks
+away, and with the item still in hand after a server restart and a rejoin: outlined whole each time.
+
+**After review** (branch `fix/outline-size`): in single player a board's size can be told a moment after its blocks, and the outline then stayed on one
+block, in 4 of 35 returns from the nether with the link in hand (0 of 70 on a server). Now the box is kept once the size is known: 30 of 30
+in single player, the size late in 4 of them, and 60 of 60 on a server, half with 150 ms delay. Played in survival. Main, played beside it in single
+player, outlines one block. Also played: tubes on the ceiling, mixed colours and waterlogged, boards at one place in two dimensions, an
+addon's block that acts as Create's board.
+
+Not played: boards or tubes on a contraption.
+
 ## Addon API: item attributes (branch `feat/api-item-attributes`), in game on Dev `814d486`
 
 An addon's attributes in Create's attribute filter (`ItemAttributeType`, `ItemAttribute`). Played on main `4c79d5b` with a throwaway addon
@@ -505,6 +555,54 @@ portal, and `kill -9` with a train on the border.
 
 Not played: driving with these fixes in single player, `/reload`, a second world in one session.
 
+## Lines a display link reserves, kept over a reload (branch `fix/display-reserved-lines`), in game on Dev `814d486`
+
+Where two display links share a sign, lectern or display board, the later line is its link's own
+(`DisplayTarget.reserve`). The port saved that with the link, and only when something else in its chunk changed. It is
+saved with the target's chunk now, as Java keeps it in the target.
+
+Played with a build that has the addon display branch on top (`feat/api-display-target-lines`), whose probe source gives
+three lines. Each time a link writes from line 1 and another from line 2:
+
+- Before the fix, in single player: after reopening the world the first link's first refresh wrote lines 2 and 3 of an
+  addon board, and with the second link's chunk unloaded those of an oak sign (`a8 b8 c8`, `c300` left).
+- With it, reopened in single player and restarted on a dedicated server with a separate client: the sign keeps
+  `a8 a300 b300 c300` from the first refresh on, with the link that wrote the last three 300 blocks away and never
+  loaded. The addon board too.
+- A display board two high at 64 RPM, on the dedicated server: `a16 a18 b18 c18` before and after the restart; with the
+  second link broken the first takes the lines (`a16 b16 c16`).
+
+**After review** (branch `fix/freed-lines`): with the second link broken the first takes its lines, but the target wasn't saved anew. After a restart a
+new link on the old one's place, showing on another sign, then kept the first from those lines for good. Now a freed line is saved as freed;
+played before and after in survival, single player and a server with a joined client. Also played: a lectern, the game killed after a save, 10
+times away and back (17 of 17 in both modes), a world of 0.2.12 with either chunk loading first, and back to 0.2.12.
+
+Not played: links and targets on contraptions, a board that grows.
+
+## Addon API: a part's sequence (branch `feat/api-sequence-context`), in game on Dev `814d486`
+
+`KineticPart::with_sequence` gives what a part drives how far to go, as a valve handle and a sequenced gearshift do
+(`SequenceContext.fromGearshift`). A probe's handle (not committed) turns for the ticks its turn takes and 2 more, as Create's valve
+handle does; a second one turns as long without a sequence. In single player and on a dedicated server with a separate client:
+
+- **Angle:** a turn of 45 degrees at 32 RPM leaves a mechanical bearing at 45.0, and at 67.0 without a sequence. Through a large
+  cogwheel onto a small one it is 90.0. A turn of no degrees moves nothing. In single player also 30 degrees back at 16 RPM, to 15.0,
+  and beside them Create's copper valve handle: 45.0 a click.
+- **Distance:** a rope pulley, a mechanical piston and a gantry carriage each go 2 blocks, and the 2 back.
+- **In the middle of a turn:** 170 degrees at 2 RPM, 80 at 1 RPM through the cogwheels, and the 2 blocks at 8 RPM, the world
+  reopened or the server restarted on the way: each ends where it should (170.0 further, 160.0, 2 blocks). In single player also with
+  the chunks unloaded on the way, and on the server killed after a save (100.0 back).
+- **Changed on the way** (single player): a turn of 90 degrees made one of 20 in its middle keeps to its 90; the handle stopped it at 77.
+
+Not played: an elevator, an overstressed turn, a handle on a contraption.
+
+**After review** (branch `fix/part-sequence-end`): a part that gave a sequence and then gives none no longer keeps the old one: after a turn of
+45 degrees a plain run of 40 ticks (384 degrees) runs on, where the bearing stopped after 45 before. Played in survival with 20 health and
+no effects, in single player and on a dedicated server with a joined client. In the review of the first branch also: two handles on one
+network, a turn overstressed on the way (the handle's ticks go on meanwhile, so it ends short), a handle carried by a piston, 150 ms delay
+(server), and an elevator (in creative), which takes no sequence, as in Create. Create's valve handle and sequenced gearshift turn as on
+main. Not played: schematics and blueprints, a world of 0.2.12.
+
 ## Addon API: track types (branch `feat/api-track-types`), in game on Dev `814d486`
 
 A track material names its type and a bogey the types it runs on and looks for its way over (`TrackMaterial.trackType`,
@@ -525,6 +623,36 @@ both. A line of 300 blocks between two stations, driven by schedule.
   and an inactive material. Thirteen deliberate breaks: twelve fail a test, the other changed nothing and its line was made simpler.
 
 Not played: driving by hand, curves and trains with bogeys of two types (unit tested).
+
+## Addon API: display targets' shared lines, outline and line names (branch `feat/api-display-target-lines`), in game on Dev `814d486`
+
+A probe with a target of four lines that reserves as Create's sign does, is outlined three blocks wide and names its lines
+"Platform 1" and on; a plain one, one of a single named line, one whose outline and one whose names panic.
+
+Single player:
+
+- **Lines:** two links on one board, from line 1 and line 2: the first stops at the second's line. It takes all three once
+  the second is broken, and two when that one starts at line 3. A link whose chunk is unloaded keeps its lines, and so does
+  one after the world is reopened.
+- **Outline:** with the link item in hand the box is three wide. A target that answers `None` and one that panics have the
+  block's own; the panic is logged once and drops that target.
+- **Names:** "Platform 3" in the link's screen, "Platform 4" once scrolled, and the link then writes line 4. "The only
+  line" on the target of one row. "Line 1" where the name panics, and on a sign.
+
+- **Freed:** the second link broken, the world reopened and a new link put on its place, for another board: the first
+  still has all three lines.
+
+Dedicated server with a separate client: two links on one board before and after a restart, the outline and the names.
+That was before the rebase onto #1608 to #1610; single player was played again after it.
+
+Not played: an addon board of several blocks with a controller, and links on contraptions.
+
+**After review** (branch `fix/target-bounds-nan`): a box with a NaN corner now gives the block's own outline; before, it shrank to a
+point and none was seen. Played in survival with 20 health and no resistance, in single player and on a dedicated server with a
+joined client: that box, an addon's line on Create's own sign, a restart, and an outline that panics (in single player links stop
+writing to that board, on a server they go on); on the server also the line set in the screen and the second link broken.
+In the review of the first branch, a board of three blocks with a controller and two links was played in both modes. Not played: LAN,
+links on contraptions, and addon blocks acting as Create's board.
 
 ## Cabins, windmills and printing deployers on structures (#882, #1240, #1173), in game on Dev `814d486`
 

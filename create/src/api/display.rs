@@ -8,7 +8,7 @@
 //! Create display links refresh in the level's next tick.
 
 use crate::glue::addon_calls::{Id, Role};
-use crate::platform::{BlockState, LevelRef, ServerHost};
+use crate::platform::{BlockState, ClientHost, LevelRef, ServerHost, Text};
 use std::sync::RwLock;
 
 /// Why [`register_target`] or [`register_source`] refused an id.
@@ -109,6 +109,61 @@ pub struct TargetText<'a> {
     pub text: &'a [String],
 }
 
+impl TargetText<'_> {
+    /// Keeps `line` of the block at `on` for this link (`DisplayTarget.reserve`): other links ask
+    /// with [`is_reserved`](Self::is_reserved) and leave it alone while this one stands. Line 0 is
+    /// never kept. `on` is the block that holds the lines: [`pos`](Self::pos), or the controller of
+    /// a target of several blocks.
+    pub fn reserve(&self, on: [i32; 3], line: i32) {
+        crate::glue::display::reserve_addon_line(self.level, on, line, self.link);
+    }
+
+    /// Whether another link that still stands [keeps](Self::reserve) `line` of the block at `on`
+    /// (`DisplayTarget.isReserved`). Create's own targets reserve the first line they write and
+    /// stop at a later one that is reserved. As in Java, asking about a line this link keeps itself
+    /// gives that line up, so don't ask about the one just reserved.
+    pub fn is_reserved(&self, on: [i32; 3], line: i32) -> bool {
+        crate::glue::display::line_reserved(&*self.host, self.level, on, line, self.link)
+    }
+}
+
+/// The box a display link item outlines round a target (`AABB`), in world coordinates.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct TargetBounds {
+    /// Its lowest corner.
+    pub min: [f64; 3],
+    /// Its highest corner.
+    pub max: [f64; 3],
+}
+
+impl TargetBounds {
+    /// The box between two opposite corners, in any order.
+    pub fn new(a: [f64; 3], b: [f64; 3]) -> Self {
+        // `f64::min` would drop a NaN.
+        let sorted = |i: usize| {
+            if a[i] > b[i] {
+                (b[i], a[i])
+            } else {
+                (a[i], b[i])
+            }
+        };
+        Self {
+            min: std::array::from_fn(|i| sorted(i).0),
+            max: std::array::from_fn(|i| sorted(i).1),
+        }
+    }
+}
+
+/// The box to outline for the target at a place, none for that of the block's own shape
+/// (`DisplayTarget.getMultiblockBounds`).
+pub type TargetBoundsFn = fn(&dyn ClientHost, [i32; 3]) -> Option<TargetBounds>;
+
+/// What the link's screen calls a line of the target, counted from 0
+/// (`DisplayTarget.getLineOptionText`). Asked on the client, in whose language a
+/// [`Text::translate`] is shown.
+pub type LineNameFn = fn(i32) -> Text;
+
 /// An addon display target (`DisplayTarget`).
 #[derive(Clone, Copy)]
 #[non_exhaustive]
@@ -117,6 +172,11 @@ pub struct DisplayTarget {
     pub stats: fn(&TargetQuery<'_>) -> DisplayStats,
     /// Receives formatted plain-text lines starting at `line` (`DisplayTarget.acceptText`).
     pub accept_text: fn(&mut TargetText<'_>),
+    /// The box a client outlines for a link item that selected this block; without one, that of
+    /// the block's own shape.
+    pub bounds: Option<TargetBoundsFn>,
+    /// The names of its lines in the link's screen; without one, "Line 1" and on.
+    pub line_name: Option<LineNameFn>,
 }
 
 impl DisplayTarget {
@@ -125,7 +185,30 @@ impl DisplayTarget {
         stats: fn(&TargetQuery<'_>) -> DisplayStats,
         accept_text: fn(&mut TargetText<'_>),
     ) -> Self {
-        Self { stats, accept_text }
+        Self {
+            stats,
+            accept_text,
+            bounds: None,
+            line_name: None,
+        }
+    }
+
+    /// Gives the box a display link item outlines for the target at a position
+    /// (`DisplayTarget.getMultiblockBounds`), for a target of several blocks. It runs on the client
+    /// as the item in hand shows the target it selected, until it gives a box, so register the
+    /// target there too. None is the block's own shape.
+    #[must_use]
+    pub const fn with_bounds(mut self, bounds: TargetBoundsFn) -> Self {
+        self.bounds = Some(bounds);
+        self
+    }
+
+    /// Names the target's lines in the link's screen (`DisplayTarget.getLineOptionText`), as Create
+    /// names a lectern's "Page 1". It runs on the client, so register the target there too.
+    #[must_use]
+    pub const fn with_line_name(mut self, name: LineNameFn) -> Self {
+        self.line_name = Some(name);
+        self
     }
 }
 

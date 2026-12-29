@@ -411,8 +411,7 @@ impl Railway {
                 if self.navigate(i, &target) {
                     self.trains[i].train.hold_on_route(&self.net, reserved);
                 } else {
-                    self.trains[i].train.nav = None;
-                    self.trains[i].runtime.interrupted();
+                    self.trains[i].cancel_navigation();
                 }
             }
             self.trains[i].train.settle_announce();
@@ -635,6 +634,16 @@ impl Railway {
                 t.runtime
                     .tick_with(&schedule, t.train.nav.is_some(), inputs, &probes, known);
             t.probes = probes;
+            // Whoever holds the throttle drives, also with the schedule resumed by somebody else: it
+            // looks for its way once they let go. (Create's sets off each tick and pulls against them.)
+            let order = match order {
+                Order::Navigate(_) | Order::NavigateTo(_)
+                    if t.train.manual.is_some_and(|m| m.throttle != 0.0) =>
+                {
+                    Order::Nothing
+                }
+                order => order,
+            };
             if let Order::Throttle(p) = order {
                 // `ChangeThrottleInstruction`: `train.throttle`.
                 t.train.set_throttle(p);
@@ -690,9 +699,7 @@ impl Railway {
                     } else {
                         t.train.status.missing_conductor();
                     }
-                    t.train.nav = None;
-                    t.train.reserved.clear();
-                    t.runtime.interrupted();
+                    t.cancel_navigation();
                 }
             }
             self.trains[i].schedule = Some(schedule);
@@ -723,6 +730,7 @@ impl Railway {
                     }
                 }
                 Run::Blocked | Run::Derailed => t.runtime.interrupted(),
+                _ if to_go.is_some() && t.train.nav.is_none() => t.runtime.interrupted(),
                 _ => {}
             }
             match run {

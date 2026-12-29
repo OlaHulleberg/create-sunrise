@@ -82,9 +82,9 @@ pub fn take_schedule(train: u32) -> Option<Option<Schedule>> {
         let mut s = t.schedule.take()?;
         s.saved_progress = t.runtime.current;
         let auto = t.runtime.auto;
+        t.cancel_navigation();
         t.runtime = Runtime::new();
         t.runtime.paused = true;
-        t.train.nav = None;
         super::railway_data::mark_unsaved();
         Some((!auto).then_some(s))
     })

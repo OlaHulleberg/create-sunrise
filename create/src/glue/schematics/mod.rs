@@ -2479,6 +2479,21 @@ fn price(host: &dyn Host, printer: &mut Printer, rel: [i32; 3], entry: &Entry) {
     printer.required.insert(rel, cost);
 }
 
+/// The data of the banner or clipboard `printer` prints at `rel` as [`price`] leaves it.
+fn bring_up_to_date(host: &dyn Host, printer: &mut Printer, rel: [i32; 3], entry: &Entry) {
+    let Some(state) = interned(entry.state) else {
+        return;
+    };
+    let Some(data) = printer.block_data(rel, entry).map(|data| data.unpack()) else {
+        return;
+    };
+    if let Some((own, _)) =
+        saved_data::own_data(host, is_clipboard(state), printer.data_version, &data)
+    {
+        printer.data.insert(rel, Packed::new(&own));
+    }
+}
+
 /// What the blocks `printer` prints with their data hold.
 fn held_items(
     lv: &ServerLevel<'_>,
@@ -2534,21 +2549,58 @@ fn missing_of(tag: Option<&Tag>) -> Option<cn::Held> {
     Some(held)
 }
 
+/// What the open screen of a cannon shows. Its item is made once and not each frame: a banner can
+/// hold 100 KB, and the game draws a stack it has drawn before more cheaply than one like it.
+#[derive(Default)]
+struct CannonShown {
+    pos: [i32; 3],
+    /// `screens::cannon_data`.
+    data: Vec<i32>,
+    told: Option<Compound>,
+    missing: Option<ItemStack>,
+}
+
+thread_local! {
+    static CANNON_SHOWN: RefCell<Option<CannonShown>> = const { RefCell::new(None) };
+}
+
+impl CannonShown {
+    fn take(&mut self, host: &dyn Host, nbt: &Compound) {
+        self.data = ints(nbt.get(&SCREEN.into()));
+        let told = match nbt.get(&MISSING.into()) {
+            Some(Tag::Compound(stack)) => Some(stack),
+            _ => None,
+        };
+        if self.told.as_ref() != told {
+            self.told = told.cloned();
+            self.missing = told.and_then(|stack| ItemStack::from_nbt(host, stack));
+        }
+    }
+}
+
 /// What the screen of the cannon at `pos` shows, as this client was told: `screens::cannon_data`
 /// and the item it waits for.
 fn cannon_shown(host: &dyn ClientHost, pos: Option<[i32; 3]>) -> (Vec<i32>, Option<ItemStack>) {
-    let data = (|| {
-        let level = host.level(host.dimension())?;
-        host.block_entity(level, pos?)?.data(host)
-    })();
-    let Some(data) = data else {
+    let Some(pos) = pos else {
         return (Vec::new(), None);
     };
-    let missing = match data.get(&MISSING.into()) {
-        Some(Tag::Compound(stack)) => ItemStack::from_nbt(host, stack),
-        _ => None,
-    };
-    (ints(data.get(&SCREEN.into())), missing)
+    CANNON_SHOWN.with_borrow_mut(|shown| {
+        if shown.as_ref().is_none_or(|s| s.pos != pos) {
+            let nbt = host
+                .level(host.dimension())
+                .and_then(|level| host.block_entity(level, pos)?.data(host));
+            let Some(nbt) = nbt else {
+                return (Vec::new(), None);
+            };
+            let s = shown.insert(CannonShown {
+                pos,
+                ..CannonShown::default()
+            });
+            s.take(host, &nbt);
+        }
+        let s = shown.as_ref();
+        s.map_or_else(Default::default, |s| (s.data.clone(), s.missing.clone()))
+    })
 }
 
 /// Where the cannon at `pos` aims and what its screen shows, for its clients: into its block
@@ -2775,6 +2827,20 @@ impl BlockPart for SchematicEntity {}
 
 #[crate::platform::sunrise_part]
 impl BlockEntityPart for SchematicEntity {
+    /// The open screen of a cannon shows what is told of it.
+    fn block_entity_data_received(
+        &self,
+        event: &mut crate::platform::BlockEntityDataReceivedEvent<'_>,
+    ) {
+        event.subject.with_view(|v| {
+            CANNON_SHOWN.with_borrow_mut(|shown| {
+                if let Some(s) = shown.as_mut().filter(|s| s.pos == v.position()) {
+                    s.take(event.subject.host(), v.nbt());
+                }
+            });
+        });
+    }
+
     fn block_entity_on_load(&self, event: &mut BlockEntityOnLoadEvent<'_>) {
         let Some((entity, host)) = crate::glue::loaded_entity(&mut event.subject) else {
             return;
@@ -2940,6 +3006,7 @@ fn cannon_screen(
 ) -> Option<MenuScreen> {
     (open.block == Some("create:schematicannon")).then_some(())?;
     let pos = open.pos;
+    CANNON_SHOWN.set(None);
     Some(
         MenuScreen::new(screens::cannon_screen())
             .with_draw(move |host, frame, draw| {
@@ -3829,8 +3896,9 @@ pub(super) fn printed(host: &mut dyn ServerHost, player: PlayerRef, rest: &[u8])
         if printer.ignores(rel, entry) {
             continue;
         }
+        // No price is asked, as Create asks none.
         if entry.own_stack && !printer.required.contains_key(&rel) {
-            w.price(&mut printer, rel, entry);
+            bring_up_to_date(&*w.lv.host, &mut printer, rel, entry);
         }
         let (state, belt_to, casings) = cn::launch(&printer, &entries, rel, target, entry, longest);
         match belt_to {

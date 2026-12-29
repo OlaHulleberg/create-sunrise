@@ -969,9 +969,16 @@ impl TrainOnTrack {
     /// an `auto` one.
     pub fn set_schedule(&mut self, schedule: Schedule, auto: bool) {
         self.runtime = Runtime::for_schedule(&schedule, auto);
-        self.train.nav = None;
         self.train.status.new_schedule();
         self.schedule = Some(schedule);
+    }
+
+    /// `Navigation.cancelNavigation`: its way is given up, and a schedule on it looks for one again.
+    pub fn cancel_navigation(&mut self) {
+        if self.train.nav.take().is_some() {
+            self.train.reserved.clear();
+            self.runtime.interrupted();
+        }
     }
 
     /// `hasForwardConductor` (`forward`) or `hasBackwardConductor`.

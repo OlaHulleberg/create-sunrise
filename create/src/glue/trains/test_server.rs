@@ -547,7 +547,7 @@ pub(in crate::glue) struct TestServer {
     /// The mobs with a target selector, and what it does.
     pub(in crate::glue) hunts: HashMap<EntityRef, Hunt>,
     /// How many messages the client tried to send.
-    pub(in crate::glue) asked_to_send: usize,
+    pub(in crate::glue) asked_to_send: Vec<(String, Vec<u8>)>,
     /// The ticks each entity has lived.
     pub(in crate::glue) ticks: i32,
     /// The states that can't stand where they are asked about (`canSurvive`).
@@ -612,6 +612,7 @@ pub(in crate::glue) struct TestServer {
     pub(in crate::glue) sneaking: bool,
     /// Its client holds shift, or whatever Create's modifiers are bound to.
     pub(in crate::glue) shift: bool,
+    pub(in crate::glue) sprint: bool,
     /// The world border: its least and greatest x and z.
     pub(in crate::glue) border: Option<[f64; 4]>,
     /// What a ray meets in the level (`BlockGetter.clip`); None: unreadable.
@@ -790,7 +791,8 @@ impl TestServer {
             worn: Vec::new(),
             abilities: None,
             hunts: HashMap::new(),
-            asked_to_send: 0,
+            asked_to_send: Vec::new(),
+            sprint: false,
             ticks: 0,
             falls: Vec::new(),
             held_shapes: Vec::new(),
@@ -4003,9 +4005,10 @@ impl crate::platform::prelude::PayloadsClientHost for TestServer {
     fn send_payload_to_server(
         &mut self,
         _: &crate::platform::PayloadId,
-        _: crate::platform::PayloadBytes,
+        bytes: crate::platform::PayloadBytes,
     ) -> Result<crate::platform::PayloadAccepted, crate::platform::PayloadSendError> {
-        self.asked_to_send += 1;
+        self.asked_to_send
+            .extend(crate::glue::net::decode(&bytes.0));
         Err(crate::platform::PayloadSendError::Disconnected)
     }
 }
@@ -4046,8 +4049,16 @@ impl crate::platform::prelude::ScreensClientHost for TestServer {
     }
 }
 
-/// Create's own keys, all bound to one.
+/// Create's own keys, all bound to one, and the game's, down with `sprint`.
 impl crate::platform::prelude::ClientInputClientHost for TestServer {
+    fn vanilla_key_mapping(
+        &self,
+        _: &str,
+    ) -> Result<crate::platform::VanillaKeyMappingRef, crate::platform::MappingError> {
+        let one = std::num::NonZeroU64::MIN;
+        Ok(crate::platform::__private::vanilla_key_mapping_ref(one, 0))
+    }
+
     fn mod_key_mapping(
         &self,
         _: &str,
@@ -4056,21 +4067,35 @@ impl crate::platform::prelude::ClientInputClientHost for TestServer {
         let one = std::num::NonZeroU64::MIN;
         Ok(crate::platform::__private::mod_key_mapping_ref(one, 0))
     }
-
-    fn vanilla_key_mapping(
-        &self,
-        _: &str,
-    ) -> Result<crate::platform::VanillaKeyMappingRef, crate::platform::MappingError> {
-        Err(crate::platform::MappingError::Unavailable)
-    }
 }
 
 impl crate::platform::prelude::ClientInputClientBackend for TestServer {
+    fn vanilla_key_mapping_is_down(
+        &self,
+        _: crate::platform::VanillaKeyMappingRef,
+    ) -> Result<bool, crate::platform::MappingError> {
+        Ok(self.sprint)
+    }
+
+    fn vanilla_key_mapping_translated_key_message(
+        &self,
+        _: crate::platform::VanillaKeyMappingRef,
+    ) -> Result<crate::platform::Text, crate::platform::MappingError> {
+        Err(crate::platform::MappingError::Unavailable)
+    }
+
     fn mod_key_mapping_binding(
         &self,
         _: crate::platform::ModKeyMappingRef,
     ) -> Result<(&str, crate::platform::ClientModifiers), crate::platform::ModKeyRefusal> {
         Ok(("key.keyboard.left.shift", Default::default()))
+    }
+
+    fn mod_key_mapping_translated_key_message(
+        &self,
+        _: crate::platform::ModKeyMappingRef,
+    ) -> Result<crate::platform::Text, crate::platform::MappingError> {
+        Ok(crate::platform::Text::literal("Button 4"))
     }
 }
 

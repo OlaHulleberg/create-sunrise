@@ -4626,13 +4626,9 @@ impl CreateWorld {
         };
         let old = d.settings.get(&pos).copied().unwrap_or_default();
         // `SequenceContext.fromGearshift(TURN_ANGLE, rotationSpeed, target)`.
-        let context = crate::kinetics::Context {
-            distance: false,
-            value: value.unsigned_abs() as f32,
-            run: 0,
-        };
-        d.kinetics
-            .set_sequence_context(pos, Some((context, context.value / 32.0)));
+        let turn = value.unsigned_abs() as f32;
+        let context = crate::kinetics::Context::from_gearshift(false, turn, 32.0);
+        d.kinetics.set_sequence_context(pos, Some(context));
         self.set_settings(dim, pos, state, Settings { crank, ..old });
         true
     }

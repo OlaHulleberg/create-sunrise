@@ -8,6 +8,7 @@
 
 use crate::Block;
 use crate::kinetics::Dir;
+use crate::outline::Corners;
 use std::collections::{BTreeSet, HashMap};
 
 /// Nixie tubes' and display boards' text, server to clients.
@@ -2481,6 +2482,54 @@ pub struct NixieState {
     pub waterlogged: bool,
 }
 
+/// `AABB.expandTowards`.
+fn expand_towards((min, max): Corners, by: [i32; 3]) -> Corners {
+    let by = by.map(f64::from);
+    (
+        std::array::from_fn(|i| min[i] + by[i].min(0.0)),
+        std::array::from_fn(|i| max[i] + by[i].max(0.0)),
+    )
+}
+
+/// `AABB.move` from block `from` to block `to`.
+fn moved((min, max): Corners, from: [i32; 3], to: [i32; 3]) -> Corners {
+    let by: [f64; 3] = std::array::from_fn(|i| f64::from(to[i]) - f64::from(from[i]));
+    let add = |v: [f64; 3]| std::array::from_fn(|i| v[i] + by[i]);
+    (add(min), add(max))
+}
+
+/// `DisplayBoardTarget.getMultiblockBounds`: the whole board of the one at `pos`, whose shape's
+/// box is `shape`. Its `controller`, at its upper corner, has the block state's `facing` and is
+/// `size` boards wide and high.
+pub fn board_bounds(
+    shape: Corners,
+    pos: [i32; 3],
+    controller: [i32; 3],
+    facing: Dir,
+    size: [i32; 2],
+) -> Corners {
+    // `getDirection` is against the state's facing.
+    let across = clockwise(facing.opposite())
+        .offset()
+        .map(|v| v * (size[0] - 1));
+    expand_towards(
+        moved(shape, pos, controller),
+        [across[0], 1 - size[1], across[2]],
+    )
+}
+
+/// `NixieTubeDisplayTarget.getMultiblockBounds`: the whole `row` ([`walk_nixies`]) of the tube at
+/// `pos`, whose shape's box is `shape`.
+pub fn row_bounds(shape: Corners, pos: [i32; 3], row: &[[i32; 3]]) -> Corners {
+    let (Some(first), Some(last)) = (row.first(), row.last()) else {
+        return shape;
+    };
+    expand_towards(
+        moved(shape, pos, *first),
+        std::array::from_fn(|i| last[i] - first[i]),
+    )
+}
+
 /// `NixieTubeBlock.getLeftNixieDirection`.
 pub fn left_nixie(s: NixieState) -> Dir {
     match s.face {
@@ -2812,11 +2861,20 @@ impl Displays {
         }
     }
 
-    /// `DisplayTarget.reserve` (line 0 is never reserved).
-    pub fn reserve(&mut self, target: [i32; 3], line: i32, link: [i32; 3]) {
-        if line != 0 {
-            self.reserved.insert((target, line), link);
-        }
+    /// `DisplayTarget.reserve` (line 0 is never reserved). True when that is news to save with the
+    /// target.
+    pub fn reserve(&mut self, target: [i32; 3], line: i32, link: [i32; 3]) -> bool {
+        line != 0 && self.reserved.insert((target, line), link) != Some(link)
+    }
+
+    /// The lines reserved at the targets of a column, to save with it: (target, line, link).
+    pub fn reserved_in(&self, cx: i32, cz: i32) -> Vec<([i32; 3], i32, [i32; 3])> {
+        let mut out: Vec<_> = (self.reserved.iter())
+            .filter(|((p, _), _)| (p[0] >> 4, p[2] >> 4) == (cx, cz))
+            .map(|((target, line), link)| (*target, *line, *link))
+            .collect();
+        out.sort_unstable();
+        out
     }
 
     /// Forgets a column (`chunk_unload`).
@@ -4628,14 +4686,46 @@ mod tests {
         assert_eq!((c.label.as_str(), c.mode), ("Hi there", 2));
     }
 
+    /// `getMultiblockBounds` of a board and of a nixie row, from any of their blocks.
+    #[test]
+    fn a_board_or_row_is_outlined_whole() {
+        let at = |p: [i32; 3]| -> Corners {
+            let p = p.map(f64::from);
+            (
+                [p[0], p[1], p[2] + 0.25],
+                [p[0] + 1.0, p[1] + 1.0, p[2] + 0.75],
+            )
+        };
+        // Three wide and two high, its controller at its upper corner.
+        let controller = [5, 70, 3];
+        for (facing, whole) in [
+            (Dir::North, ([3.0, 69.0, 3.25], [6.0, 71.0, 3.75])),
+            (Dir::South, ([5.0, 69.0, 3.25], [8.0, 71.0, 3.75])),
+        ] {
+            for pos in [controller, [5, 69, 3]] {
+                let bounds = board_bounds(at(pos), pos, controller, facing, [3, 2]);
+                assert_eq!(bounds, whole, "{facing:?} {pos:?}");
+            }
+        }
+        let row = [[4, 64, 0], [3, 64, 0], [2, 64, 0]];
+        for pos in row {
+            let bounds = row_bounds(at(pos), pos, &row);
+            assert_eq!(bounds, ([2.0, 64.0, 0.25], [5.0, 65.0, 0.75]));
+        }
+        assert_eq!(row_bounds(at([1, 2, 3]), [1, 2, 3], &[]), at([1, 2, 3]));
+    }
+
     #[test]
     fn reserved_lines_stop_a_board_and_gatherers_hear_their_source() {
         let mut d = Displays::default();
         let (board, a, b) = ([0, 0, 0], [5, 0, 0], [6, 0, 0]);
         // Line 0 is never reserved; line 1 by link `b` while it is a link.
-        d.reserve(board, 0, a);
+        assert!(!d.reserve(board, 0, a));
         assert!(d.reserved.is_empty());
-        d.reserve(board, 1, b);
+        assert!(d.reserve(board, 1, b));
+        assert!(!d.reserve(board, 1, b), "saved already");
+        assert_eq!(d.reserved_in(board[0] >> 4, board[2] >> 4), [(board, 1, b)]);
+        assert!(d.reserved_in((board[0] >> 4) + 1, board[2] >> 4).is_empty());
         assert!(d.is_reserved(board, 1, a, |_| true));
         assert!(!d.is_reserved(board, 1, b, |_| true), "not for itself");
         assert!(

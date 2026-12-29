@@ -25,8 +25,8 @@ fn block_entity_submit(&self, host: &dyn ClientHost, event: &mut BlockEntitySubm
 
     ck::client::spin_phase(event.draw, Axis::X, rpm, phase);
     event.draw.block(my_part_state);
-    event.draw.still();
-    event.draw.keep();
+    ck::client::still(event.draw);
+    ck::client::keep(event.draw);
 }
 ```
 

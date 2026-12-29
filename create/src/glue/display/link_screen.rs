@@ -5,6 +5,7 @@
 //! right after the key or click (`Subsystem::input_handled`: the screen hooks are given a
 //! read-only client).
 
+use crate::glue::addon_calls::Role;
 use crate::glue::items::gadget_gui::{scroll_sound, scroll_tooltip, selection_tooltip};
 use crate::glue::net;
 use crate::platform::{
@@ -597,6 +598,15 @@ fn source_name(o: &Offered, translate: impl Fn(&str) -> Option<String>) -> Strin
     }
 }
 
+/// `DisplayTarget.getLineOptionText` of the addon target at `pos`, None for one without names.
+pub(super) fn addon_line_name(host: &dyn ClientHost, pos: [i32; 3], line: i32) -> Option<String> {
+    let state = host.level(host.dimension())?.block_state(host, pos)?;
+    let block = state.block().id(host)?;
+    let name = crate::api::display::target_of(block)?.line_name?;
+    let text = Role::DisplayTarget.call(block, "line_name", || name(line))?;
+    Some(host.text_string(&text))
+}
+
 /// `Label.setTextAndTrim`: `text`, or as much of it as fits in `room` with three dots after.
 fn trimmed(text: &str, room: f32, width: impl Fn(&str) -> f32) -> String {
     if width(text) <= room {
@@ -780,9 +790,11 @@ fn draw(
             draw.text(&page, [x + 65.0, y + 109.0], 0xFFFF_FFFF, true);
         }
         _ => {
-            let line = tr(host, "create.display_target.line")
-                .replace("%s", &(s.line + 1).to_string())
-                .replace("%1$s", &(s.line + 1).to_string());
+            let line = addon_line_name(host, s.target_pos, s.line).unwrap_or_else(|| {
+                tr(host, "create.display_target.line")
+                    .replace("%s", &(s.line + 1).to_string())
+                    .replace("%1$s", &(s.line + 1).to_string())
+            });
             draw.text(&line, [x + 65.0, y + 109.0], 0xFFFF_FFFF, true);
         }
     }

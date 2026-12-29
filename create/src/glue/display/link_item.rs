@@ -9,7 +9,7 @@ use super::super::server::ServerLevel;
 use super::super::world::with_world;
 use crate::glue::config;
 use crate::glue::names::Named as _;
-use crate::glue::outline::{Lines, block_bounds};
+use crate::glue::outline::Lines;
 use crate::platform::{
     ClientHost, Compound, Hand, Host, HostSide, InteractionResult, ItemPart, ItemStack,
     OnBlockPlacedByEvent, PlayerRef, PrepareRenderBuffersEvent, Registrar, RightClickBlockEvent,
@@ -81,7 +81,7 @@ pub(super) fn forget() {
 }
 
 /// The selected target last outlined, and its box as it was when first shown (`lastShownPos`,
-/// `lastShownAABB`).
+/// `lastShownAABB`; for a board, once its size was told).
 type Shown = ([i32; 3], Corners);
 
 thread_local! {
@@ -104,14 +104,18 @@ pub(super) fn client_tick(host: &dyn ClientHost) {
         if host.dimension() != dimension {
             return None;
         }
-        shown.or_else(|| Some((pos, block_bounds(host, pos)?)))
+        if let Some(shown) = shown {
+            return Some((shown, true));
+        }
+        let (bb, known) = super::client::target_bounds(host, pos)?;
+        Some(((pos, bb), known))
     };
     let shown = target();
-    if shown.is_some() {
-        SHOWN.set(shown);
+    if let Some((shown, known)) = shown {
+        SHOWN.set(known.then_some(shown));
     }
     OUTLINE.with_borrow_mut(|o| {
-        if let Some((_, bb)) = shown {
+        if let Some(((_, bb), _)) = shown {
             o.show((), bb, 1);
         }
         o.tick();
@@ -302,4 +306,62 @@ fn coloured(key: &str, colour: &str) -> crate::platform::Text {
     let mut style = crate::platform::text::TextStyle::default();
     style.color = Some(colour.to_owned());
     crate::platform::Text::translate(key, Vec::new()).with_style(style)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+    use create_engine::display::{CHANNEL, Shown, encode};
+
+    /// The box taken once is the whole board's, though the board is there before its size is told.
+    #[test]
+    fn a_board_s_outline_waits_for_its_size() {
+        const BOARD: &str =
+            "create:display_board[down=false,facing=north,up=false,waterlogged=false]";
+        isolated_assembly(
+            "glue::display::link_item::tests::a_board_s_outline_waits_for_its_size",
+            || {
+                let (mut s, _world) = TestServer::with_extra_states_and_items(
+                    &[(BOARD, 0)],
+                    &["create:display_link"],
+                    |r| {
+                        r.block_key("create:display_board");
+                    },
+                );
+                let link = s.stack("create:display_link", 1);
+                let link = with_selection(&link, Some(([0, 64, 0], "minecraft:overworld")));
+                s.fake.join(1, 101);
+                s.act(1, Some(&link));
+                s.me = Some(1);
+                let width = |s: &TestServer| {
+                    client_tick(s);
+                    OUTLINE.with_borrow(|o| o.drawn(1.0).next().map(|(b, _)| b.1[0] - b.0[0]))
+                };
+                assert_eq!(width(&s), None);
+                for x in 0..3 {
+                    s.place([x, 64, 0], BOARD);
+                }
+                assert_eq!(width(&s), Some(1.0));
+                let mut tell = |x_size, wide| {
+                    let told = [Shown::Board {
+                        pos: [2, 64, 0],
+                        x_size,
+                        y_size: 1,
+                        lines: Vec::new(),
+                        colour: Vec::new(),
+                        glowing: Vec::new(),
+                    }];
+                    let message = encode(&told);
+                    assert!(super::super::client::server_message(
+                        &mut s, CHANNEL, &message
+                    ));
+                    assert_eq!(width(&s), Some(wide));
+                };
+                tell(3, 3.0);
+                // Kept from then on.
+                tell(2, 3.0);
+            },
+        );
+    }
 }

@@ -145,8 +145,9 @@ Start from a shape builder and chain modifiers:
   `.with_impact(impact_per_rpm)`, `.with_propagation(channel, [x, y, z], ratio)` (a part it drives at an offset; see
   [extra propagation](addon-propagation.md))
 - From the release after `6.0.11-0.2.12`: `.with_minimum_speed(SpeedLevel::Medium)`, the speed level it needs
-  (`getMinimumRequiredSpeedLevel`), and `.with_indicator_radii(initial, target)`, how wide its rotation indicators
-  circle (`getParticleInitialRadius`, `getParticleTargetRadius`; `0.75` and `0.65` unless set)
+  (`getMinimumRequiredSpeedLevel`), `.with_indicator_radii(initial, target)`, how wide its rotation indicators
+  circle (`getParticleInitialRadius`, `getParticleTargetRadius`; `0.75` and `0.65` unless set),
+  and `.with_sequence(Option<Sequence>)`, how far it turns what it drives (below)
 - Query: `.has_shaft(face)`
 - Limits: non-finite figures count as `0.0`, negative capacity or impact count as `0.0`, and every figure is clamped to
   `±FIGURE_LIMIT` (`1_000_000.0`).
@@ -170,6 +171,29 @@ let it drive Create's through a chain that doesn't reach back (`getConveyedSpeed
 - Create's drives beside the part are reshaped when its block changes or `refresh` asks it again, as Java's
   `updateNeighbourShapes` does; not when its chunk loads, as Java reshapes nothing on a load, and not when a contraption
   takes the block (`UPDATE_KNOWN_SHAPE`). A chain saved whole comes back as it was.
+
+From the release after `6.0.11-0.2.12`, `.with_sequence(...)` makes the part own the sequence of what it drives, as a
+valve handle and a sequenced gearshift do (`KineticBlockEntity.sequenceContext`, with `copySequenceContextFrom` left
+empty). A mechanical bearing it turns stops at exactly `Sequence::angle(degrees, rpm)`, and a piston, rope pulley
+or gantry carriage at `Sequence::distance(blocks, rpm)`, scaled by the gears between; `rpm` is the part's own speed.
+Read it from the block entity's data as the speed is, and give `None` while the part is at rest:
+
+```rust
+let part = KineticPart::half(facing(q));
+Some(match turning(q) {
+    // `ValveHandleBlockEntity.activate`: overshoot a little, the target stops early.
+    Some(degrees) => part.generating(32.0, 8.0).with_sequence(Some(Sequence::angle(degrees, 32.0))),
+    None => part.with_sequence(None),
+})
+```
+
+What it drives takes the sequence as it starts to turn, so the part comes to rest between two turns: one changed in the
+middle of a turn waits for the next. The block counts its own ticks and calls `refresh` as it starts and stops: a valve
+handle turns for `ceil(degrees / (rpm * 0.3)) + 2` ticks, and `ceil(blocks * 512 / rpm) + 2` is as much for a distance.
+The sign of the speed says which way it goes, that of the sequence nothing. As it stops, a bearing rounds its angle to a
+whole degree, and a piston or pulley its offset to a whole block. An elevator goes to its floors and takes no sequence.
+A turn that is saved goes on with its sequence once it loads. A turn of no degrees or blocks, or at no speed, moves
+nothing.
 
 See [extra propagation and connection forwarding](addon-propagation.md) for links beyond adjacent parts
 (`.with_propagation`) and blocks that forward connections without a block entity (`register_forwarder(r, block, axes)`).
@@ -291,7 +315,9 @@ See [alias options](addon-alias-options.md) to choose an exact phase or supply y
 | Function | Purpose |
 |---|---|
 | `client::rotation_offset(pos, axis, cog) -> f32` | Starting phase in degrees (`KineticBlockEntityVisual.rotationOffset`) so shafts and cogs mesh with Create's |
-| `client::spin(draw, pos, axis, cog, rpm)` | Rotates subsequent draws around `axis` through `[0.5; 3]` at `rpm * 0.3` deg/tick from `rotation_offset`, until `draw.still()` |
+| `client::spin(draw, pos, axis, cog, rpm)` | Rotates subsequent draws around `axis` through `[0.5; 3]` at `rpm * 0.3` deg/tick from `rotation_offset`, until `client::still` |
+| `client::still(draw)` | `draw.still()`; on a moving structure what comes next rides along again |
+| `client::keep(draw)` | `draw.keep()`, except while a moving structure carries the block |
 | `client::flash_color(pos) -> Option<u32>` | Overstress (red) or recovery (green) ARGB tint fading back to white; `None` when not flashing |
 
 ```rust
@@ -310,15 +336,21 @@ fn block_entity_submit(&self, host: &dyn ClientHost, event: &mut BlockEntitySubm
     if tinted.is_none() {
         event.draw.block(my_shaft_state);
     }
-    event.draw.still();
+    ck::client::still(event.draw);
     // Keep the draw on the animation clock when idle; redraw each frame while flashing.
     if tinted.is_none() {
-        event.draw.keep();
+        ck::client::keep(event.draw);
     }
 }
 ```
 
-Because `synced_keys` includes `Freezes`, kept draws (`event.draw.keep()`) stop cleanly on `/tick freeze` and re-submit
+A moving structure (a bearing's, a piston's, a train) draws the block entities it carries with your renderer. Your part
+then stands still at its phase in its block, as Create's own do, if you turn it with `client::spin` or `spin_phase`, end that
+with `client::still` and keep it with `client::keep`. The game lends your renderer the structure's own draw, so there
+`draw.spin` turns a part about the wrong place, what is drawn after `draw.still()` doesn't ride along on a bearing, and
+`draw.keep()` stops a structure that is drawn anew each frame.
+
+Because `synced_keys` includes `Freezes`, kept draws (`client::keep`) stop cleanly on `/tick freeze` and re-submit
 automatically on `/tick unfreeze`, including when a player first sees the block while frozen.
 
 ---
@@ -1155,9 +1187,12 @@ A source can have a list of modes in the link's screen (`with_modes`, read from 
 (`with_label`) and a progress bar (`with_progress_bar`, `SourceQuery::progress_bar`), as Create's
 `SingleLineDisplaySource` and `PercentOrProgressBarDisplaySource`.
 
+From the release after `6.0.11-0.2.12` a target can share its lines between links (`TargetText::reserve`,
+`is_reserved`), give the box a link item outlines (`with_bounds`) and name its lines (`with_line_name`).
+
 See [Addon display links](addon-display.md) for the callback contracts, the default 100-tick
-refresh, persistence and what is not exposed (other configuration widgets, custom flap layouts, target
-line-option text, multiblock bounds and reservation, and block-entity-type registration).
+refresh, persistence and what is not exposed (other configuration widgets, custom flap layouts and
+block-entity-type registration).
 
 ---
 

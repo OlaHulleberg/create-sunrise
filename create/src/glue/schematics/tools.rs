@@ -1080,6 +1080,16 @@ fn tr(host: &dyn ClientHost, key: &str) -> String {
     host.translate(key).unwrap_or_else(|| key.to_owned())
 }
 
+/// `AllKeys.TOOL_MENU.getBoundKey`: its name as Controls shows it, in capitals.
+fn menu_key(host: &dyn ClientHost) -> String {
+    crate::glue::keys::mod_label(host, MOD, TOOL_MENU)
+        .map_or_else(
+            || tr(host, "key.keyboard.left.alt"),
+            |key| host.text_string(&key),
+        )
+        .to_uppercase()
+}
+
 /// `AllGuiTextures.HUD_BACKGROUND` across `rect`, as `blit` repeats its 16 pixels.
 fn hud_background(draw: &mut dyn DrawContext, rect: [f32; 4], tint: u32) {
     let [x, y, w, h] = rect;
@@ -1180,9 +1190,7 @@ pub(super) fn render_gui_post(
         let hint = if focused {
             tr(host, "create.gui.toolmenu.cycle")
         } else {
-            let key = crate::glue::keys::mod_binding(host, MOD, TOOL_MENU)
-                .unwrap_or_else(|| "key.keyboard.left.alt".to_owned());
-            let name = tr(host, &key).to_uppercase();
+            let name = menu_key(host);
             tr(host, "create.gui.toolmenu.focusKey")
                 .replace("%1$s", &name)
                 .replace("%s", &name)
@@ -1237,6 +1245,18 @@ mod tests {
         s.cycle(-1);
         s.cycle(-1);
         assert_eq!(s.tools[s.selection], Tool::MoveY);
+    }
+
+    /// Issue #1595: a letter, digit or mouse button has no name of its own in the language.
+    #[test]
+    fn the_menu_s_key_is_called_as_in_the_controls() {
+        crate::glue::trains::test_server::isolated_assembly(
+            "glue::schematics::tools::tests::the_menu_s_key_is_called_as_in_the_controls",
+            || {
+                let s = crate::glue::trains::test_server::TestServer::with_states(&[]);
+                assert_eq!(menu_key(&s), "BUTTON 4");
+            },
+        );
     }
 
     #[test]

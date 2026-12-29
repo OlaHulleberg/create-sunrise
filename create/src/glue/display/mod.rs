@@ -154,6 +154,27 @@ impl Subsystem for Display {
         if let Some(Tag::Compound(c)) = data.get(&"create_display".into()) {
             displays_from_nbt(lv.dim, c);
         }
+        if let Some(Tag::IntArray(v)) = data.get(&RESERVED.into()) {
+            with_world(|w| {
+                let reserved = &mut w.dims[lv.dim].displays.reserved;
+                for r in v.as_chunks::<7>().0 {
+                    reserved.insert(([r[0], r[1], r[2]], r[3]), [r[4], r[5], r[6]]);
+                }
+            });
+        }
+    }
+
+    /// The lines reserved at the column's targets, which Java keeps in the target's data.
+    fn chunk_data_save(&self, lv: &ServerLevel<'_>, chunk: [i32; 2], data: &mut Compound) {
+        let lines = with_world(|w| w.dims[lv.dim].displays.reserved_in(chunk[0], chunk[1]));
+        let lines: Vec<i32> = (lines.into_iter().flatten())
+            // The data of a target that went is gone with it.
+            .filter(|(target, ..)| !lv.is_air(*target))
+            .flat_map(|(t, line, link)| [t[0], t[1], t[2], line, link[0], link[1], link[2]])
+            .collect();
+        if !lines.is_empty() {
+            data.insert(RESERVED.into(), Tag::IntArray(lines));
+        }
     }
 
     fn save_entities(
@@ -731,12 +752,79 @@ fn controller_of(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<[i32; 3]> {
     (is == Some(true)).then_some(at)
 }
 
+/// `DisplayTarget.reserve`, saved with the target.
+fn reserve_line(dim: usize, target: [i32; 3], line: i32, link: [i32; 3]) {
+    if with_world(|w| w.dims[dim].displays.reserve(target, line, link)) == Some(true) {
+        persist::mark_pos_unsaved(dim, target);
+    }
+}
+
+/// `DisplayTarget.isReserved`, for one of Create's own targets.
+fn is_reserved(lv: &ServerLevel<'_>, target: [i32; 3], line: i32, link: [i32; 3]) -> bool {
+    reserved_in(&*lv.host, lv.level, lv.dim, target, line, link)
+}
+
+/// `DisplayTarget.isReserved`; a line that is free again is no longer saved with the target.
+fn reserved_in(
+    host: &dyn ServerHost,
+    level: crate::platform::LevelRef,
+    dim: usize,
+    target: [i32; 3],
+    line: i32,
+    link: [i32; 3],
+) -> bool {
+    let (reserved, freed) = with_world(|w| {
+        let table = &w.table;
+        let d = &mut w.dims[dim].displays;
+        let before = d.reserved.len();
+        let reserved = d.is_reserved(target, line, link, |p| is_link(table, host, level, p));
+        (reserved, d.reserved.len() < before)
+    })
+    .unwrap_or_default();
+    if freed {
+        persist::mark_pos_unsaved(dim, target);
+    }
+    reserved
+}
+
 /// `AllBlocks.DISPLAY_LINK.has(level.getBlockState(p))`, from the state table alone (callable
-/// while the world is borrowed).
-fn is_link(table: &create_engine::world::StateTable, lv: &ServerLevel<'_>, p: [i32; 3]) -> bool {
-    table
-        .get(lv.block(p))
-        .is_some_and(|(b, _)| b == Block::DisplayLink)
+/// while the world is borrowed). Java loads the chunk to ask; here a link in one that isn't loaded
+/// still stands, as it did when it reserved the line.
+fn is_link(
+    table: &create_engine::world::StateTable,
+    host: &dyn ServerHost,
+    level: crate::platform::LevelRef,
+    p: [i32; 3],
+) -> bool {
+    if !level.is_loaded(host, p) {
+        return true;
+    }
+    let state = level.block_state(host, p).map(super::states::id_or_none);
+    let block = state.and_then(|id| table.get(id));
+    block.is_some_and(|(b, _)| b == Block::DisplayLink)
+}
+
+/// `DisplayTarget.reserve` of an addon's target.
+pub(crate) fn reserve_addon_line(
+    level: crate::platform::LevelRef,
+    on: [i32; 3],
+    line: i32,
+    link: [i32; 3],
+) {
+    if let Some(dim) = super::world::level_of(level) {
+        reserve_line(dim, on, line, link);
+    }
+}
+
+/// `DisplayTarget.isReserved` of an addon's target.
+pub(crate) fn line_reserved(
+    host: &dyn ServerHost,
+    level: crate::platform::LevelRef,
+    on: [i32; 3],
+    line: i32,
+    link: [i32; 3],
+) -> bool {
+    super::world::level_of(level).is_some_and(|dim| reserved_in(host, level, dim, on, line, link))
 }
 
 /// `DisplayTargetStats` of a target; an addon target's rows and columns are clamped to
@@ -1333,20 +1421,9 @@ fn write_sign(
         if !(0..4).contains(&at) {
             break;
         }
-        let reserved = {
-            let lv = &*lv;
-            with_world(|w| {
-                let table = &w.table;
-                let d = &mut w.dims[dim].displays;
-                if i == 0 {
-                    d.reserve(target, at, link);
-                    false
-                } else {
-                    d.is_reserved(target, at, link, |p| is_link(table, lv, p))
-                }
-            })
-        };
-        if reserved == Some(true) {
+        if i == 0 {
+            reserve_line(dim, target, at, link);
+        } else if is_reserved(lv, target, at, link) {
             break;
         }
         let content = display::truncate(t, width);
@@ -1433,21 +1510,10 @@ fn write_lectern(
                 text[(i - line) as usize].clone()
             });
         } else if i >= line {
-            let reserved = {
-                let lv = &*lv;
-                with_world(|w| {
-                    let table = &w.table;
-                    let d = &mut w.dims[dim].displays;
-                    if i == line {
-                        d.reserve(target, i, link);
-                        false
-                    } else {
-                        // `isReserved(i - line, ..)`, as Create asks it.
-                        d.is_reserved(target, i - line, link, |p| is_link(table, lv, p))
-                    }
-                })
-            };
-            if reserved == Some(true) {
+            if i == line {
+                reserve_line(dim, target, i, link);
+            // `isReserved(i - line, ..)`, as Create asks it.
+            } else if is_reserved(lv, target, i - line, link) {
                 break;
             }
             pages[at] = text[(i - line) as usize].clone();
@@ -1652,19 +1718,18 @@ fn update(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
                 .as_ref()
                 .map_or(0, |e| e.iter().map(|x| x.0).max().unwrap_or(0));
             let line_at = link.target_line;
+            reserve_line(dim, controller, line_at, pos);
+            let rows = with_world(|w| {
+                let boards = &w.dims[dim].displays.boards;
+                boards.get(&controller).map_or(0, |b| b.y_size * 2)
+            });
+            let reserved: Vec<bool> = (0..rows.unwrap_or(0))
+                .map(|l| l > line_at && is_reserved(lv, controller, l, pos))
+                .collect();
             let changed = {
                 let lv = &*lv;
                 with_world(|w| {
-                    let table = &w.table;
                     let d = &mut w.dims[dim].displays;
-                    d.reserve(controller, line_at, pos);
-                    let rows = d.boards.get(&controller).map_or(0, |b| b.y_size * 2);
-                    let reserved: Vec<bool> = (0..rows.max(0))
-                        .map(|l| {
-                            l > line_at
-                                && d.is_reserved(controller, l, pos, |p| is_link(table, lv, p))
-                        })
-                        .collect();
                     let b = d.boards.get_mut(&controller)?;
                     let changed = with_language(&*lv.host, |lang| {
                         display::accept_flap_text(
@@ -2967,6 +3032,8 @@ fn display_state(lv: &ServerLevel<'_>, pos: [i32; 3]) -> String {
 // ---------------------------------------------------------------------------------------------
 // Saving
 
+/// The column's own, see `chunk_data_save`.
+const RESERVED: &str = "create_reserved_lines";
 const LINK: &str = "DisplayLink";
 const NIXIE: &str = "NixieText";
 const BOARD: &str = "FlapDisplay";
@@ -3019,18 +3086,6 @@ fn save_entities(dim: usize, chunk: [i32; 2], out: &mut crate::glue::entity_data
                     .flat_map(|(q, slot)| [q[0], q[1], q[2], i32::from(*slot)])
                     .collect();
                 c.insert("LinkedGauges".into(), Tag::IntArray(gauges));
-            }
-            let mut reserved: Vec<i32> = d
-                .reserved
-                .iter()
-                .filter(|(_, link)| *link == p)
-                .flat_map(|((t, line), _)| [t[0], t[1], t[2], *line])
-                .collect();
-            if !reserved.is_empty() {
-                let mut lines: Vec<[i32; 4]> = reserved.as_chunks::<4>().0.to_vec();
-                lines.sort_unstable();
-                reserved = lines.into_iter().flatten().collect();
-                c.insert("Reserved".into(), Tag::IntArray(reserved));
             }
             out.entry(*p)
                 .or_default()
@@ -3126,9 +3181,15 @@ fn load_entity(dim: usize, pos: [i32; 3], block: create_engine::Block, tag: &Com
                     panels_of(&ints("LinkedGauges")),
                 );
                 d.links.insert(pos, link);
-                d.reserved.retain(|_, link| *link != pos);
+                // Saved with the link by an older version: the target's own come first.
                 for r in ints("Reserved").as_chunks::<4>().0 {
-                    d.reserved.insert(([r[0], r[1], r[2]], r[3]), pos);
+                    let target = [r[0], r[1], r[2]];
+                    if let std::collections::hash_map::Entry::Vacant(e) =
+                        d.reserved.entry((target, r[3]))
+                    {
+                        e.insert(pos);
+                        persist::mark_pos_unsaved(dim, target);
+                    }
                 }
             }
             create_engine::Block::DisplayBoard => {
@@ -3524,6 +3585,87 @@ mod tests {
     use super::{Dir, ItemStack, board_placement, count_stacks, panels_of};
     use crate::platform::{Identifier, prelude::ItemsHost, testing::FakeHost};
 
+    /// A reserved line is saved with its target, so it holds whichever of the chunks of the target
+    /// and the link loads first, and while the link's isn't loaded.
+    #[test]
+    fn a_reserved_line_is_saved_with_its_target() {
+        use super::*;
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+
+        const LINK_UP: &str = "create:display_link[facing=up,powered=false]";
+        isolated_assembly(
+            "glue::display::tests::a_reserved_line_is_saved_with_its_target",
+            || {
+                let states = [(LINK_UP, 0), ("mymod:board", 0)];
+                let (mut s, world) = TestServer::with_extra_states(&[], &states, |r| {
+                    r.block_key("create:display_link");
+                    r.block_key("mymod:board");
+                });
+                // The links in the chunk next to the targets'.
+                let (board, gone, by, other) = ([3, 64, 0], [5, 64, 0], [20, 64, 0], [1, 64, 0]);
+                s.place(board, "mymod:board");
+                s.place(by, LINK_UP);
+                with_test_world(world, || {
+                    let reserved = |s: &mut TestServer, target, line| {
+                        is_reserved(&s.level(), target, line, other)
+                    };
+                    let column = |s: &mut TestServer| {
+                        let mut data = Compound::new();
+                        Display.chunk_data_save(&s.level(), [0, 0], &mut data);
+                        data
+                    };
+                    let forget = || with_world(|w| w.dims[0].displays.reserved.clear());
+
+                    reserve_line(0, board, 0, by);
+                    assert!(!persist::marked(0, board), "line 0 is never kept");
+                    reserve_line(0, board, 2, by);
+                    reserve_line(0, gone, 1, by);
+                    assert!(persist::marked(0, board));
+                    let saved = column(&mut s);
+
+                    // The test's level answers for a chunk that isn't loaded, the game's doesn't.
+                    s.place(by, "minecraft:air");
+                    s.unloaded.insert([1, 0]);
+                    with_world(|w| w.dims[0].displays.column_unloaded(0, 0));
+                    assert!(!reserved(&mut s, board, 2));
+                    Display.chunk_load(&mut s.level(), [0, 0], &saved);
+                    assert!(reserved(&mut s, board, 2), "the link's chunk isn't loaded");
+                    assert!(!reserved(&mut s, board, 1));
+                    assert!(!reserved(&mut s, gone, 1), "no block stands there");
+                    s.unloaded.clear();
+                    s.place(by, LINK_UP);
+                    assert!(reserved(&mut s, board, 2));
+
+                    // An older version kept them with the link; the target's own come first.
+                    forget();
+                    let mut old = Compound::new();
+                    old.insert(
+                        "Reserved".into(),
+                        Tag::IntArray(vec![board[0], board[1], board[2], 1, 3, 64, 0, 3]),
+                    );
+                    let old = Compound::from([("DisplayLink".into(), Tag::Compound(old))]);
+                    with_world(|w| w.dims[0].displays.reserve(board, 3, other));
+                    load_entity(0, by, Block::DisplayLink, &old);
+                    assert!(reserved(&mut s, board, 1));
+                    let at = |line| {
+                        with_world(|w| w.dims[0].displays.reserved.get(&(board, line)).copied())
+                    };
+                    assert_eq!(at(3), Some(Some(other)));
+                    let saved = column(&mut s);
+                    forget();
+                    Display.chunk_load(&mut s.level(), [0, 0], &saved);
+                    assert_eq!((at(1), at(3)), (Some(Some(by)), Some(Some(other))));
+
+                    s.place(by, "minecraft:air");
+                    persist::clear();
+                    assert!(!reserved(&mut s, board, 1), "the link is gone");
+                    assert!(persist::marked(0, board), "and its line with it");
+                });
+            },
+        );
+    }
+
     /// What `FlapDisplayBlockEntity.write` gives for a board two wide with a dyed, glowing line set
     /// by hand and one a display link laid out.
     #[test]
@@ -3760,6 +3902,280 @@ mod tests {
             rates: Vec::new(),
             ..config.throughput.clone()
         }
+    }
+
+    /// `reserve` and `isReserved` from an addon's `accept_text`: the second link stops at the
+    /// line the first keeps, until the first is gone.
+    #[test]
+    fn an_addon_target_reserves_lines_for_a_link() {
+        use super::*;
+        use crate::api::display::{
+            DisplaySource, DisplayStats, DisplayTarget, TargetText, register_source,
+            register_target,
+        };
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+        use std::sync::Mutex;
+
+        static WRITTEN: Mutex<Vec<([i32; 3], i32)>> = Mutex::new(Vec::new());
+        const LINK: &str = "create:display_link[facing=east,powered=false]";
+
+        /// `DisplayBoardTarget.acceptFlapText`'s loop.
+        fn accept(q: &mut TargetText<'_>) {
+            for i in 0..q.text.len() as i32 {
+                let line = q.line + i;
+                if i == 0 {
+                    q.reserve(q.pos, line);
+                } else if q.is_reserved(q.pos, line) {
+                    break;
+                }
+                WRITTEN.lock().unwrap().push((q.link, line));
+            }
+        }
+
+        isolated_assembly(
+            "glue::display::tests::an_addon_target_reserves_lines_for_a_link",
+            || {
+                let target = DisplayTarget::new(|_| DisplayStats::new(4, 24), accept);
+                register_target("mymod:reserving_board", target).unwrap();
+                let source = DisplaySource::new("mymod:three", "Three", |_| {
+                    vec!["a".into(), "b".into(), "c".into()]
+                });
+                register_source("mymod:three_lines", source).unwrap();
+                let (mut s, world) = TestServer::with_extra_states(
+                    &[],
+                    &[
+                        ("mymod:three_lines", 0),
+                        ("mymod:reserving_board", 0),
+                        (LINK, 0),
+                    ],
+                    |r| {
+                        r.block_key("create:display_link");
+                        r.block_key("mymod:three_lines");
+                        r.block_key("mymod:reserving_board");
+                    },
+                );
+                let board = [3, 64, 0];
+                // The second in the next chunk.
+                let (first, second) = ([1, 64, 0], [17, 64, 2]);
+                s.place(board, "mymod:reserving_board");
+                for link in [first, second] {
+                    s.place([link[0] - 1, 64, link[2]], "mymod:three_lines");
+                    s.place(link, LINK);
+                }
+                with_test_world(world, || {
+                    let level = s.level().level;
+                    crate::glue::world::note_level(level, 0);
+                    for (link, line) in [(first, 0), (second, 1)] {
+                        with_world(|w| {
+                            let to = create_engine::display::Link {
+                                target_offset: [board[0] - link[0], 0, -link[2]],
+                                target_line: line,
+                                source: Some(Source::Addon),
+                                addon_source: Some("mymod:three".into()),
+                                ..Default::default()
+                            };
+                            w.dims[0].displays.links.insert(link, to);
+                        });
+                    }
+                    let wrote = |s: &mut TestServer, link| {
+                        WRITTEN.lock().unwrap().clear();
+                        update(&mut s.level(), link);
+                        std::mem::take(&mut *WRITTEN.lock().unwrap())
+                    };
+                    let all = |link, from: i32| -> Vec<_> {
+                        (from..from + 3).map(|line| (link, line)).collect()
+                    };
+                    assert_eq!(wrote(&mut s, first), all(first, 0));
+                    assert_eq!(
+                        wrote(&mut s, second),
+                        all(second, 1),
+                        "line 0 is never kept"
+                    );
+                    assert_eq!(wrote(&mut s, first), [(first, 0)], "line 1 is the second's");
+                    assert_eq!(wrote(&mut s, second), all(second, 1), "not from itself");
+                    s.unloaded.insert([1, 0]);
+                    assert_eq!(wrote(&mut s, first), [(first, 0)], "it still stands there");
+                    s.unloaded.clear();
+                    s.place(second, "minecraft:air");
+                    persist::clear();
+                    assert_eq!(wrote(&mut s, first), all(first, 0));
+                    assert!(persist::marked(0, board), "saved as freed");
+                    // Moved down a line and back up, over the line it kept itself.
+                    let aim = |line| {
+                        with_world(|w| {
+                            let links = &mut w.dims[0].displays.links;
+                            links.get_mut(&first).unwrap().target_line = line;
+                        });
+                    };
+                    aim(1);
+                    assert_eq!(wrote(&mut s, first), all(first, 1));
+                    aim(0);
+                    assert_eq!(wrote(&mut s, first), all(first, 0), "its own");
+                });
+            },
+        );
+    }
+
+    /// `getMultiblockBounds`: a link item outlines the whole nixie row or display board its target
+    /// is in, any other block by its own shape.
+    #[test]
+    fn a_link_item_outlines_the_whole_row_or_board() {
+        use super::client::{server_message, target_bounds};
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use create_engine::display::{CHANNEL, Shown, encode};
+
+        const TUBE: &str = "create:nixie_tube[double_face=floor,facing=north,waterlogged=false]";
+        const TURNED: &str = "create:nixie_tube[double_face=floor,facing=east,waterlogged=false]";
+        const UPPER: &str =
+            "create:display_board[down=true,facing=north,up=false,waterlogged=false]";
+        const LOWER: &str =
+            "create:display_board[down=false,facing=north,up=true,waterlogged=false]";
+        isolated_assembly(
+            "glue::display::tests::a_link_item_outlines_the_whole_row_or_board",
+            || {
+                let (mut s, _world) = TestServer::with_extra_states(
+                    &[],
+                    &[
+                        (TUBE, 0),
+                        (TURNED, 1),
+                        (UPPER, 0),
+                        (LOWER, 1),
+                        ("mymod:other", 0),
+                    ],
+                    |r| {
+                        r.block_key("create:nixie_tube");
+                        r.block_key("create:display_board");
+                        r.block_key("mymod:other");
+                    },
+                );
+                let shape = |s: &TestServer, pos| crate::glue::outline::block_bounds(s, pos);
+                for z in 0..3 {
+                    s.place([0, 64, z], TUBE);
+                }
+                s.place([0, 64, 3], TURNED);
+                s.place([5, 64, 0], "mymod:other");
+                // Of another facing, or no target of Create's.
+                for pos in [[0, 64, 3], [5, 64, 0]] {
+                    let own = shape(&s, pos);
+                    assert!(own.is_some());
+                    assert_eq!(target_bounds(&s, pos), own.map(|b| (b, true)));
+                }
+                let (from, to) = (
+                    shape(&s, [0, 64, 0]).unwrap(),
+                    shape(&s, [0, 64, 2]).unwrap(),
+                );
+                for z in 0..3 {
+                    let whole = target_bounds(&s, [0, 64, z]);
+                    assert_eq!(whole, Some(((from.0, to.1), true)), "{z}");
+                }
+
+                for x in 0..3 {
+                    s.place([x, 71, 8], UPPER);
+                    s.place([x, 70, 8], LOWER);
+                }
+                let at = [1, 70, 8];
+                let own = shape(&s, at).map(|b| (b, false));
+                assert_eq!(target_bounds(&s, at), own, "not told of yet");
+                let told = [Shown::Board {
+                    pos: [2, 71, 8],
+                    x_size: 3,
+                    y_size: 2,
+                    lines: Vec::new(),
+                    colour: Vec::new(),
+                    glowing: Vec::new(),
+                }];
+                assert!(server_message(&mut s, CHANNEL, &encode(&told)));
+                let (low, high) = (
+                    shape(&s, [0, 70, 8]).unwrap(),
+                    shape(&s, [2, 71, 8]).unwrap(),
+                );
+                for pos in [[0, 71, 8], [1, 71, 8], [2, 71, 8], at, [2, 70, 8]] {
+                    let whole = Some(((low.0, high.1), true));
+                    assert_eq!(target_bounds(&s, pos), whole, "{pos:?}");
+                }
+            },
+        );
+    }
+
+    /// `getMultiblockBounds` and `getLineOptionText` of an addon's target, and Create's own where
+    /// it gives none or panicked.
+    #[test]
+    fn an_addon_target_gives_its_outline_and_line_names() {
+        use super::client::target_bounds;
+        use super::link_screen::addon_line_name;
+        use crate::api::display::{
+            DisplayStats, DisplayTarget, TargetBounds, TargetText, register_target,
+        };
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::platform::Text;
+
+        fn bounds(
+            _: &dyn crate::platform::ClientHost,
+            [x, y, z]: [i32; 3],
+        ) -> Option<TargetBounds> {
+            let [x, y, z] = [x, y, z].map(f64::from);
+            match x as i32 {
+                0 => Some(TargetBounds::new(
+                    [x + 1.0, y, z + 1.0],
+                    [x - 2.0, y + 2.0, z],
+                )),
+                1 => Some(TargetBounds::new([x, f64::NAN, z], [x, y, z])),
+                2 => None,
+                4 => Some(TargetBounds::new([x, y, z], [x, f64::NAN, z])),
+                6 => Some(TargetBounds::new([x, y, z], [x, y, f64::INFINITY])),
+                _ => panic!("no bounds"),
+            }
+        }
+
+        isolated_assembly(
+            "glue::display::tests::an_addon_target_gives_its_outline_and_line_names",
+            || {
+                const BOARD: &str = "mymod:wide_board";
+                let plain =
+                    DisplayTarget::new(|_| DisplayStats::new(4, 24), |_: &mut TargetText<'_>| ());
+                let named = plain
+                    .with_bounds(bounds)
+                    .with_line_name(|line| Text::literal(format!("Platform {}", line + 1)));
+                register_target(BOARD, named).unwrap();
+                let (mut s, _world) =
+                    TestServer::with_extra_states(&[], &[(BOARD, 0), ("mymod:other", 0)], |r| {
+                        r.block_key(BOARD);
+                        r.block_key("mymod:other");
+                    });
+                for x in [0, 1, 2, 3, 4, 6] {
+                    s.place([x, 64, 0], BOARD);
+                }
+                s.place([5, 64, 0], "mymod:other");
+                let shape = |s: &TestServer, x| {
+                    let shape = crate::glue::outline::block_bounds(s, [x, 64, 0]);
+                    assert!(shape.is_some());
+                    shape
+                };
+                let own = |s: &TestServer, x, known| shape(s, x).map(|b| (b, known));
+                let whole = Some((([-2.0, 64.0, 0.0], [1.0, 66.0, 1.0]), true));
+                assert_eq!(target_bounds(&s, [0, 64, 0]), whole);
+                // None yet is asked again, a block without bounds of its own isn't.
+                for (x, known) in [(1, false), (2, false), (4, false), (6, false), (5, true)] {
+                    let own = shape(&s, x).map(|b| (b, known));
+                    assert_eq!(target_bounds(&s, [x, 64, 0]), own, "{x}");
+                }
+                let name = |s: &TestServer, x, line| addon_line_name(s, [x, 64, 0], line);
+                assert_eq!(name(&s, 0, 2).as_deref(), Some("Platform 3"));
+                assert_eq!(name(&s, 5, 2), None, "not a target");
+
+                // A panic drops the target: the block's own shape and Create's line names.
+                assert_eq!(target_bounds(&s, [3, 64, 0]), own(&s, 3, false));
+                assert_eq!(target_bounds(&s, [0, 64, 0]), own(&s, 0, true));
+                assert_eq!(name(&s, 0, 2), None);
+                register_target(BOARD, named).unwrap();
+                assert_eq!(target_bounds(&s, [0, 64, 0]), whole);
+                assert_eq!(name(&s, 0, 0).as_deref(), Some("Platform 1"));
+                register_target(BOARD, plain).unwrap();
+                assert_eq!(target_bounds(&s, [0, 64, 0]), own(&s, 0, true));
+                assert_eq!(name(&s, 0, 0), None);
+            },
+        );
     }
 
     #[test]

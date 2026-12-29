@@ -322,6 +322,19 @@ pub struct Context {
     pub run: u32,
 }
 
+impl Context {
+    /// `SequenceContext.fromGearshift`: a turn of `value` by a holder turning at `speed`, and its
+    /// `relativeValue`.
+    pub fn from_gearshift(distance: bool, value: f32, speed: f32) -> (Context, f32) {
+        let context = Context {
+            distance,
+            value,
+            run: 0,
+        };
+        (context, if speed == 0.0 { 0.0 } else { value / speed })
+    }
+}
+
 /// `KineticBlockEntity.copySequenceContextFrom` normally inherits the source's context.
 /// Valve handles and sequenced gearshifts override it with a no-op and own even an absent
 /// context (`HandCrankBlockEntity.tick`, `SequencedGearshiftBlockEntity.run`).
@@ -1272,10 +1285,19 @@ impl Kinetics {
         if old.generated != part.generated || (old.capacity == 0.0 && part.capacity != 0.0) {
             self.addon_generated.push(pos);
         }
+        if old.context == SequenceContextSource::Owned
+            && part.context == SequenceContextSource::Inherited
+        {
+            // Its own sequence is gone: `copySequenceContextFrom` its source, if it has one.
+            let source = self.resolve_source(self.nodes[id as usize].state.source);
+            self.nodes[id as usize].state.seq =
+                source.and_then(|source| self.nodes[source as usize].state.seq);
+        }
         let figures = |p: Part| Part {
             generated: 0.0,
             capacity: 0.0,
             impact: 0.0,
+            context: SequenceContextSource::Inherited,
             ..p
         };
         let mut events = Vec::new();
@@ -4887,6 +4909,8 @@ mod tests {
 
     #[test]
     fn a_sequence_context_reaches_what_the_gearshift_or_valve_turns_scaled_by_its_speed() {
+        let relative = |speed| Context::from_gearshift(false, 90.0, speed).1;
+        assert_eq!([0.0, -24.0].map(relative), [0.0, -3.75], "none at no speed");
         let ctx = |distance, value| Context {
             distance,
             value,
