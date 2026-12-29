@@ -759,19 +759,30 @@ fn reserve_line(dim: usize, target: [i32; 3], line: i32, link: [i32; 3]) {
     }
 }
 
-/// `DisplayTarget.isReserved`; a line that is free again is no longer saved with the target.
+/// `DisplayTarget.isReserved`, for one of Create's own targets.
 fn is_reserved(lv: &ServerLevel<'_>, target: [i32; 3], line: i32, link: [i32; 3]) -> bool {
+    reserved_in(&*lv.host, lv.level, lv.dim, target, line, link)
+}
+
+/// `DisplayTarget.isReserved`; a line that is free again is no longer saved with the target.
+fn reserved_in(
+    host: &dyn ServerHost,
+    level: crate::platform::LevelRef,
+    dim: usize,
+    target: [i32; 3],
+    line: i32,
+    link: [i32; 3],
+) -> bool {
     let (reserved, freed) = with_world(|w| {
         let table = &w.table;
-        let d = &mut w.dims[lv.dim].displays;
+        let d = &mut w.dims[dim].displays;
         let before = d.reserved.len();
-        let is_link = |p| is_link(table, &*lv.host, lv.level, p);
-        let reserved = d.is_reserved(target, line, link, is_link);
+        let reserved = d.is_reserved(target, line, link, |p| is_link(table, host, level, p));
         (reserved, d.reserved.len() < before)
     })
     .unwrap_or_default();
     if freed {
-        persist::mark_pos_unsaved(lv.dim, target);
+        persist::mark_pos_unsaved(dim, target);
     }
     reserved
 }
@@ -813,21 +824,7 @@ pub(crate) fn line_reserved(
     line: i32,
     link: [i32; 3],
 ) -> bool {
-    let Some(dim) = super::world::level_of(level) else {
-        return false;
-    };
-    let (reserved, freed) = with_world(|w| {
-        let table = &w.table;
-        let d = &mut w.dims[dim].displays;
-        let before = d.reserved.len();
-        let reserved = d.is_reserved(on, line, link, |p| is_link(table, host, level, p));
-        (reserved, d.reserved.len() < before)
-    })
-    .unwrap_or_default();
-    if freed {
-        persist::mark_pos_unsaved(dim, on);
-    }
-    reserved
+    super::world::level_of(level).is_some_and(|dim| reserved_in(host, level, dim, on, line, link))
 }
 
 /// `DisplayTargetStats` of a target; an addon target's rows and columns are clamped to
@@ -4123,8 +4120,10 @@ mod tests {
                     [x + 1.0, y, z + 1.0],
                     [x - 2.0, y + 2.0, z],
                 )),
-                1 => Some(TargetBounds::new([x, f64::NAN, z], [x, y, f64::INFINITY])),
+                1 => Some(TargetBounds::new([x, f64::NAN, z], [x, y, z])),
                 2 => None,
+                4 => Some(TargetBounds::new([x, y, z], [x, f64::NAN, z])),
+                6 => Some(TargetBounds::new([x, y, z], [x, y, f64::INFINITY])),
                 _ => panic!("no bounds"),
             }
         }
@@ -4144,7 +4143,7 @@ mod tests {
                         r.block_key(BOARD);
                         r.block_key("mymod:other");
                     });
-                for x in 0..4 {
+                for x in [0, 1, 2, 3, 4, 6] {
                     s.place([x, 64, 0], BOARD);
                 }
                 s.place([5, 64, 0], "mymod:other");
@@ -4157,7 +4156,7 @@ mod tests {
                 let whole = Some((([-2.0, 64.0, 0.0], [1.0, 66.0, 1.0]), true));
                 assert_eq!(target_bounds(&s, [0, 64, 0]), whole);
                 // None yet is asked again, a block without bounds of its own isn't.
-                for (x, known) in [(1, false), (2, false), (5, true)] {
+                for (x, known) in [(1, false), (2, false), (4, false), (6, false), (5, true)] {
                     let own = shape(&s, x).map(|b| (b, known));
                     assert_eq!(target_bounds(&s, [x, 64, 0]), own, "{x}");
                 }

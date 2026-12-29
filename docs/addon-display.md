@@ -55,6 +55,9 @@ fn accept_lines(ctx: &mut TargetText<'_>) {
         if line >= ROWS {
             break;
         }
+        if line < 0 {
+            continue;
+        }
         if i == 0 {
             ctx.reserve(ctx.pos, line);
         } else if ctx.is_reserved(ctx.pos, line) {
@@ -84,10 +87,11 @@ register_target(
 ```
 
 - **`reserve(on, line)` and `is_reserved(on, line)`** are `DisplayTarget.reserve` and `isReserved`. `on` is the block
-  that holds the lines: the target, or its controller where it has several blocks. Create reserves nothing by itself for
-  an addon's target. Its own boards and signs do as above: they reserve the first line a link writes and stop at a later
-  one that another link reserved. Line 0 is never reserved. A line is free again once no display link stands where the
-  one that reserved it stood; a link set to another line keeps the old one too, as in Java.
+  that holds the lines: the target, or its controller where it has several blocks. Create reserves nothing by itself
+  for an addon's target. Its own boards and signs do as above: they reserve the first line a link writes and stop at a
+  later one that another link reserved. Line 0 is never reserved. Asking `is_reserved` about a line the link keeps
+  itself gives it up, as in Java, so don't ask about the one just reserved. A line is free again once no display link
+  stands where the one that reserved it stood; a link set to another line keeps the old one too, as in Java.
 - Reservations are saved with the chunk of `on` (in Java in its block entity's data), and hold while the link's chunk
   isn't loaded. They outlast another block in its place, unless `on` is air when the world is saved.
 - **`with_bounds`** is the box a display link item outlines round the target it selected (`getMultiblockBounds`), in
@@ -95,9 +99,10 @@ register_target(
   finite, it is the box of the block's own shape, or the whole block where that is empty. So it may answer `None` until
   the client knows the target's size.
 - **`with_line_name`** names a line, counted from 0, in the link's screen (`getLineOptionText`). Without it that is
-  Create's "Line 1" and on. The name isn't cut, so keep it short.
+  Create's "Line 1" and on. The name isn't cut and its style isn't shown, so keep it short and plain.
 - The outline and the names are asked on the client, so register the target on both sides for them. A callback
-  that panics there drops the target on that client only, which then shows Create's own.
+  that panics there drops the target for that game, which then shows Create's own. On a client that joined a server the
+  server's target goes on; in single player and for the host of a LAN world links stop writing to it as well.
 
 ## Sources (`register_source`, `notify_source_changed`)
 
