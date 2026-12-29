@@ -3202,6 +3202,19 @@ fn span(a: [i32; 3], b: [i32; 3]) -> ([i32; 3], [i32; 3]) {
     )
 }
 
+/// Keeps in the saved `data` of the block at `at` what only the railway knows of it: a track's far
+/// copies, and which way an edge point's pick points.
+fn keep_railway(lv: &ServerLevel<'_>, at: [i32; 3], data: &mut Compound) {
+    use crate::glue::trains::{points, saved, tracks};
+    saved::list_far_copies(lv.dim, at, data);
+    let state = lv.level.block_state(&*lv.host, at);
+    if state.is_some_and(|s| points::is_point_state(&*lv.host, s)) {
+        tracks::carry_addon_pick(lv.dim, at, &data.clone(), data);
+    } else {
+        tracks::carry_pick(lv.dim, at, data);
+    }
+}
+
 /// `SchematicExport.saveSchematic` on the server of the box between two corners: the blocks and
 /// the entities in it, saved with all their data (printing filters it), and the glue boxes
 /// clamped to the box (`SchematicAndQuillItem.clampGlueBoxes`). None over `limits`.
@@ -3215,10 +3228,7 @@ fn export(
     let host: &dyn Host = &*lv.host;
     let keep = |p: &PaletteState| keeps_data(host, p);
     let dim = lv.dim;
-    let far = |at, data: &mut Compound| {
-        crate::glue::trains::saved::list_far_copies(dim, at, data);
-        crate::glue::trains::tracks::carry_pick(dim, at, data);
-    };
+    let far = |at, data: &mut Compound| keep_railway(lv, at, data);
     let (mut structure, mut left) =
         export_blocks(host, lv.level, (min, max), limits, keep, far, |add| {
             loaded_blocks(host, lv.level, min, max, add)
@@ -4596,6 +4606,81 @@ mod hardening_tests {
                         // Create's `read` leaves these when the data has none.
                         assert!(c.flying.len() == 1 && c.place.is_some());
                     });
+                });
+            },
+        );
+    }
+
+    /// An addon's edge point that is no point now isn't on the railway, and what a schematic saves
+    /// and a client prints of it says which way its pick points all the same: along its track, or
+    /// the way a structure turned it.
+    #[test]
+    fn an_addon_edge_point_that_is_off_is_saved_with_the_way_it_points() {
+        use crate::api::trains::points::register_point;
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use create_engine::track::TrackShape;
+        use std::sync::OnceLock;
+        const POINT: &str = "mymod:penalty_anchor";
+        static KIND: OnceLock<crate::platform::BlockEntityTypeKey> = OnceLock::new();
+        fn setup(r: &mut dyn crate::platform::Registrar) {
+            r.block_key(POINT);
+            let kind = r.block_entity_type(POINT).blocks(&[POINT]).build();
+            let _ = KIND.set(kind);
+            register_point(r, POINT, &kind, |_| None).unwrap();
+        }
+        isolated_assembly(
+            "glue::schematics::hardening_tests::an_addon_edge_point_that_is_off_is_saved_with_the_way_it_points",
+            || {
+                let pos = [4, 64, 4];
+                let (mut s, world) = TestServer::with_extra_states(&[], &[(POINT, 0)], setup);
+                crate::glue::world::with_test_world(world, || {
+                    crate::glue::world::note_level(s.level().level, 0);
+                    super::super::world::with_world(|w| {
+                        for x in 0..20 {
+                            let at = create_engine::network::Place {
+                                dim: 0,
+                                pos: [x, 63, 6],
+                            };
+                            w.railway.set_track(at, TrackShape::Xo);
+                        }
+                    });
+                    let list = |way: [f64; 3]| {
+                        Tag::List(way.iter().map(|v| Tag::Double(v.to_bits())).collect())
+                    };
+                    let way_in = |data: Option<Tag>| {
+                        let Some(Tag::List(way)) = data else {
+                            return Vec::new();
+                        };
+                        let number = |v: &Tag| match v {
+                            Tag::Double(v) => f64::from_bits(*v),
+                            _ => f64::NAN,
+                        };
+                        way.iter().map(number).collect()
+                    };
+                    let up = [0.0, 1.0, 0.0];
+                    // Along the track's axis whichever way it looks (`prevDirection`).
+                    for (front, turned, way) in [
+                        (0, None, [1.0, 0.0, 0.0]),
+                        (1, None, [1.0, 0.0, 0.0]),
+                        (1, Some(up), up),
+                    ] {
+                        let mut own = Compound::from([
+                            ("TargetTrack".into(), Tag::IntArray(vec![1, -1, 2])),
+                            ("TargetDirection".into(), Tag::Byte(front)),
+                        ]);
+                        if let Some(turned) = turned {
+                            own.insert("RotatedAxis".into(), list(turned));
+                        }
+                        s.with_entity(pos, POINT, *KIND.get().unwrap(), own.clone());
+                        let lv = s.level();
+                        let sent = saved_data::addon_client_settings(&lv, pos, POINT, 1 << 16);
+                        let sent = sent.unwrap();
+                        let sent = sent.get(&"PrevAxis".into()).cloned();
+                        assert_eq!(way_in(sent), way, "sent");
+                        keep_railway(&lv, pos, &mut own);
+                        let saved = own.get(&"PrevAxis".into()).cloned();
+                        assert_eq!(way_in(saved), way, "saved");
+                    }
                 });
             },
         );

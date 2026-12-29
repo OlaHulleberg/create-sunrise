@@ -1750,9 +1750,13 @@ pub fn structure_from_nbt(w: &mut CreateWorld, levels: &[Option<usize>], data: &
     };
     for row in int_rows(data, "Points").as_chunks::<8>().0 {
         let block = usize::try_from(row[4]).ok().and_then(|i| blocks.get(i));
-        if let (Some(at), Some(block)) = (place(&row[..4]), block)
-            && crate::glue::trains::points::is_registered_id(block)
-        {
+        if let (Some(at), Some(block)) = (place(&row[..4]), block) {
+            if !crate::glue::trains::points::is_registered_id(block) {
+                // Its block may go while its mod is away, and nothing would take the row off
+                // then: the next save is without it.
+                super::railway_data::mark_unsaved();
+                continue;
+            }
             let cost = PointPenalty {
                 penalty: row[5] as u32,
                 directional: row[6] != 0,

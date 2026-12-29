@@ -288,8 +288,7 @@ pub mod points {
         /// The block can't be an edge point: it, or its block entity type, acts as one of
         /// Create's blocks (`create::api::blocks::acts_as`), is Create's own kinetic type, or is
         /// already registered for another addon role (a kinetic part or forwarder, a Redstone
-        /// Link, a processing block, a spout target, a rope pulley or its parts, a pole, a track
-        /// material or a bogey); or
+        /// Link, a rope pulley or its parts, a pole, a track material or a bogey); or
         /// Create's part can't be attached to the block entity type (one the game declares, or
         /// not issued by this registration).
         InvalidBlock { id: String },
