@@ -542,6 +542,13 @@ That was before the rebase onto #1608 to #1610; single player was played again a
 
 Not played: an addon board of several blocks with a controller, and links on contraptions.
 
+**After review** (branch `fix/target-bounds-nan`): a box with a NaN corner now gives the block's own outline; before, it shrank to a
+point and none was seen. Played in survival with 20 health and no resistance, in single player and on a dedicated server with a
+joined client: that box, an addon's line on Create's own sign, a restart, and an outline that panics (in single player links stop
+writing to that board, on a server they go on); on the server also the line set in the screen and the second link broken.
+In the review of the first branch, a board of three blocks with a controller and two links was played in both modes. Not played: LAN,
+links on contraptions, and addon blocks acting as Create's board.
+
 ## Cabins, windmills and printing deployers on structures (#882, #1240, #1173), in game on Dev `814d486`
 
 Survival, 20 health, no damage resistance, in single player and on a dedicated server with a joined client; main

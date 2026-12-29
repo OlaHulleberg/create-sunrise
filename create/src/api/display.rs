@@ -120,7 +120,8 @@ impl TargetText<'_> {
 
     /// Whether another link that still stands [keeps](Self::reserve) `line` of the block at `on`
     /// (`DisplayTarget.isReserved`). Create's own targets reserve the first line they write and
-    /// stop at a later one that is reserved.
+    /// stop at a later one that is reserved. As in Java, asking about a line this link keeps itself
+    /// gives that line up, so don't ask about the one just reserved.
     pub fn is_reserved(&self, on: [i32; 3], line: i32) -> bool {
         crate::glue::display::line_reserved(&*self.host, self.level, on, line, self.link)
     }
@@ -139,9 +140,17 @@ pub struct TargetBounds {
 impl TargetBounds {
     /// The box between two opposite corners, in any order.
     pub fn new(a: [f64; 3], b: [f64; 3]) -> Self {
+        // `f64::min` would drop a NaN.
+        let sorted = |i: usize| {
+            if a[i] > b[i] {
+                (b[i], a[i])
+            } else {
+                (a[i], b[i])
+            }
+        };
         Self {
-            min: std::array::from_fn(|i| a[i].min(b[i])),
-            max: std::array::from_fn(|i| a[i].max(b[i])),
+            min: std::array::from_fn(|i| sorted(i).0),
+            max: std::array::from_fn(|i| sorted(i).1),
         }
     }
 }

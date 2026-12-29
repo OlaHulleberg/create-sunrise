@@ -1163,9 +1163,12 @@ A source can have a list of modes in the link's screen (`with_modes`, read from 
 (`with_label`) and a progress bar (`with_progress_bar`, `SourceQuery::progress_bar`), as Create's
 `SingleLineDisplaySource` and `PercentOrProgressBarDisplaySource`.
 
+From the release after `6.0.11-0.2.12` a target can share its lines between links (`TargetText::reserve`,
+`is_reserved`), give the box a link item outlines (`with_bounds`) and name its lines (`with_line_name`).
+
 See [Addon display links](addon-display.md) for the callback contracts, the default 100-tick
-refresh, persistence and what is not exposed (other configuration widgets, custom flap layouts, target
-line-option text, multiblock bounds and reservation, and block-entity-type registration).
+refresh, persistence and what is not exposed (other configuration widgets, custom flap layouts and
+block-entity-type registration).
 
 ---
 
