@@ -3,9 +3,11 @@
 //! are taken out as they are read, so nothing is there twice; a print has no contents
 //! ([`schematic_java::adopt`] alone).
 
-use crate::schematic::Nbt;
-use crate::{Block, controller, depot, dye, filter, package, schematic_java};
+use crate::schematic::{Nbt, PaletteState};
+use crate::vault::SLOTS;
+use crate::{Block, controller, depot, dye, filter, package, schematic_java, stock, worldshaper};
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 
 type Map = BTreeMap<String, Nbt>;
 
@@ -57,8 +59,12 @@ pub fn filters(block: Block, data: &mut Nbt, up: Upgrade<'_>) {
 
 const OURS: &str = "create:";
 const CUSTOM: &str = "minecraft:custom_data";
-/// The most a saved stack counts (`ItemStack.CODEC`).
+/// The most a saved stack counts (`ItemStack.CODEC`): one that says more holds this many.
 const MOST: i32 = 99;
+/// The most `vaultCapacity` allows.
+const MOST_SLOTS: i32 = 2048;
+/// What a block saved has no slot for here: it is dropped at the block.
+pub const SPILL: &str = "create:spill";
 
 struct Read<'a> {
     c: &'a mut Map,
@@ -157,8 +163,7 @@ impl Read<'_> {
         match block {
             Block::ItemVault => {
                 let java = matches!(self.c.get("Inventory"), Some(Nbt::Compound(_)));
-                let items = self.handler("Inventory", crate::vault::SLOTS);
-                self.fill(items);
+                self.vault();
                 if java && self.moved() {
                     for key in ["Controller", "Size", "Length", "LastKnownPos"] {
                         self.c.remove(key);
@@ -167,6 +172,16 @@ impl Read<'_> {
                 }
             }
             Block::FluidTank => self.tank(),
+            Block::CreativeFluidTank => {
+                let content = self.take_map("TankContent");
+                if let Some(mut held) = fluid(content.as_ref(), self.up) {
+                    held.remove("Amount");
+                    self.add("CreativeTank", held);
+                }
+            }
+            Block::CopperBacktank | Block::NetheriteBacktank => self.backtank(),
+            // The settings made it of what Java kept among the block's components.
+            Block::Clipboard => self.shown_as("ClipboardItem", "ClipboardItem"),
             Block::Depot | Block::TrackStation => self.depot(),
             Block::WeightedEjector => {
                 self.depot();
@@ -227,6 +242,60 @@ impl Read<'_> {
             Block::CopycatPanel | Block::CopycatStep => self.shown("CopycatItem"),
             _ => {}
         }
+    }
+
+    /// `ItemVaultBlockEntity.write`: what `vaultCapacity` gave it room for beyond the port's slots
+    /// goes to the free ones, the rest to [`SPILL`].
+    fn vault(&mut self) {
+        let size = self.c.get("Inventory").and_then(|i| i.get("Size")?.int());
+        let size = size.map_or(0, |n| n.clamp(0, MOST_SLOTS) as usize);
+        let mut items = self.handler("Inventory", size.max(SLOTS));
+        let mut more = items.split_off(&SLOTS).into_values();
+        for slot in 0..SLOTS {
+            if let Entry::Vacant(free) = items.entry(slot)
+                && let Some(item) = more.next()
+            {
+                free.insert(item);
+            }
+        }
+        let more: Vec<Nbt> = more.collect();
+        self.fill(items);
+        if !more.is_empty() {
+            self.put(SPILL, Nbt::List(more));
+        }
+    }
+
+    /// `components` of an item or a block entity as this game's, Create's own where the port keeps
+    /// them.
+    fn components(&self, components: Nbt) -> Option<Nbt> {
+        let bearer = Nbt::compound([
+            ("id", Nbt::String("minecraft:stone".into())),
+            ("count", Nbt::Int(1)),
+            ("components", components),
+        ]);
+        self.item(Some(&bearer))?.get("components").cloned()
+    }
+
+    /// `BacktankBlockEntity.write`: all the item it was placed from had but its air.
+    fn backtank(&mut self) {
+        let has = |v: &Nbt| matches!(v, Nbt::Compound(c) if !c.is_empty());
+        let placed = self.take("Components", has);
+        let Some(all) = placed.or_else(|| self.c.get("components").cloned()) else {
+            return self.name();
+        };
+        let mut all = self.components(all);
+        if let Some(Nbt::Compound(all)) = &mut all
+            && let Some(Nbt::Compound(custom)) = all.get_mut(CUSTOM)
+        {
+            custom.remove(crate::equipment::AIR_KEY);
+            if custom.is_empty() {
+                all.remove(CUSTOM);
+            }
+        }
+        self.c.remove("components");
+        let all = all.filter(|all| *all != Nbt::Compound(Map::new()));
+        self.c.extend(all.map(|all| ("components".to_owned(), all)));
+        self.name();
     }
 
     /// Whether a block of a vault or a tank stands elsewhere than it was saved (`LastKnownPos`):
@@ -425,6 +494,12 @@ impl Read<'_> {
         self.fill(items);
         if !kinds.is_empty() {
             self.put("Compartments", Nbt::List(kinds));
+            // What Create itself keeps there is in the keys above.
+            if let Some(Nbt::Compound(mut all)) = self.c.remove("components") {
+                all.retain(|key, _| !key.starts_with(OURS));
+                let all = self.components(Nbt::Compound(all));
+                self.c.extend(all.map(|all| ("components".to_owned(), all)));
+            }
         }
         self.name();
     }
@@ -434,16 +509,13 @@ impl Read<'_> {
         let Some(name) = self.take("CustomName", |n| n.text().is_some()) else {
             return;
         };
-        let named = Nbt::compound([
-            ("id", Nbt::String("minecraft:stone".into())),
-            ("count", Nbt::Int(1)),
-            ("components", Nbt::compound([(NAME, name)])),
-        ]);
-        let name = (self.up)(named, false).and_then(|i| i.get("components")?.get(NAME).cloned());
-        let Some(name) = name else { return };
+        let read = self.components(Nbt::compound([(NAME, name)]));
+        let Some(name) = read.and_then(|c| c.get(NAME).cloned()) else {
+            return;
+        };
         let components = self.c.entry("components".into());
         if let Nbt::Compound(c) = components.or_insert_with(|| Nbt::Compound(Map::new())) {
-            c.entry(NAME.into()).or_insert(name);
+            c.insert(NAME.into(), name);
         }
     }
 
@@ -782,8 +854,14 @@ impl Read<'_> {
 
     /// The one stack, `Item`, the settings left as it was under `key`.
     fn shown(&mut self, key: &str) {
-        if let Some(read) = self.item(self.c.get("Item")) {
-            self.put(key, read);
+        self.shown_as("Item", key);
+    }
+
+    fn shown_as(&mut self, from: &str, key: &str) {
+        if self.own.iter().all(|k| k != key)
+            && let Some(read) = self.item(self.c.get(from))
+        {
+            self.c.insert(key.to_owned(), read);
         }
     }
 
@@ -1029,9 +1107,10 @@ fn ported(tag: &Nbt, up: Upgrade<'_>) -> Option<(Nbt, bool)> {
     let old = tag.get("Count").is_some() || tag.get("tag").is_some();
     let count = tag.get("count").or_else(|| tag.get("Count"));
     let count = count.map_or(Some(1), Nbt::int)?;
-    if matches!(id, "" | "minecraft:air") || !(1..=MOST).contains(&count) {
+    if matches!(id, "" | "minecraft:air") || count < 1 {
         return None;
     }
+    let count = count.min(MOST);
     let mut out = vec![("id", Nbt::String(id.to_owned()))];
     if old {
         out.push(("Count", Nbt::Byte(count as i8)));
@@ -1042,13 +1121,27 @@ fn ported(tag: &Nbt, up: Upgrade<'_>) -> Option<(Nbt, bool)> {
     if let Some(Nbt::Compound(components)) = tag.get("components") {
         let mut kept = Map::new();
         let mut custom = Map::new();
+        custom.extend(old_clipboard(components));
         for (key, value) in components {
             if let Some(name) = key.strip_prefix(OURS) {
+                if name == "auto_request_data" {
+                    kept.insert(GLINT.into(), Nbt::Byte(1));
+                }
                 custom.extend(ours(name, value, up));
             } else if key == CUSTOM {
                 if let Nbt::Compound(c) = value {
                     custom.extend(c.clone());
                 }
+            } else if key == "minecraft:block_entity_data"
+                && let Some(Nbt::IntArray(freq)) = value.get("Freq")
+                && let Ok(freq) = <&[i32; 4]>::try_from(freq.as_slice())
+            {
+                // `LogisticallyLinkedBlockItem.networkFromStack`.
+                let network = freq
+                    .iter()
+                    .fold(0, |id, part| id << 32 | u128::from(*part as u32));
+                custom.insert("Freq".into(), Nbt::String(stock::network_text(network)));
+                kept.insert(GLINT.into(), Nbt::Byte(1));
             } else if let Nbt::List(list) = value
                 && HOLDS.contains(&key.as_str())
             {
@@ -1065,6 +1158,25 @@ fn ported(tag: &Nbt, up: Upgrade<'_>) -> Option<(Nbt, bool)> {
         }
     }
     Some((Nbt::compound(out), false))
+}
+
+const GLINT: &str = "minecraft:enchantment_glint_override";
+
+/// `ItemStackMixin.create$migrateOldClipboardComponents`: a clipboard's components of before
+/// `clipboard_content`, as that.
+fn old_clipboard(components: &Map) -> Option<(String, Nbt)> {
+    const KEY: &str = "create:clipboard_content";
+    if components.contains_key(KEY) {
+        return None;
+    }
+    let old = |key: &str| components.get(&format!("create:clipboard_{key}")).cloned();
+    let mut content = Map::new();
+    for key in ["pages", "type", "previously_opened_page"] {
+        content.extend(old(key).map(|v| (key.to_owned(), v)));
+    }
+    content.extend(old("read_only").map(|_| ("read_only".to_owned(), Nbt::Byte(1))));
+    let content = (!content.is_empty()).then_some(Nbt::Compound(content))?;
+    Some((KEY.to_owned(), schematic_java::clipboard_content(&content)))
 }
 
 /// Create's own component `name` (`AllDataComponents`) as the port keeps it in the item's custom
@@ -1102,6 +1214,33 @@ fn ours(name: &str, value: &Nbt, up: Upgrade<'_>) -> Option<(String, Nbt)> {
         "package_address" | "toolbox_uuid" | "sequenced_assembly" | "train_schedule" => {
             (key, value.clone())
         }
+        "auto_request_data" => {
+            let of = |from: &str| value.get(from).cloned();
+            let all = [
+                (
+                    "EncodedRequest",
+                    of("encoded_request").map(|o| order(&o, up)),
+                ),
+                ("EncodedAddress", of("encoded_target_address")),
+                ("TargetPos", of("target_offset")),
+                ("TargetDim", of("target_dim")),
+            ];
+            let all = all.into_iter().filter_map(|(k, v)| Some((k, v?)));
+            ("AutoRequest".to_owned(), Nbt::compound(all))
+        }
+        "symmetry_wand"
+        | "symmetry_wand_enable"
+        | "shaper_brush"
+        | "shaper_brush_params"
+        | "shaper_tool"
+        | "shaper_placement_options" => (key, value.clone()),
+        // `Lang.asId` parts no words.
+        "placement_pattern" if value.text() == Some("inversecheckered") => {
+            let own = worldshaper::Pattern::InverseCheckered.name();
+            (key, Nbt::String(own.to_owned()))
+        }
+        "placement_pattern" => (key, value.clone()),
+        "shaper_block_used" => (key, Nbt::String(PaletteState::saved(value)?.text())),
         _ if [
             filter::RESPECT_NBT_KEY,
             filter::BLACKLIST_KEY,
@@ -1277,6 +1416,7 @@ mod tests {
         let want = vec![
             slot(0, stack("minecraft:diamond", 64)),
             slot(3, stack("minecraft:coal", 2)),
+            slot(4, stack("minecraft:coal", 99)),
             slot(6, old),
         ];
         assert_eq!(items(&data), want);
@@ -1489,7 +1629,7 @@ mod tests {
             with(t, vec![by, ("FanProcessingTime", Nbt::Int(9))])
         };
         let list = vec![
-            transported(stack("minecraft:coal", 200), 7.0, 0),
+            transported(stack("minecraft:coal", 0), 7.0, 0),
             transported(stack("minecraft:coal", 16), 6.5, 5),
             fan(transported(part, 1.5, 1)),
         ];
@@ -1682,7 +1822,7 @@ mod tests {
             ),
             ("create:package_address", text("Home")),
             ("create:banktank_air", Nbt::Int(900)),
-            ("create:shaper_tool", text("fill")),
+            ("create:schematic_hash", ints(&[1])),
             ("create:schematic_file", text("mill.nbt")),
             ("create:schematic_deployed", Nbt::Byte(1)),
             ("create:schematic_anchor", ints(&[1, 64, 3])),
@@ -1906,6 +2046,224 @@ mod tests {
             stack(id, 1),
             vec![("components", Nbt::compound(components))],
         )
+    }
+
+    #[test]
+    fn a_larger_vault_fills_its_free_slots_and_drops_the_rest() {
+        let gems = |n| stack("minecraft:diamond", n);
+        let full = (0..25).filter(|n| *n != 7).map(|n| at(n, gems(n + 1)));
+        let held = |size, more: Vec<Nbt>| {
+            let all = full.clone().chain(more).collect();
+            read_as(Block::ItemVault, vec![("Inventory", handler(size, all))])
+        };
+        let read = held(25, vec![at(25, gems(64)), at(9999, gems(64))]);
+        let own = |n: i32| slot(n as i8, gems(if n == 7 { 21 } else { n + 1 }));
+        assert_eq!(items(&read), (0..20).map(own).collect::<Vec<_>>());
+        let spilt = Nbt::List((22..26).map(gems).collect());
+        assert_eq!(read.get(SPILL), Some(&spilt));
+        assert_eq!(held(20, vec![]).get(SPILL), None);
+        // More than `vaultCapacity` can be is no vault's.
+        let Some(Nbt::List(spilt)) = held(i32::MAX, vec![at(9999, gems(64))]).get(SPILL).cloned()
+        else {
+            panic!()
+        };
+        assert_eq!(spilt.len(), 4);
+    }
+
+    #[test]
+    fn a_placed_backtank_keeps_what_its_item_had_but_its_air() {
+        let java = || {
+            Nbt::compound([
+                ("create:banktank_air", Nbt::Int(900)),
+                ("minecraft:custom_name", text("\"Lungs\"")),
+                (
+                    "minecraft:enchantments",
+                    Nbt::compound([("create:capacity", Nbt::Int(3))]),
+                ),
+            ])
+        };
+        let want = {
+            let Nbt::Compound(mut c) = java() else {
+                panic!()
+            };
+            c.remove("create:banktank_air");
+            Nbt::Compound(c)
+        };
+        for key in ["Components", "components"] {
+            let read = read_as(
+                Block::CopperBacktank,
+                vec![("Air", Nbt::Int(700)), (key, java())],
+            );
+            assert_eq!(read.get("components"), Some(&want), "{key}");
+            assert_eq!(read.get("Air"), Some(&Nbt::Int(700)));
+        }
+        let plain = Nbt::compound([("create:banktank_air", Nbt::Int(900))]);
+        let read = read_as(Block::NetheriteBacktank, vec![("Components", plain)]);
+        assert_eq!(read.get("components"), None);
+        let read = read_as(Block::CopperBacktank, vec![("CustomName", text("Old"))]);
+        let name = read.get("components").and_then(|c| c.get(NAME));
+        assert_eq!(name, Some(&text("Old")));
+    }
+
+    #[test]
+    fn a_creative_tank_keeps_its_potion() {
+        let components = Nbt::compound([
+            ("create:potion_fluid_bottle_type", text("splash")),
+            ("minecraft:potion_contents", Nbt::compound([])),
+        ]);
+        let fluid = tank("create:potion", 8000).get("Fluid").unwrap().clone();
+        let fluid = with(fluid, vec![("components", components)]);
+        let content = Nbt::compound([("Fluid", fluid)]);
+        let read = read_as(
+            Block::CreativeFluidTank,
+            vec![("TankContent", content), ("Window", Nbt::Byte(0))],
+        );
+        let own = read.get("CreativeTank").unwrap();
+        let name = own.get("FluidName").unwrap();
+        assert_eq!(name.get("id"), Some(&text("minecraft:splash_potion")));
+        assert_eq!(own.get("Window"), Some(&Nbt::Byte(0)));
+        let water = vec![("TankContent", tank("minecraft:water", 8000))];
+        let read = read_as(Block::CreativeFluidTank, water);
+        let own = read.get("CreativeTank").and_then(|t| t.get("FluidName"));
+        assert_eq!(own, Some(&text("minecraft:water")));
+    }
+
+    #[test]
+    fn a_named_toolbox_and_clipboard_have_their_name_as_this_game_writes_it() {
+        let this_game = |item: Nbt, _: bool| {
+            let Nbt::Compound(mut item) = item else {
+                return None;
+            };
+            if let Some(Nbt::Compound(c)) = item.get_mut("components")
+                && let Some(Nbt::String(name)) = c.get_mut(NAME)
+            {
+                *name = name.trim_matches('"').to_owned();
+            }
+            Some(Nbt::Compound(item))
+        };
+        let as_here = |block, fields: Vec<(&str, Nbt)>| {
+            let mut data = Nbt::compound(fields);
+            read(block, &mut data, &this_game);
+            data
+        };
+        let held = |more: Vec<(&'static str, Nbt)>| {
+            Nbt::compound([(NAME, text("\"Mine\""))].into_iter().chain(more))
+        };
+        let inside = Nbt::compound([
+            ("Items", Nbt::List(vec![])),
+            ("Compartments", Nbt::List(vec![Nbt::compound([])])),
+        ]);
+        let twice = ("create:toolbox_inventory", Nbt::List(vec![]));
+        let read = as_here(
+            Block::RedToolbox,
+            vec![
+                ("Inventory", inside),
+                ("CustomName", text("\"Mine\"")),
+                ("components", held(vec![twice])),
+            ],
+        );
+        let own = Nbt::compound([(NAME, text("Mine"))]);
+        assert_eq!(read.get("components"), Some(&own));
+        let content = Nbt::compound([("read_only", Nbt::Byte(1))]);
+        let content = ("create:clipboard_content", content);
+        let read = as_here(
+            Block::Clipboard,
+            vec![("components", held(vec![content.clone()]))],
+        );
+        let own = Nbt::compound([
+            (NAME, text("Mine")),
+            (CUSTOM, Nbt::compound([content.clone()])),
+        ]);
+        let item = read.get("ClipboardItem").and_then(|i| i.get("components"));
+        assert_eq!(item, Some(&own));
+    }
+
+    #[test]
+    fn clipboards_of_before_shop_cloths_tuned_links_and_wands_keep_theirs() {
+        let read = |id, components| {
+            let read = item(&made(id, components), &as_is).unwrap();
+            read.get("components").unwrap().clone()
+        };
+        let line = || Nbt::compound([("text", text("\"Dig\""))]);
+        let pages = || Nbt::List(vec![Nbt::List(vec![line()])]);
+        let old = read(
+            "create:clipboard",
+            vec![
+                ("create:clipboard_pages", pages()),
+                ("create:clipboard_type", text("editing")),
+                ("create:clipboard_read_only", Nbt::compound([])),
+                ("create:clipboard_previously_opened_page", Nbt::Int(2)),
+            ],
+        );
+        let now = Nbt::compound([
+            ("pages", pages()),
+            ("type", text("editing")),
+            ("read_only", Nbt::Byte(1)),
+            ("previously_opened_page", Nbt::Int(2)),
+        ]);
+        let now = read("create:clipboard", vec![("create:clipboard_content", now)]);
+        assert_eq!(old, now);
+        assert!(
+            old.get(CUSTOM)
+                .unwrap()
+                .get("create:clipboard_content")
+                .is_some()
+        );
+
+        let wanted = Nbt::compound([
+            ("item_stack", stack("minecraft:diamond", 1)),
+            ("count", Nbt::Int(20)),
+        ]);
+        let entries = Nbt::compound([("entries", Nbt::List(vec![wanted]))]);
+        let wanted = Nbt::compound([("ordered_stacks", entries)]);
+        let shop = Nbt::compound([
+            ("encoded_request", wanted.clone()),
+            ("encoded_target_address", text("Shop")),
+            ("target_offset", ints(&[9, 64, -3])),
+            ("target_dim", text("minecraft:overworld")),
+            ("is_valid", Nbt::Byte(0)),
+        ]);
+        let cloth = read(
+            "create:red_table_cloth",
+            vec![("create:auto_request_data", shop)],
+        );
+        let own = Nbt::compound([
+            ("EncodedRequest", wanted),
+            ("EncodedAddress", text("Shop")),
+            ("TargetPos", ints(&[9, 64, -3])),
+            ("TargetDim", text("minecraft:overworld")),
+        ]);
+        assert_eq!(cloth.get(CUSTOM).unwrap().get("AutoRequest"), Some(&own));
+        assert_eq!(cloth.get(GLINT), Some(&Nbt::Byte(1)));
+
+        let tuned = Nbt::compound([("Freq", ints(&[1, 2, 3, -1]))]);
+        let link = read(
+            "create:stock_link",
+            vec![("minecraft:block_entity_data", tuned)],
+        );
+        let own = text("00000001-0000-0002-0000-0003ffffffff");
+        assert_eq!(link.get(CUSTOM).unwrap().get("Freq"), Some(&own));
+
+        let state = Nbt::compound([
+            ("Name", text("minecraft:oak_log")),
+            ("Properties", Nbt::compound([("axis", text("x"))])),
+        ]);
+        let wand = read(
+            "create:handheld_worldshaper",
+            vec![
+                ("create:shaper_brush", text("sphere")),
+                ("create:shaper_brush_params", ints(&[4, 0, 0])),
+                ("create:shaper_block_used", state),
+                ("create:placement_pattern", text("inversecheckered")),
+            ],
+        );
+        let own = Nbt::compound([
+            (worldshaper::BRUSH_KEY, text("sphere")),
+            (worldshaper::PARAMS_KEY, ints(&[4, 0, 0])),
+            (worldshaper::BLOCK_KEY, text("minecraft:oak_log[axis=x]")),
+            (worldshaper::PATTERN_KEY, text("inverse_checkered")),
+        ]);
+        assert_eq!(wand.get(CUSTOM), Some(&own));
     }
 
     #[test]

@@ -298,7 +298,9 @@ fn own_types(lv: &mut ServerLevel<'_>) {
         if super::entityless::give(lv, pos, block)
             && let Some(own) = lv.host.block_entity(lv.level, pos)
         {
-            let data = super::schematics::from_java(&*lv.host, block, &data).unwrap_or(data);
+            let read = super::schematics::from_java(&*lv.host, block, &data);
+            let mut data = read.unwrap_or(data);
+            spill(lv, pos, &mut data);
             super::entity_data::merged(lv, pos, block, &data);
             if block == Block::Deployer {
                 // Its entity is new, as is the player whose hand it fills.
@@ -311,6 +313,34 @@ fn own_types(lv: &mut ServerLevel<'_>) {
             }
             let _ = own.replace_data(&mut *lv.host, data.clone());
             claim_slots(lv, pos, &data);
+        }
+    }
+}
+
+/// Drops what of `data` the block at `pos` has no slot for. It waits for a player: a chunk can be
+/// loaded with nobody near.
+fn spill(lv: &mut ServerLevel<'_>, pos: [i32; 3], data: &mut Compound) {
+    const FOREVER: i16 = crate::platform::ItemDrop::UNLIMITED_LIFETIME as i16;
+    let Some(Tag::List(stacks)) = data.remove(&create_engine::java_contents::SPILL.into()) else {
+        return;
+    };
+    log::warn!(
+        "create: {} stacks at {pos:?} had no slot here and were dropped there",
+        stacks.len()
+    );
+    let [x, y, z] = pos.map(f64::from);
+    for stack in stacks {
+        let item = Compound::from([
+            ("Item".into(), stack),
+            ("Age".into(), Tag::Short(FOREVER)),
+            ("PickupDelay".into(), Tag::Short(10)),
+        ]);
+        let at = [x + 0.5, y + 1.0, z + 0.5];
+        if !matches!(
+            lv.level.summon(&mut *lv.host, "minecraft:item", at, item),
+            Ok(Some(_))
+        ) {
+            log::warn!("create: a stack at {pos:?} could not be dropped");
         }
     }
 }
@@ -3320,6 +3350,93 @@ mod saved_state_tests {
                     super::own_types(&mut s.level());
                     assert_eq!(s.writes.len(), writes, "once");
                     assert_eq!(s.entity_data[&b], own);
+                });
+            },
+        );
+    }
+
+    /// The game tells the mod of no data the mod itself writes: a depot's motion is given to it.
+    #[test]
+    fn an_ejector_of_java_s_create_keeps_what_was_sliding_in_and_a_vault_drops_what_has_no_slot() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+        use crate::platform::{Compound, Tag};
+
+        isolated_assembly(
+            "glue::kinetics::saved_state_tests::an_ejector_of_java_s_create_keeps_what_was_sliding_in_and_a_vault_drops_what_has_no_slot",
+            || {
+                const EJECTOR: &str = "create:weighted_ejector[facing=north,waterlogged=false]";
+                const VAULT: &str = "create:item_vault[axis=x,large=false]";
+                let states = [(EJECTOR, 0), (VAULT, 0)];
+                let (mut s, world) = TestServer::with_create(&states, &["minecraft:diamond"]);
+                s.saves_apart = true;
+                let gems = |count, more: Vec<(&str, Tag)>| {
+                    let id = ("id", Tag::String("minecraft:diamond".into()));
+                    let all = [id, ("count", Tag::Int(count))];
+                    Tag::compound(all.into_iter().chain(more))
+                };
+                let sliding = |count| {
+                    Tag::compound([
+                        ("Item", gems(count, vec![])),
+                        ("Pos", Tag::Float(0.25f32.to_bits())),
+                        ("InDirection", Tag::Int(5)),
+                    ])
+                };
+                let ejector = Compound::from([
+                    ("HeldItem".into(), sliding(9)),
+                    ("Incoming".into(), Tag::List(vec![sliding(3)])),
+                ]);
+                let slots = (0..22).map(|n| gems(n + 1, vec![("Slot", Tag::Int(n))]));
+                let inside = [
+                    ("Size", Tag::Int(40)),
+                    ("Items", Tag::List(slots.collect())),
+                ];
+                let vault = Compound::from([("Inventory".into(), Tag::compound(inside))]);
+                let (a, b) = ([0, 64, 0], [4, 64, 0]);
+                let kinds = || {
+                    (super::Block::ENTITY_TYPES.iter())
+                        .filter(|t| t.1.iter().any(|b| super::keeps_state(*b)))
+                };
+                let came = [
+                    (a, EJECTOR, "weighted_ejector", ejector),
+                    (b, VAULT, "item_vault", vault),
+                ];
+                let came = came.map(|(at, state, id, data)| {
+                    let kind = kinds().position(|t| t.0 == id).unwrap();
+                    let javas = super::CREATE_TYPES.get().unwrap()[kind].0;
+                    s.with_entity(at, state, super::kind().unwrap(), data.clone());
+                    s.set_entity_kind(at, javas);
+                    (at, javas, data)
+                });
+                with_test_world(world, || {
+                    crate::glue::world::note_level(s.level().level, 0);
+                    super::with_world(|w| w.dims[0].depots.insert(a, None));
+                    for (at, javas, data) in &came {
+                        crate::glue::told::tests::load(&s, *at, *javas, data);
+                    }
+                    super::own_types(&mut s.level());
+                    let (held, coming) = super::with_world(|w| {
+                        let held = w.dims[0].depots[&a].map(|held| held.position);
+                        (held, w.depot_incoming(0, a).to_vec())
+                    })
+                    .unwrap();
+                    assert_eq!(held, Some(0.25));
+                    assert_eq!(coming.len(), 1);
+                    assert_eq!((coming[0].count, coming[0].motion.position), (3, 0.25));
+                    let dropped: Vec<_> = (s.summons.iter())
+                        .map(|(kind, _, nbt)| {
+                            let item = nbt.get(&"Item".into()).cloned();
+                            (kind.as_str(), item, nbt.get(&"Age".into()).cloned())
+                        })
+                        .collect();
+                    let of = |n| {
+                        let age = Some(Tag::Short(-32768));
+                        ("minecraft:item", Some(gems(n, vec![])), age)
+                    };
+                    assert_eq!(dropped, [of(21), of(22)]);
+                    let own = &s.entity_data[&b];
+                    let left = create_engine::java_contents::SPILL;
+                    assert!(!own.contains_key(&left.into()), "{own:?}");
                 });
             },
         );

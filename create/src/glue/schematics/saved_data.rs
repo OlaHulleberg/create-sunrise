@@ -534,17 +534,10 @@ fn ported(block: Block, tag: &Compound, read: impl FnOnce(&mut Nbt)) -> Option<C
     let mut data = saved.clone();
     read(&mut data);
     if matches!(block, Block::CopycatPanel | Block::CopycatStep)
-        && let Some((name, props)) = (data.get("Material"))
-            .and_then(PaletteState::saved)
-            .map(PaletteState::into_parts)
+        && let Some(material) = data.get("Material").and_then(PaletteState::saved)
         && let Nbt::Compound(c) = &mut data
     {
-        let props: Vec<_> = props.iter().map(|(k, v)| format!("{k}={v}")).collect();
-        let text = match props.is_empty() {
-            true => name,
-            false => format!("{name}[{}]", props.join(",")),
-        };
-        c.insert(COPYCAT_MATERIAL.into(), Nbt::String(text));
+        c.insert(COPYCAT_MATERIAL.into(), Nbt::String(material.text()));
     }
     match (data != saved).then(|| super::body::to_game(&data))? {
         Tag::Compound(own) => Some(own),
