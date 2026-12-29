@@ -469,6 +469,8 @@ pub(super) fn adopt(
     (mirror, rotation): (Mirror, Rotation),
     data: &mut Nbt,
 ) {
+    let host: &dyn Host = &*lv.host;
+    create_engine::java_contents::filters(block, data, &|item, old| java_item(host, item, old));
     create_engine::schematic_java::adopt(block, data);
     if block == Block::Track {
         return turn_curves(pos, (mirror, rotation), data);
@@ -492,12 +494,44 @@ pub(super) fn adopt(
     });
 }
 
-/// The port's keys for what Java Create saved of `block` in `tag`, with the rest of it. None where
-/// it has none. Nothing is turned: Create leaves the curves of a structure block's file so too.
-pub(in crate::glue) fn from_java(block: Block, tag: &Compound) -> Option<Compound> {
+/// The port's keys for all Java Create saved of `block` in `tag`, its contents too, with the rest of
+/// it. None where it has none.
+pub(in crate::glue) fn from_java(
+    host: &dyn Host,
+    block: Block,
+    tag: &Compound,
+) -> Option<Compound> {
+    let up = |item, old| java_item(host, item, old);
+    ported(block, tag, |data| {
+        create_engine::java_contents::read(block, data, &up)
+    })
+}
+
+/// Whether [`from_java`] has stacks to bring up to this game's in `tag`.
+pub(in crate::glue) fn holds_javas(block: Block, tag: &Compound) -> bool {
+    let asked = std::cell::Cell::new(false);
+    let up = |item, _| {
+        asked.set(true);
+        Some(item)
+    };
+    ported(block, tag, |data| {
+        create_engine::java_contents::read(block, data, &up)
+    });
+    asked.get()
+}
+
+/// [`from_java`] without what the block held.
+pub(in crate::glue) fn settings_from_java(block: Block, tag: &Compound) -> Option<Compound> {
+    ported(block, tag, |data| {
+        create_engine::schematic_java::adopt(block, data)
+    })
+}
+
+/// Nothing is turned: Create leaves the curves of a structure block's file so too.
+fn ported(block: Block, tag: &Compound, read: impl FnOnce(&mut Nbt)) -> Option<Compound> {
     let saved = super::body::to_engine(&Tag::Compound(tag.clone()));
     let mut data = saved.clone();
-    create_engine::schematic_java::adopt(block, &mut data);
+    read(&mut data);
     if matches!(block, Block::CopycatPanel | Block::CopycatStep)
         && let Some((name, props)) = (data.get("Material"))
             .and_then(PaletteState::saved)
@@ -961,6 +995,33 @@ fn upgraded(host: &dyn Host, kind: NbtDataType, version: Option<i32>, old: &Comp
     version
         .and_then(|version| host.upgrade_nbt(kind, version, old.clone()).ok())
         .unwrap_or_else(|| old.clone())
+}
+
+/// The data versions of the game Java's Create 6 is for, and of the last one before stacks had
+/// components that Create was for.
+const JAVA: i32 = 3955;
+const JAVA_TAGS: i32 = 3465;
+
+/// A stack Java's Create saved as this game has it, without components this game doesn't know: it
+/// would not read a stack with one. None of an item it doesn't have.
+fn java_item(host: &dyn Host, item: Nbt, old: bool) -> Option<Nbt> {
+    let Tag::Compound(item) = super::body::to_game(&item) else {
+        return None;
+    };
+    let version = if old { JAVA_TAGS } else { JAVA };
+    let mut item = upgraded(host, NbtDataType::ItemStack, Some(version), &item);
+    let Some(Tag::String(id)) = item.get(&"id".into()) else {
+        return None;
+    };
+    host.registry_entry("minecraft:item", &id.to_string_lossy())?;
+    let components = "components".into();
+    if let Some(Tag::Compound(all)) = item.get_mut(&components) {
+        all.retain(|key, _| known(host, &key.to_string_lossy()));
+        if all.is_empty() {
+            item.remove(&components);
+        }
+    }
+    Some(super::body::to_engine(&Tag::Compound(item)))
 }
 
 /// A name as the game writes it: `new`, or `old` when its upgrade is no text. A file captured here
@@ -1588,7 +1649,7 @@ mod tests {
             ("Primary", Tag::Byte(1)),
         ]);
         let track = Compound::from([("Connections".into(), Tag::List(vec![curve]))]);
-        let own = from_java(Block::Track, &track).unwrap();
+        let own = settings_from_java(Block::Track, &track).unwrap();
         let Some(Tag::List(list)) = own.get(&"Connections".into()) else {
             panic!("{own:?}")
         };
@@ -1597,7 +1658,11 @@ mod tests {
         };
         let ends = curve.get(&"ends".into());
         assert_eq!(ends, Some(&Tag::IntArray(vec![0, 0, 0, 8, 0, 8])));
-        assert_eq!(from_java(Block::Track, &own), None, "the port's own stays");
+        assert_eq!(
+            settings_from_java(Block::Track, &own),
+            None,
+            "the port's own stays"
+        );
 
         let state = [("axis", Tag::String("x".into()))];
         let material = |props: Vec<(&str, Tag)>| {
@@ -1609,12 +1674,12 @@ mod tests {
             (state.to_vec(), "minecraft:oak_log[axis=x]"),
             (Vec::new(), "minecraft:oak_log"),
         ] {
-            let own = from_java(Block::CopycatPanel, &material(props)).unwrap();
+            let own = settings_from_java(Block::CopycatPanel, &material(props)).unwrap();
             let told = own.get(&COPYCAT_MATERIAL.into());
             assert_eq!(told, Some(&Tag::String(text.into())));
         }
-        assert_eq!(from_java(Block::Depot, &track), None);
-        assert_eq!(from_java(Block::Track, &Compound::new()), None);
+        assert_eq!(settings_from_java(Block::Depot, &track), None);
+        assert_eq!(settings_from_java(Block::Track, &Compound::new()), None);
     }
 
     #[test]

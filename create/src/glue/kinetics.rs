@@ -190,6 +190,20 @@ thread_local! {
     /// The block entities that came with one of [`CREATE_TYPES`] since the last tick, by level and
     /// place, with the data they came with.
     static CREATES: std::cell::RefCell<BTreeMap<(usize, [i32; 3]), Compound>> = const { std::cell::RefCell::new(BTreeMap::new()) };
+    /// [`unmarked`]'s, until [`own_types`].
+    static UNMARKED: std::cell::RefCell<BTreeMap<(usize, [i32; 3]), Compound>> = const { std::cell::RefCell::new(BTreeMap::new()) };
+}
+
+/// The block entity at `pos` of level `dim`, of a type of the port's with Java Create's id, loaded
+/// `data` with stacks Java's Create saved: it is read at the next tick, which has the host to bring
+/// them up to this game's.
+pub(super) fn unmarked(dim: usize, pos: [i32; 3], data: Compound) {
+    UNMARKED.with_borrow_mut(|u| u.insert((dim, pos), data));
+}
+
+/// Whether [`unmarked`]'s data at `pos` of level `dim` is still to be read.
+pub(super) fn is_unmarked(dim: usize, pos: [i32; 3]) -> bool {
+    UNMARKED.with_borrow(|u| u.contains_key(&(dim, pos)))
 }
 
 /// Lets Create's blocks hold a block entity of Create's own types, until [`own_types`].
@@ -248,6 +262,28 @@ impl BlockEntityPart for CreateEntity {
 /// their data: clients make a block's own type only.
 fn own_types(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
+    let came: Vec<_> =
+        UNMARKED.with_borrow_mut(|u| u.extract_if(.., |(at, _), _| *at == dim).collect());
+    let any = !came.is_empty();
+    for ((_, pos), data) in came {
+        let Some(entity) = lv.host.block_entity(lv.level, pos) else {
+            if !lv.is_loaded(pos) {
+                unmarked(dim, pos, data);
+            }
+            continue;
+        };
+        if let Some((block, ..)) = super::blocks::block_at(lv, pos) {
+            let own = super::schematics::from_java(&*lv.host, block, &data);
+            let mut data = own.unwrap_or(data);
+            data.insert(super::entity_data::MARKER.into(), Tag::Byte(1));
+            super::entity_data::merged(lv, pos, block, &data);
+            let _ = entity.replace_data(&mut *lv.host, data);
+        }
+    }
+    if any {
+        // Before its first tick: a cannon without its fuel burns gunpowder.
+        super::load_entities(lv);
+    }
     let mine: Vec<_> =
         CREATES.with_borrow_mut(|c| c.extract_if(.., |(at, _), _| *at == dim).collect());
     for ((_, pos), data) in mine {
@@ -261,8 +297,13 @@ fn own_types(lv: &mut ServerLevel<'_>) {
         if super::entityless::give(lv, pos, block)
             && let Some(own) = lv.host.block_entity(lv.level, pos)
         {
-            let data = super::schematics::from_java(block, &data).unwrap_or(data);
+            let data = super::schematics::from_java(&*lv.host, block, &data).unwrap_or(data);
             super::entity_data::merged(lv, pos, block, &data);
+            if block == Block::Deployer {
+                // Its entity is new, as is the player whose hand it fills.
+                with_world(|w| w.new_deployer(dim, pos));
+                super::processing::load_entity(dim, pos, block, &data);
+            }
             let _ = own.replace_data(&mut *lv.host, data);
         }
     }
@@ -1548,6 +1589,7 @@ fn with_came<R>(
 pub(crate) fn clear() {
     CAME.with_borrow_mut(Vec::clear);
     CREATES.take();
+    UNMARKED.take();
 }
 
 /// The block entity at `pos` of level `dim` does not hold what it came with any more.
@@ -3168,6 +3210,80 @@ mod saved_state_tests {
                     let writes = s.writes.len();
                     super::own_types(&mut s.level());
                     assert_eq!(s.writes.len(), writes, "once");
+                });
+            },
+        );
+    }
+
+    /// What Java's Create saved a block with: a vault's stacks, of a block entity of Create's own
+    /// type, and a hatch's filter, of the port's type with the same id.
+    #[test]
+    fn a_block_java_s_create_saved_has_its_contents_at_the_next_tick() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+        use crate::platform::__private::{block_entity_type_key, resolve_block_entity_types};
+        use crate::platform::{Compound, Tag};
+
+        isolated_assembly(
+            "glue::kinetics::saved_state_tests::a_block_java_s_create_saved_has_its_contents_at_the_next_tick",
+            || {
+                const VAULT: &str = "create:item_vault[axis=x,large=false]";
+                const HATCH: &str = "create:item_hatch[facing=north,open=false,waterlogged=false]";
+                let states = [(VAULT, 0), (HATCH, 0)];
+                let (mut s, world) = TestServer::with_create(&states, &[]);
+                resolve_block_entity_types(["create:item_hatch"], |_| Some(())).unwrap();
+                let hatch = block_entity_type_key("create:item_hatch").unwrap();
+                let of = |id: &str, more: Vec<(&str, Tag)>| {
+                    let mut all = vec![("id", Tag::String(id.into())), ("count", Tag::Int(1))];
+                    all.extend(more);
+                    Tag::compound(all)
+                };
+                let compound = |tag| match tag {
+                    Tag::Compound(c) => c,
+                    _ => Compound::new(),
+                };
+                let gem = of("minecraft:diamond", vec![("Slot", Tag::Int(3))]);
+                let gone = of("made:gone", vec![("Slot", Tag::Int(4))]);
+                let inside = Tag::compound([("Items", Tag::List(vec![gem, gone]))]);
+                let vault = compound(Tag::compound([("Inventory", inside)]));
+                let deny = || Tag::compound([("create:filter_items_blacklist", Tag::Byte(1))]);
+                let filter = of("create:filter", vec![("components", deny())]);
+                let hatched = compound(Tag::compound([("Filter", filter)]));
+                let (a, b) = ([0, 64, 0], [4, 64, 0]);
+                let mut names = (super::Block::ENTITY_TYPES.iter())
+                    .filter(|t| t.1.iter().any(|b| super::keeps_state(*b)));
+                let kind = names.position(|t| t.0 == "item_vault").unwrap();
+                let javas = super::CREATE_TYPES.get().unwrap()[kind].0;
+                s.with_entity(a, VAULT, super::kind().unwrap(), vault.clone());
+                s.set_entity_kind(a, javas);
+                s.with_entity(b, HATCH, hatch, hatched.clone());
+                with_test_world(world, || {
+                    crate::glue::world::note_level(s.level().level, 0);
+                    crate::glue::told::tests::load(&s, a, javas, &vault);
+                    crate::glue::told::tests::load(&s, b, hatch, &hatched);
+                    // Saved before its next tick, it is as it came.
+                    let lv = s.level();
+                    let entity = lv.host.block_entity(lv.level, b).unwrap();
+                    let kept = crate::glue::entity_data::saved(&lv, b, entity);
+                    assert_eq!(kept, Some(hatched.clone()));
+                    super::own_types(&mut s.level());
+                    let gem = of("minecraft:diamond", vec![("Slot", Tag::Byte(3))]);
+                    let items = s.entity_data[&a].get(&"Items".into());
+                    assert_eq!(items, Some(&Tag::List(vec![gem])));
+                    let custom = [("minecraft:custom_data", deny())];
+                    let components = ("components", Tag::compound(custom));
+                    let filter = of("create:filter", vec![components]);
+                    let own = s.entity_data[&b].clone();
+                    assert_eq!(own.get(&"HatchFilter".into()), Some(&filter));
+                    assert_eq!(own.get(&"create:fields".into()), Some(&Tag::Byte(1)));
+                    assert!(
+                        !crate::glue::entity_data::unread(0, b),
+                        "read before its tick"
+                    );
+                    let writes = s.writes.len();
+                    super::own_types(&mut s.level());
+                    assert_eq!(s.writes.len(), writes, "once");
+                    assert_eq!(s.entity_data[&b], own);
                 });
             },
         );

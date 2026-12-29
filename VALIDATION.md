@@ -9,6 +9,24 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## What Create for Java saved in its blocks (branch `fix/java-contents`), in game on Dev `814d486`
+
+Survival with 20 health, no damage resistance (building in creative), single player and a dedicated server with a joined client, main (`f0b29715`) beside
+this branch with the same script (#1493). 38 checks: every kind of block with contents placed with `/place template`, straight and turned, counted, the game
+killed and opened again, each broken by hand (the chain conveyor by a command) and its drops counted, with its own components (an enchanted, named, worn pickaxe; a potion; a filter's list).
+
+- **Structure files**: single player and server 38 of 38; main 5 of 38 on the server, 5 of 34 of a shorter script in single player. A vault of 12 blocks, a tank of 12 with 90 buckets, a belt with
+  three items, two chain conveyors with a package between them.
+- **Worlds**: a world's block entities rewritten on disk to Create's ids and keys, and its states given the properties the port hasn't (`waterlogged` on a depot).
+  Every block kept and gave its contents, 20 more full vaults too (1152 diamonds each), in single player and on the server; the counts differ by plants that
+  fell off the terrain below in 3 and 1 of 57. Main, single player: 6 of 37. Vaults and tanks stay one, with windows and without.
+- **A schematicannon** printing the same blocks from a chest and a creative crate, both modes: all 16 printed, none with contents.
+- **Files saved by Create**: the 48 structures of game version 1.21.1 in its own jar, single player: tanks, depots, basins, deployers and a vault hold what the
+  files say. They hold little, and none has a full vault or toolbox, a package, a shop or a paid ticker, so the data above is made by hand after Create's `write` methods.
+
+Not played: a world that Create for Java saved itself; Create itself beside it. Not read: items an ejector has in the air, a craft, a print or a
+contraption under way.
+
 ## Faults found by playing (branch `fix/played-first`), in game on Dev `814d486`
 
 Survival with 20 health, no damage resistance (building in creative), single player and a dedicated server with a joined client, real key

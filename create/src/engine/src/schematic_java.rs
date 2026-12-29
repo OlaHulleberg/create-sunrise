@@ -148,10 +148,12 @@ fn whole_amounts(data: &mut Nbt) {
     }
 }
 
+/// `PanelSlot`'s names, each the key of its panel.
+pub(crate) const PANELS: [&str; 4] = ["top_left", "top_right", "bottom_left", "bottom_right"];
+
 /// `FactoryPanelBehaviour.writeSafe`: each active panel's settings, under its slot's name.
 fn panels(data: &Nbt) -> Option<Nbt> {
-    let slots = ["top_left", "top_right", "bottom_left", "bottom_right"];
-    let panels: Vec<Nbt> = slots
+    let panels: Vec<Nbt> = PANELS
         .into_iter()
         .zip(0..)
         .filter_map(|(name, slot)| {
@@ -179,7 +181,7 @@ fn flag(data: &Nbt, key: &str) -> bool {
 }
 
 /// `NBTHelper.readBlockPos`: before 1.20.5 by its axes.
-fn place(tag: &Nbt) -> Option<[i32; 3]> {
+pub(crate) fn place(tag: &Nbt) -> Option<[i32; 3]> {
     if let Nbt::IntArray(at) = tag {
         return at.as_slice().try_into().ok();
     }
@@ -296,6 +298,12 @@ fn frequencies(data: &mut Nbt) {
     if !list.iter().any(|e| matches!(e, Nbt::Compound(_))) {
         return;
     }
+    let slots = buttons(list);
+    c.insert("ControllerData".into(), slots);
+}
+
+/// The item names of a controller's slots, of the `ItemContainerContents` `list`.
+pub(crate) fn buttons(list: &[Nbt]) -> Nbt {
     let mut slots = vec![String::new(); crate::controller::SLOTS];
     for e in list {
         let slot = e.get("slot").and_then(Nbt::int);
@@ -305,8 +313,7 @@ fn frequencies(data: &mut Nbt) {
             *slot = id.to_owned();
         }
     }
-    let slots = slots.into_iter().map(Nbt::String).collect();
-    c.insert("ControllerData".into(), Nbt::List(slots));
+    Nbt::List(slots.into_iter().map(Nbt::String).collect())
 }
 
 /// `BracketedBlockEntityBehaviour.write`: the bracket's block state.
@@ -397,7 +404,7 @@ fn clipboard(data: &Nbt) -> Option<Nbt> {
     })
 }
 
-fn clipboard_content(content: &Nbt) -> Nbt {
+pub(crate) fn clipboard_content(content: &Nbt) -> Nbt {
     let mut kept = BTreeMap::new();
     for key in ["type", "read_only", "previously_opened_page"] {
         if let Some(v) = content.get(key) {

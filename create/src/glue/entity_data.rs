@@ -34,7 +34,7 @@ pub type Entities = BTreeMap<[i32; 3], Compound>;
 /// filter's id, say) is not read as them, so its column's data stands. Data without it is read
 /// unless it came with a column an older version saved (placing with data, `/data` and cloning
 /// give a block entity Create's own keys alone, as `loadWithComponents` reads them).
-const MARKER: &str = "create:fields";
+pub(super) const MARKER: &str = "create:fields";
 
 /// A block entity's fields as last published or loaded, and the block they were written for.
 #[derive(Clone, Debug, PartialEq)]
@@ -172,9 +172,16 @@ impl BlockEntityPart for SavedFields {
             super::logistics::chute::forget_at(dim, pos);
         }
         // Data without the marker isn't the port's own: a structure file of Create for Java, say.
-        let java = (!event.tag.contains_key(&MARKER.into()))
-            .then(|| super::schematics::from_java(block, event.tag))
-            .flatten();
+        let mut java = None;
+        if !event.tag.contains_key(&MARKER.into()) {
+            if let Some(dim) = super::world::level_of(at)
+                && super::schematics::holds_javas(block, event.tag)
+            {
+                super::kinetics::unmarked(dim, pos, event.tag.clone());
+                return;
+            }
+            java = super::schematics::settings_from_java(block, event.tag);
+        }
         let tag = java.as_ref().unwrap_or(event.tag);
         let known = RECORDS.with_borrow(|r| r.contains_key(&(at, pos)));
         if let Some((fields, sure)) = loaded(SUBSYSTEMS, block, tag, known) {
@@ -309,7 +316,9 @@ fn write_record(
     block: Option<Block>,
     tag: &mut Compound,
 ) {
-    if PENDING.with_borrow(|p| p.iter().any(|(l, q, _, _)| (*l, *q) == (level, pos))) {
+    if PENDING.with_borrow(|p| p.iter().any(|(l, q, _, _)| (*l, *q) == (level, pos)))
+        || super::world::level_of(level).is_some_and(|dim| super::kinetics::is_unmarked(dim, pos))
+    {
         return;
     }
     let record = RECORDS.with_borrow(|r| r.get(&(level, pos)).cloned());

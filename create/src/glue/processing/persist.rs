@@ -752,20 +752,18 @@ fn inventory_from_nbt(tag: Option<&Tag>) -> Vec<(u32, deployer::Stack)> {
             let Some(Tag::IntArray(v)) = c.get(&"Values".into()) else {
                 return None;
             };
-            let Some(Tag::String(item)) = c.get(&"Item".into()) else {
-                return None;
-            };
+            let stack = apart(&names::read(c.get(&"Item".into()))?);
             let count = (*v.get(1)?).clamp(0, 64) as u8;
             (count > 0).then(|| {
                 (
                     (*v.first().unwrap_or(&1)).max(1) as u32,
                     deployer::Stack {
-                        item: item.to_string_lossy(),
+                        item: stack.item,
                         count,
-                        damage: v.get(2).map_or(0, |d| (*d).max(0) as u32),
+                        damage: v.get(2).map_or(0, |d| (*d).max(0) as u32).max(stack.damage),
                         components: match c.get(&"Components".into()) {
                             Some(Tag::ByteArray(b)) => b.clone(),
-                            _ => Vec::new(),
+                            _ => stack.components,
                         },
                     },
                 )
@@ -805,10 +803,7 @@ pub(crate) fn deployers_from_nbt(data: &Compound) -> Vec<([i32; 3], deployer::De
             let Some(Tag::IntArray(v)) = b.get(&"pos".into()) else {
                 return None;
             };
-            let item = match b.get(&"HeldItem".into()) {
-                Some(Tag::String(s)) => s.to_string_lossy(),
-                _ => String::new(),
-            };
+            let item = names::read(b.get(&"HeldItem".into())).unwrap_or_default();
             let hand = apart(&item);
             let n = (*v.get(6)?).clamp(0, 64) as u8;
             Some((
