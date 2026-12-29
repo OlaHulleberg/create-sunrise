@@ -759,6 +759,23 @@ fn reserve_line(dim: usize, target: [i32; 3], line: i32, link: [i32; 3]) {
     }
 }
 
+/// `DisplayTarget.isReserved`; a line that is free again is no longer saved with the target.
+fn is_reserved(lv: &ServerLevel<'_>, target: [i32; 3], line: i32, link: [i32; 3]) -> bool {
+    let (reserved, freed) = with_world(|w| {
+        let table = &w.table;
+        let d = &mut w.dims[lv.dim].displays;
+        let before = d.reserved.len();
+        let is_link = |p| is_link(table, &*lv.host, lv.level, p);
+        let reserved = d.is_reserved(target, line, link, is_link);
+        (reserved, d.reserved.len() < before)
+    })
+    .unwrap_or_default();
+    if freed {
+        persist::mark_pos_unsaved(lv.dim, target);
+    }
+    reserved
+}
+
 /// `AllBlocks.DISPLAY_LINK.has(level.getBlockState(p))`, from the state table alone (callable
 /// while the world is borrowed). Java loads the chunk to ask; here a link in one that isn't loaded
 /// still stands, as it did when it reserved the line.
@@ -1370,18 +1387,9 @@ fn write_sign(
         if !(0..4).contains(&at) {
             break;
         }
-        let reserved = if i == 0 {
+        if i == 0 {
             reserve_line(dim, target, at, link);
-            Some(false)
-        } else {
-            let lv = &*lv;
-            with_world(|w| {
-                let table = &w.table;
-                let d = &mut w.dims[dim].displays;
-                d.is_reserved(target, at, link, |p| is_link(table, &*lv.host, lv.level, p))
-            })
-        };
-        if reserved == Some(true) {
+        } else if is_reserved(lv, target, at, link) {
             break;
         }
         let content = display::truncate(t, width);
@@ -1468,20 +1476,10 @@ fn write_lectern(
                 text[(i - line) as usize].clone()
             });
         } else if i >= line {
-            let reserved = if i == line {
+            if i == line {
                 reserve_line(dim, target, i, link);
-                Some(false)
-            } else {
-                let lv = &*lv;
-                with_world(|w| {
-                    let table = &w.table;
-                    let d = &mut w.dims[dim].displays;
-                    let is_link = |p| is_link(table, &*lv.host, lv.level, p);
-                    // `isReserved(i - line, ..)`, as Create asks it.
-                    d.is_reserved(target, i - line, link, is_link)
-                })
-            };
-            if reserved == Some(true) {
+            // `isReserved(i - line, ..)`, as Create asks it.
+            } else if is_reserved(lv, target, i - line, link) {
                 break;
             }
             pages[at] = text[(i - line) as usize].clone();
@@ -1687,20 +1685,17 @@ fn update(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
                 .map_or(0, |e| e.iter().map(|x| x.0).max().unwrap_or(0));
             let line_at = link.target_line;
             reserve_line(dim, controller, line_at, pos);
+            let rows = with_world(|w| {
+                let boards = &w.dims[dim].displays.boards;
+                boards.get(&controller).map_or(0, |b| b.y_size * 2)
+            });
+            let reserved: Vec<bool> = (0..rows.unwrap_or(0))
+                .map(|l| l > line_at && is_reserved(lv, controller, l, pos))
+                .collect();
             let changed = {
                 let lv = &*lv;
                 with_world(|w| {
-                    let table = &w.table;
                     let d = &mut w.dims[dim].displays;
-                    let rows = d.boards.get(&controller).map_or(0, |b| b.y_size * 2);
-                    let reserved: Vec<bool> = (0..rows.max(0))
-                        .map(|l| {
-                            l > line_at
-                                && d.is_reserved(controller, l, pos, |p| {
-                                    is_link(table, &*lv.host, lv.level, p)
-                                })
-                        })
-                        .collect();
                     let b = d.boards.get_mut(&controller)?;
                     let changed = with_language(&*lv.host, |lang| {
                         display::accept_flap_text(
@@ -3579,14 +3574,7 @@ mod tests {
                 s.place(by, LINK_UP);
                 with_test_world(world, || {
                     let reserved = |s: &mut TestServer, target, line| {
-                        let lv = s.level();
-                        with_world(|w| {
-                            let table = &w.table;
-                            let d = &mut w.dims[0].displays;
-                            let is = |p| is_link(table, &*lv.host, lv.level, p);
-                            d.is_reserved(target, line, other, is)
-                        })
-                        .unwrap()
+                        is_reserved(&s.level(), target, line, other)
                     };
                     let column = |s: &mut TestServer| {
                         let mut data = Compound::new();
@@ -3636,7 +3624,9 @@ mod tests {
                     assert_eq!((at(1), at(3)), (Some(Some(by)), Some(Some(other))));
 
                     s.place(by, "minecraft:air");
+                    persist::clear();
                     assert!(!reserved(&mut s, board, 1), "the link is gone");
+                    assert!(persist::marked(0, board), "and its line with it");
                 });
             },
         );

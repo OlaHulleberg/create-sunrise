@@ -491,7 +491,12 @@ three lines. Each time a link writes from line 1 and another from line 2:
 - A display board two high at 64 RPM, on the dedicated server: `a16 a18 b18 c18` before and after the restart; with the
   second link broken the first takes the lines (`a16 b16 c16`).
 
-Not played: a lectern, a world saved by an older version (a unit test reads its lines), and links on contraptions.
+**After review** (branch `fix/freed-lines`): with the second link broken the first takes its lines, but the target wasn't saved anew. After a restart a
+new link on the old one's place, showing on another sign, then kept the first from those lines for good. Now a freed line is saved as freed;
+played before and after in survival, single player and a server with a joined client. Also played: a lectern, the game killed after a save, 10
+times away and back (17 of 17 in both modes), a world of 0.2.12 with either chunk loading first, and back to 0.2.12.
+
+Not played: links and targets on contraptions, a board that grows.
 
 ## Addon API: track types (branch `feat/api-track-types`), in game on Dev `814d486`
 
