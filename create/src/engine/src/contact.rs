@@ -457,14 +457,15 @@ impl Structure<'_> {
         false
     }
 
-    /// How far the feet of `bounds` are under a floor that its last tick, going straight up, raised
+    /// How far the feet of `body` are under a floor that its last tick, going straight up, raised
     /// past them.
-    fn raised_past(&self, bounds: Aabb) -> f64 {
+    fn raised_past(&self, body: &Body) -> f64 {
         let [along, rise, across] = sub(self.at, self.before.0);
         if rise <= 0.0 || along != 0.0 || across != 0.0 || self.rotation != [0.0, 0.0, 0.0, 1.0] {
             return 0.0;
         }
-        let local = [0, 1, 2, 3, 4, 5].map(|i| bounds[i] - self.at[i % 3]);
+        let local = [0, 1, 2, 3, 4, 5].map(|i| body.bounds[i] - self.at[i % 3]);
+        let fell = (-body.moved[1]).max(0.0);
         let over = |b: &&Aabb| {
             [0, 2]
                 .iter()
@@ -474,7 +475,7 @@ impl Structure<'_> {
             .iter()
             .filter(over)
             .map(|b| b[4] - local[1])
-            .filter(|under| *under <= rise + SUNK)
+            .filter(|under| *under <= rise + fell + SUNK)
             .fold(0.0, f64::max)
     }
 
@@ -1196,7 +1197,7 @@ fn ride_on(
 ) -> Option<Ridden> {
     let mut body = Body { ..*body };
     let mut met = meet(s, &body, body.velocity);
-    let under = s.raised_past(body.bounds);
+    let under = s.raised_past(&body);
     if met.response[1] < under {
         // Short of its top, for the collider to push it out of as ever.
         body.shift(sweep(body.bounds, [0.0, under - under.min(SUNK), 0.0]));
@@ -1767,6 +1768,13 @@ pub fn carry(
             Held::Lost => stood.height = None,
         }
     }
+    // What an elevator makes up for is no motion of its own, but its floor goes up all the same.
+    let drawn = Structure {
+        before: stood.left,
+        ..*s
+    };
+    let under = drawn.raised_past(body);
+    body.shift(sweep(body.bounds, [0.0, under - under.min(SUNK), 0.0]));
     let mut ridden = ride_on(s, body, taken, sweep);
     // Who touches a block's side is on the ground as well, also as they jump.
     if let Some(r) = ridden
@@ -2796,6 +2804,40 @@ mod tests {
     }
 
     #[test]
+    fn a_floor_that_makes_up_for_lost_time_takes_along_who_is_in_the_air_over_it() {
+        for (over, fell) in [(0.2, 0.0), (0.2, 0.5), (1.2, 0.1), (2.5, 0.9)] {
+            let mut s = still(&plain);
+            s.before.0[1] -= 0.2;
+            let mut b = standing([0.0; 3]);
+            let top = b.position[1];
+            b.shift([0.0, over - fell - 4.0, 0.0]);
+            (b.moved[1], b.velocity[1]) = (-fell, -fell);
+            let mut on = Stood {
+                left: (sub(s.at, [0.0, 4.0, 0.0]), s.rotation),
+                touching: false,
+                height: None,
+                taken: [0.0; 3],
+                taker: Taker::None,
+            };
+            let r = carry(&s, &mut b, &mut on, &mut |_, d| d).unwrap();
+            assert!((r.position[1] - top).abs() < 0.11, "{over} {fell}: {r:?}");
+            assert!(r.surface && r.velocity[1] >= 0.0, "{over} {fell}: {r:?}");
+        }
+        // Who is under it stays there.
+        let s = still(&plain);
+        let mut b = standing([0.0; 3]);
+        b.shift([0.0, -7.0, 0.0]);
+        let mut on = Stood {
+            left: (sub(s.at, [0.0, 4.0, 0.0]), s.rotation),
+            touching: false,
+            height: None,
+            taken: [0.0; 3],
+            taker: Taker::None,
+        };
+        assert_eq!(carry(&s, &mut b, &mut on, &mut |_, d| d), None);
+    }
+
+    #[test]
     fn only_a_floor_going_straight_up_and_not_turned_takes_along_what_it_passed() {
         let turned = [0.0, (0.1_f64 / 2.0).sin(), 0.0, (0.1_f64 / 2.0).cos()];
         let under = |shift: V, rotation| {
@@ -2804,7 +2846,7 @@ mod tests {
             s.rotation = rotation;
             let mut b = standing([0.0; 3]);
             b.shift([0.0, -0.5, 0.0]);
-            s.raised_past(b.bounds)
+            s.raised_past(&b)
         };
         let level = [0.0, 0.0, 0.0, 1.0];
         assert_eq!(under([0.0, 1.0, 0.0], level), 0.5);

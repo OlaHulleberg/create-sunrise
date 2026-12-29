@@ -335,6 +335,10 @@ const AHEAD: u32 = 20;
 /// a rider's move that far as one.
 const MAKES_UP: f64 = 4.0;
 
+/// How much slower a client's elevator gets in a tick, of its own speed. Who rides it up slows down
+/// by no more than falling does, and would leave its floor.
+const BRAKES: f64 = 0.08;
+
 /// An elevator as a client has it, which runs its ticks on from where the server told of it. The
 /// game drops the ticks a client missed in a freeze and sets its clock on instead, so the elevator
 /// goes by that clock. As a client in Create closes in on a linear actuator (`clientOffsetDiff`),
@@ -356,6 +360,11 @@ pub struct Seen {
     since: i64,
     set: i64,
     again: bool,
+    /// How much of a tick it goes on in one of the client's, how far its last tick took it, and how
+    /// much of that way it has gone.
+    speed: f64,
+    way: f64,
+    gone: f64,
     /// How far from where it is it is drawn.
     off: f64,
     /// Where it was drawn a tick ago, and where its own motion in the last tick began.
@@ -377,6 +386,9 @@ impl Seen {
             since: 0,
             set: 0,
             again: false,
+            speed: 1.0,
+            way: 0.0,
+            gone: 1.0,
             off: 0.0,
             last: y,
             from: y,
@@ -404,7 +416,7 @@ impl Seen {
             self.off = l.y() - self.e.y;
             (self.last, self.from) = (l.last, l.from);
             (self.pace, self.since) = (l.pace, l.since);
-            (self.set, self.again) = (l.set, l.again);
+            (self.set, self.again, self.speed) = (l.set, l.again, l.speed);
         }
     }
 
@@ -423,23 +435,35 @@ impl Seen {
             self.from = self.last;
             return;
         }
-        let (now, goes_on) = self.paced(now, set);
+        let now = self.paced(now, set);
         let behind = now - self.ran - 1;
         self.ahead = if behind < -NEAR { self.ahead + 1 } else { 0 };
         if behind > NEAR {
-            let y = self.e.y;
+            let y = self.y();
             self.e.run_on(behind, pulley_y, rpm, target);
-            self.off += y - self.e.y;
+            (self.off, self.gone) = (y - self.e.y, 1.0);
             self.ran += behind;
         }
         let waits = self.ahead > if self.is_slow() { 0 } else { AHEAD };
-        let mut own = 0.0;
+        let pace = if self.is_slow() { self.pace } else { 1.0 };
+        // It never goes back along its way: that would leave its riders in the air.
+        let speed = if waits { pace / 8.0 } else { pace };
+        self.speed = speed.max(self.speed - BRAKES);
+        let y = self.along();
         if self.e.settled(target) {
             self.ran = now;
-        } else if goes_on && !(waits && now % 4 != 0) {
-            // It never goes back along its way: that would leave its riders in the air.
-            own = self.e.tick(pulley_y, rpm, target).moved;
-            self.ran += 1;
+        } else {
+            self.gone += self.speed;
+            if self.gone > 1.0 {
+                self.way = self.e.tick(pulley_y, rpm, target).moved;
+                self.gone -= 1.0;
+                self.ran += 1;
+            }
+        }
+        let own = self.along() - y;
+        if self.speed == 1.0 || self.e.settled(target) {
+            self.off += self.along() - self.e.y;
+            self.gone = 1.0;
         }
         self.off -= (self.off / 2.0).clamp(-MAKES_UP, MAKES_UP);
         if self.off.abs() < 1.0 / 128.0 {
@@ -449,9 +473,8 @@ impl Seen {
     }
 
     /// The tick the server is at, the client's clock at `now` after it was `set` on by so much. That
-    /// runs ahead of a server that can't keep up and is set back every [`SETS`] of its ticks. And
-    /// whether the server runs a tick in this one.
-    fn paced(&mut self, now: i64, set: i64) -> (i64, bool) {
+    /// runs ahead of a server that can't keep up and is set back every [`SETS`] of its ticks.
+    fn paced(&mut self, now: i64, set: i64) -> i64 {
         self.since += 1;
         if set > NEAR && self.again {
             // The client's own ticks were held up: that says nothing of the server's.
@@ -469,13 +492,12 @@ impl Seen {
         } else if self.since as f64 > SETS as f64 / self.pace + 10.0 {
             self.pace = 1.0;
         }
-        let last = self.server as i64;
         self.server = (self.server + self.pace).min(now as f64);
-        if !self.is_slow() {
-            return (now, true);
+        if self.is_slow() {
+            self.server as i64
+        } else {
+            now
         }
-        let now = self.server as i64;
-        (now, now > last)
     }
 
     /// Whether the server can't keep up. One that hitched and ran the ticks it missed at once sets the
@@ -484,9 +506,14 @@ impl Seen {
         self.pace < 1.0 && (self.again || self.since > SETS + self.set + 2)
     }
 
+    /// How far along its way it is.
+    fn along(&self) -> f64 {
+        self.e.y - self.way * (1.0 - self.gone)
+    }
+
     /// Where it is drawn as of the last tick.
     pub fn y(&self) -> f64 {
-        self.e.y + self.off
+        self.along() + self.off
     }
 
     /// Where it is drawn `partial` of the way there from the tick before.
@@ -976,10 +1003,37 @@ mod tests {
         for (into, runs) in (0..20).flat_map(|i| [0.95, 0.9, 0.8, 0.65, 0.5].map(|r| (i, r))) {
             let (ahead, behind, farthest) = against(|_| runs, into);
             assert!(
-                ahead <= 22 && behind <= 6,
+                ahead <= 25 && behind <= 6,
                 "{into} {runs}: {ahead} {behind}"
             );
             assert!(farthest < 2.5, "{into} {runs}: {farthest}");
+        }
+    }
+
+    #[test]
+    fn who_rides_up_on_a_slow_server_is_not_thrown_off() {
+        for runs in [0.9, 0.65, 0.5] {
+            let mut seen = Seen::told(high_up(), 1000);
+            seen.e.y = 0.0;
+            seen.e.offset = 305.0;
+            let (mut clock, mut now, mut ran, mut goes) = (1000, 1000, 0.0, 0.0);
+            for tick in 0..150 {
+                now += 1;
+                ran += runs;
+                if ran >= 1.0 {
+                    ran -= 1.0;
+                    clock += 1;
+                    if clock % 20 == 0 {
+                        now = clock;
+                    }
+                }
+                seen.tick(now, 305, 256.0, Some(300));
+                let speed = seen.y() - seen.from();
+                // Who it no longer pushes falls by as much.
+                assert!(speed >= goes - 0.081, "{runs} {tick}: {goes} to {speed}");
+                goes = speed;
+            }
+            assert!(seen.e.y > 60.0 && goes > 0.0, "{runs}: {}", seen.e.y);
         }
     }
 
@@ -1003,7 +1057,7 @@ mod tests {
             let (ahead, behind, _) = against(runs, into);
             // The server knows where a structure stood in its last 40 ticks.
             assert!(
-                ahead <= 22 && behind < 40,
+                ahead <= 25 && behind < 40,
                 "{into} {slow}: {ahead} {behind}"
             );
         }
