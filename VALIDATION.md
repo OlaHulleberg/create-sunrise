@@ -24,7 +24,11 @@ A creative fluid tank of 2x2x2 with lava, its block entity's data set by command
 - A plain fluid tank right beside the creative one stays where it is (single player).
 - **Unit test**: a formed creative tank beside a plain one, and a single creative one between plain ones; it fails without either half of the fix.
 
-Not played: trains, gantries, elevators and pulleys, and an addon's own creative tank.
+**After review** (branch `fix/creative-tank-ride`), survival with 20 health, single player and a server with a joined client: 2x2x2 tanks with lava on a bearing, gantry, rope pulley,
+elevator, cart and train ride and land whole, after a `kill -9` on the way too. With the branch a riding tank is drawn as one, and windows taken off with a wrench stay off
+over the ride. Single player played all six; the server, on the last build, the bearing, cart and train. A structure over the block limit is refused and nothing moves.
+
+Not played: a boiler making steam while it rides, a storage interface for items, a structure block.
 
 ## What Create for Java saved in its blocks (branch `fix/java-contents-2`), in game on Dev `814d486`
 

@@ -463,6 +463,7 @@ impl<'a> Structure<'a> {
                 let same = |p| self.cells.get(&p).is_some_and(|o| o.state == b.state);
                 (2, joined::vault_at(at, info.axis?, same)?)
             }
+            Some((Block::CreativeFluidTank, _)) => (6, b.vault?),
             _ => (0, controller(b.entity.as_ref()?)?),
         };
         Some([kind, x.into(), y.into(), z.into()])
@@ -587,12 +588,14 @@ mod tests {
     const TUNNEL: &str = "create:brass_tunnel[axis=x,shape=cross]";
     const VAULT: &str = "create:item_vault[axis=x,large=false]";
     const WINDOW: &str = "create:weathered_iron_window";
-    const STATES: [(&str, u16); 8] = [
+    const CREATIVE_TANK: &str = "create:creative_fluid_tank[bottom=true,shape=plain,top=true]";
+    const STATES: [(&str, u16); 9] = [
         (WINDOW, 0),
         (VAULT, 0),
         (CASING, 0),
         (GLASS, 0),
         (TANK, 0),
+        (CREATIVE_TANK, 0),
         (PANE, 0),
         (CRAFTER, 0),
         (TUNNEL, 0),
@@ -774,6 +777,12 @@ mod tests {
         assert_ne!(south(&one).1, south(&two).1);
         // `RECTANGLE`: one alone is the sheet's lower left.
         assert_eq!(south(&two).1, [0., 12., 4., 16.]);
+
+        let of = |c: [i32; 3]| Compound::from([(SHOWN_VAULT.into(), Tag::IntArray(c.to_vec()))]);
+        let beside = [(CREATIVE_TANK, [0; 3]), (CREATIVE_TANK, [1, 0, 0])];
+        let creative = |a, b| south(&first(&beside, vec![of(a), of(b)]).unwrap()).1;
+        assert_eq!(creative([9; 3], [9; 3]), south(&one).1);
+        assert_eq!(creative([9; 3], [10, 9, 9]), south(&two).1);
     }
 
     #[test]

@@ -587,7 +587,7 @@ pub(crate) struct Drawn {
     pub(crate) state: crate::platform::BlockState,
     /// What its block entity showed when the structure took it (`Contraption.updateTags`).
     pub(crate) entity: Option<Compound>,
-    /// Where the controller of the vault it is of was. No addon is told it.
+    /// Where the controller of the vault or creative tank it is of was. No addon is told it.
     pub(super) vault: Option<[i32; 3]>,
     /// The Create block and facts of its state.
     pub(crate) create: Option<(create_engine::Block, create_engine::parts::StateInfo)>,
