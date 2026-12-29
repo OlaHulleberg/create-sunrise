@@ -24,7 +24,7 @@ use create_engine::cabin::{self, Mount};
 use create_engine::client::{self, Draw, Model};
 use create_engine::collider::Pose;
 use create_engine::contact::ticks_turned;
-use create_engine::elevator::{ColumnKey, Elevator};
+use create_engine::elevator::{ColumnKey, Elevator, Seen};
 use create_engine::kinetics::{Axis, Dir};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -768,13 +768,11 @@ enum Shape {
     },
     Elevator {
         blocks: Vec<Drawn>,
-        e: Elevator,
+        seen: Box<Seen>,
         rpm: f32,
         target: Option<i32>,
-        /// Its height a tick before, to draw between ticks.
-        prev_y: f64,
         /// Its motion as the server told it, and when.
-        told: (Vec<i32>, f64),
+        told: (Vec<i32>, i64),
     },
     Cabin {
         blocks: Vec<Drawn>,
@@ -878,9 +876,8 @@ fn parse(host: &dyn Host, c: &Compound) -> Option<Shape> {
                 blocks: drawn_blocks(host, c, ""),
                 rpm: f(18)?,
                 target: (at(16)? != 0).then_some(at(17)?),
-                prev_y: y,
-                e,
-                told: (n.to_vec(), since),
+                seen: Box::new(Seen::told(e, since as i64)),
+                told: (n.to_vec(), since as i64),
             }
         }
         CABIN => Shape::Cabin {
@@ -1128,21 +1125,16 @@ fn still_holds(
 fn client_tick(host: &mut dyn ClientHost) {
     super::super::trains::turn_carts(host);
     take_stand_ins(host);
-    forget_gone(&*host, host.level(host.dimension()));
+    let level = host.level(host.dimension());
+    forget_gone(&*host, level);
+    let now = level.and_then(|l| l.game_time(&*host)).unwrap_or(0);
     SHOWN.with_borrow_mut(|s| {
         for (pos, shown) in s.iter_mut() {
             if let Shape::Elevator {
-                e,
-                rpm,
-                target,
-                prev_y,
-                ..
+                seen, rpm, target, ..
             } = &mut shown.shape
             {
-                *prev_y = e.y;
-                if !e.settled(*target) {
-                    e.tick(pos[1], *rpm, *target);
-                }
+                seen.tick(now, pos[1], *rpm, *target);
             }
             let controls: Vec<[i32; 3]> = shape_blocks(&shown.shape)
                 .iter()
@@ -1152,13 +1144,14 @@ fn client_tick(host: &mut dyn ClientHost) {
             if controls.is_empty() {
                 continue;
             }
-            let Shape::Elevator { e, target, .. } = &shown.shape else {
+            let Shape::Elevator { seen, target, .. } = &shown.shape else {
                 for local in controls {
                     actor_draw::with_controls(*pos, local, |a| a.tick());
                 }
                 continue;
             };
-            let current = (e.y + f64::from(e.contact_y)).round() as i32;
+            let e = &seen.e;
+            let current = (seen.y() + f64::from(e.contact_y)).round() as i32;
             let client_target = target.unwrap_or(current);
             let sync = (client_target, shown.floors.clone());
             let resync = shown.synced.as_ref() != Some(&sync);
@@ -2294,14 +2287,26 @@ pub(super) fn standing(
                     [0, 1, 2].map(|i| f64::from(pos[i]) + f64::from(origin[i] + dir[i] * at)),
                 )
             }
-            Shape::Elevator { e, prev_y, .. } => Pose::translated([
-                f64::from(e.anchor[0]),
-                prev_y + (e.y - prev_y) * f64::from(partial),
-                f64::from(e.anchor[2]),
-            ]),
+            Shape::Elevator { seen, .. } => {
+                let [x, _, z] = seen.e.anchor.map(f64::from);
+                Pose::translated([x, seen.between(f64::from(partial)), z])
+            }
             Shape::Cabin { .. } => return None,
         })
     })
+}
+
+/// Where the motion of the structure `key` in the client's tick `now` began. An elevator that also
+/// makes up for a freeze in it was drawn elsewhere before.
+pub(super) fn stood(key: [i32; 3], hand: u8, now: i64) -> Option<create_engine::collider::Pose> {
+    let elevator = SHOWN.with_borrow(|s| match &s.get(&key)?.shape {
+        Shape::Elevator { seen, .. } => {
+            let [x, _, z] = seen.e.anchor.map(f64::from);
+            Some(Pose::translated([x, seen.from(), z]))
+        }
+        _ => None,
+    });
+    elevator.or_else(|| standing(key, hand, now, 0.0))
 }
 
 /// The tick the structure `key` set off, as far as the server last told of its
@@ -2360,12 +2365,13 @@ fn glide_at(
 }
 
 /// An elevator's height between ticks, and where offset 0 of its structure is from `pos`.
-fn elevator_at(e: &Elevator, prev_y: f64, pos: [i32; 3], partial: f32) -> (f64, [f32; 3]) {
-    let y = prev_y + (e.y - prev_y) * f64::from(partial);
+fn elevator_at(seen: &Seen, pos: [i32; 3], partial: f32) -> (f64, [f32; 3]) {
+    let y = seen.between(f64::from(partial));
+    let anchor = seen.e.anchor;
     let origin = [
-        (e.anchor[0] - pos[0]) as f32,
+        (anchor[0] - pos[0]) as f32,
         (y - f64::from(pos[1])) as f32,
-        (e.anchor[2] - pos[2]) as f32,
+        (anchor[2] - pos[2]) as f32,
     ];
     (y, origin)
 }
@@ -2458,10 +2464,8 @@ pub(crate) fn submit_carried_boards(
                     let shift = [0, 1, 2].map(|i| origin[i] + dir[i] * at);
                     add(WorldPose::translated(*anchor, shift), blocks);
                 }
-                Shape::Elevator {
-                    blocks, e, prev_y, ..
-                } => {
-                    let origin = elevator_at(e, *prev_y, *anchor, view.partial_tick).1;
+                Shape::Elevator { blocks, seen, .. } => {
+                    let origin = elevator_at(seen, *anchor, view.partial_tick).1;
                     add(WorldPose::translated(*anchor, origin), blocks);
                 }
                 Shape::Cabin {
@@ -2504,26 +2508,7 @@ pub(crate) fn submit_carried_boards(
     }
 }
 
-/// A client that first sees an elevator has it where it is `now`, as
-/// `ElevatorPulleyBlockEntity.read` takes the offset of the first update it receives: here that
-/// tells where the elevator was as it last set off, was called or stopped.
-fn come_upon(shape: &mut Shape, told: &Compound, pulley_y: i32, now: i64) {
-    if let Shape::Elevator {
-        e,
-        rpm,
-        target,
-        prev_y,
-        ..
-    } = shape
-        && let Some(Tag::Long(since)) = told.get(&"Since".into())
-    {
-        e.run_on(now - since, pulley_y, *rpm, *target);
-        *prev_y = e.y;
-    }
-}
-
-/// An elevator whose blocks alone are told anew goes on from where it is drawn: what is told of its
-/// motion is from as it set off. A structure gliding on goes over to where it is told from where it is
+/// A structure gliding on goes over to where it is told from where it is
 /// drawn `now` (`LinearActuatorBlockEntity.read`); one that stands is put there (`forceMove`).
 fn goes_on(shape: &mut Shape, last: &Shape, now: f64) {
     if let (
@@ -2567,21 +2552,29 @@ fn goes_on(shape: &mut Shape, last: &Shape, now: f64) {
             *eased = Eased { by, from: now };
         }
     }
-    if let (
-        Shape::Elevator {
-            e, prev_y, told, ..
-        },
-        Shape::Elevator {
-            e: last_e,
-            prev_y: last_y,
-            told: last_told,
-            ..
-        },
-    ) = (shape, last)
-        && told == last_told
-    {
-        e.clone_from(last_e);
-        *prev_y = *last_y;
+}
+
+/// An elevator is where it is `now`, as `ElevatorPulleyBlockEntity.read` takes the offset of the
+/// first update it receives: what is told of it is from as it last set off, was called or stopped.
+/// One whose blocks alone are told anew goes on from where it is drawn.
+fn comes_upon(shape: &mut Shape, last: Option<&Shape>, pulley_y: i32, now: i64) {
+    let Shape::Elevator {
+        seen,
+        rpm,
+        target,
+        told,
+        ..
+    } = shape
+    else {
+        return;
+    };
+    let last = last.and_then(|last| match last {
+        Shape::Elevator { seen, told, .. } => Some((seen, told)),
+        _ => None,
+    });
+    match last {
+        Some((last, was)) if was == told => seen.clone_from(last),
+        last => seen.comes_upon(now, (pulley_y, *rpm, *target), last.map(|(l, _)| &**l)),
     }
 }
 
@@ -2595,10 +2588,10 @@ fn take_told(host: &dyn Host, key: [i32; 3], at: [i32; 3], c: &Compound, now: i6
         return false;
     };
     let last = SHOWN.with_borrow_mut(|s| s.remove(&key));
-    match &last {
-        Some(last) => goes_on(&mut shape, &last.shape, now as f64),
-        None => come_upon(&mut shape, c, at[1], now),
+    if let Some(last) = &last {
+        goes_on(&mut shape, &last.shape, now as f64);
     }
+    comes_upon(&mut shape, last.as_ref().map(|l| &l.shape), at[1], now);
     let (floors, synced) = last.map(|l| (l.floors, l.synced)).unwrap_or_default();
     let carries_board = shape_blocks(&shape)
         .iter()
@@ -2853,18 +2846,18 @@ fn submit(
             }
             Shape::Elevator {
                 blocks,
-                e,
-                prev_y,
+                seen,
                 target,
                 ..
             } => {
-                let (y, origin) = elevator_at(e, *prev_y, pos, draw.partial());
+                let e = &seen.e;
+                let (y, origin) = elevator_at(seen, pos, draw.partial());
                 shown.drawn_at = Some([0, 1, 2].map(|i| f64::from(pos[i]) + f64::from(origin[i])));
                 let floors = super::lifts::floors_of(data);
                 if floors != shown.floors {
                     shown.floors = floors;
                 }
-                let current = (e.y + f64::from(e.contact_y)).round() as i32;
+                let current = (seen.y() + f64::from(e.contact_y)).round() as i32;
                 let elevator = actor_draw::ElevatorView {
                     floors: &shown.floors,
                     target: target.unwrap_or(current),
@@ -2877,7 +2870,7 @@ fn submit(
                     view,
                     motion: Motion::Glide {
                         shift: origin,
-                        velocity: [0.0, (e.y - prev_y) as f32, 0.0],
+                        velocity: [0.0, (seen.between(1.0) - seen.between(0.0)) as f32, 0.0],
                     },
                     now,
                     partial,
@@ -3272,10 +3265,11 @@ fn elevator_of<R>(
 ) -> Option<R> {
     SHOWN.with_borrow(|s| {
         let shown = s.get(&anchor)?;
-        let Shape::Elevator { e, target, .. } = &shown.shape else {
+        let Shape::Elevator { seen, target, .. } = &shown.shape else {
             return None;
         };
-        let current = (e.y + f64::from(e.contact_y)).round() as i32;
+        let e = &seen.e;
+        let current = (seen.y() + f64::from(e.contact_y)).round() as i32;
         let view = actor_draw::ElevatorView {
             floors: &shown.floors,
             target: target.unwrap_or(current),
@@ -4274,7 +4268,6 @@ mod carried_draw_tests {
 
     #[test]
     fn a_client_that_comes_upon_an_elevator_draws_it_where_it_is() {
-        let told = Compound::from([("Since".into(), Tag::Long(100))]);
         let column = ColumnKey {
             x: 1,
             z: 0,
@@ -4286,11 +4279,13 @@ mod carried_draw_tests {
             blocks: Vec::new(),
             rpm: 64.0,
             target: Some(54),
-            prev_y: e.y,
-            e: Elevator {
-                arrived: false,
-                ..e.clone()
-            },
+            seen: Box::new(Seen::told(
+                Elevator {
+                    arrived: false,
+                    ..e.clone()
+                },
+                100,
+            )),
             told: Default::default(),
         };
         let mut on = Elevator {
@@ -4300,12 +4295,12 @@ mod carried_draw_tests {
         (100..160).for_each(|_| {
             on.tick(60, 64.0, Some(54));
         });
-        come_upon(&mut shape, &told, 60, 160);
-        let Shape::Elevator { e, prev_y, .. } = shape else {
+        comes_upon(&mut shape, None, 60, 160);
+        let Shape::Elevator { seen, .. } = shape else {
             unreachable!()
         };
         assert!(on.y > 20.0, "under way");
-        assert_eq!((e.y, prev_y), (on.y, on.y));
+        assert_eq!([0.0, 1.0].map(|p| seen.between(p)), [on.y; 2]);
     }
 
     #[test]
@@ -4387,28 +4382,23 @@ mod carried_draw_tests {
                     let show = |s: &TestServer, c: &Compound, now: i64| {
                         assert!(take_told(s, pos, pos, c, now));
                         SHOWN.with_borrow(|shown| match &shown[&pos].shape {
-                            Shape::Elevator {
-                                e, prev_y, blocks, ..
-                            } => (e.y, *prev_y, blocks[0].state),
+                            Shape::Elevator { seen, blocks, .. } => {
+                                (seen.y(), seen.between(0.0), blocks[0].state)
+                            }
                             _ => unreachable!(),
                         })
                     };
                     let mut c = told(54, 100);
                     show(&s, &c, 100);
-                    for _ in 0..40 {
+                    for now in 101..=140 {
                         SHOWN.with_borrow_mut(|shown| {
                             let Shape::Elevator {
-                                e,
-                                rpm,
-                                target,
-                                prev_y,
-                                ..
+                                seen, rpm, target, ..
                             } = &mut shown.get_mut(&pos).unwrap().shape
                             else {
                                 unreachable!()
                             };
-                            *prev_y = e.y;
-                            e.tick(pos[1], *rpm, *target);
+                            seen.tick(now, pos[1], *rpm, *target);
                         });
                     }
                     let before = show(&s, &c, 140);
@@ -4417,11 +4407,26 @@ mod carried_draw_tests {
                     let after = show(&s, &c, 140);
                     assert_eq!((after.0, after.1), (before.0, before.1));
                     assert_ne!(after.2, before.2);
-                    assert_eq!(
-                        show(&s, &told(20, 141), 141).0,
-                        15.0,
-                        "told of a new motion"
-                    );
+                    let anew = show(&s, &told(20, 141), 141);
+                    assert_eq!(anew.0, before.0, "told of a new motion, it goes over to it");
+                    SHOWN.with_borrow(|shown| match &shown[&pos].shape {
+                        Shape::Elevator { seen, .. } => assert_eq!(seen.e.y, 15.0),
+                        _ => unreachable!(),
+                    });
+                    // Its riders get the speed it goes at, not that of its way over there.
+                    let on = super::super::colliders::Source::Anchor(pos, 0);
+                    let height = |p: Option<Pose>| p.unwrap().centre[1];
+                    let went = SHOWN.with_borrow_mut(|shown| {
+                        let shape = &mut shown.get_mut(&pos).unwrap().shape;
+                        let Shape::Elevator { seen, .. } = shape else {
+                            unreachable!()
+                        };
+                        seen.tick(142, pos[1], 64.0, Some(20));
+                        [seen.y() - seen.from(), seen.y() - seen.between(0.0)]
+                    });
+                    assert!(went[0] > 0.0 && went[1] < -1.0, "{went:?}");
+                    let moved = height(on.pose(142, 1.0)) - height(on.stood(142));
+                    assert!((moved - went[0]).abs() < 1.0e-6, "{moved}");
                 });
             },
         );

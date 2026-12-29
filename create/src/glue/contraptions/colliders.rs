@@ -92,6 +92,14 @@ impl Source {
         }
     }
 
+    /// Where its own motion in the client's tick `now` began.
+    pub fn stood(self, now: i64) -> Option<Pose> {
+        match self {
+            Source::Anchor(p, hand) => super::draw::stood(p, hand, now),
+            Source::Carrier | Source::Carriage(..) => self.pose(now, 0.0),
+        }
+    }
+
     /// Whether it is another carriage of the train `other` is one of.
     pub fn is_fellow(self, other: Source) -> bool {
         let train = |s| match s {
@@ -388,6 +396,12 @@ impl Subsystem for Colliders {
 
     fn client_tick(&self, host: &mut dyn ClientHost) {
         contacts::client_pass(host);
+    }
+
+    fn player_tick_pre(&self, host: HostSide, player: crate::platform::PlayerRef) {
+        if let HostSide::Client(host) = host {
+            contacts::others_stay(host, player.entity());
+        }
     }
 
     fn player_tick(&self, host: HostSide, event: &mut PlayerTickPostEvent) {

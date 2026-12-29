@@ -1057,7 +1057,7 @@ fn schedule_near(lv: &ServerLevel<'_>, pos: [i32; 3]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::super::assembly::tests::{
-        KEPT, PLACARD, SIGN, SIGN_AT, STATION, give_kept, kept as holds, kept_rig, own_kind,
+        KEPT, PLACARD, PLATE, SIGN, SIGN_AT, STATION, give_kept, kept as holds, kept_rig, own_kind,
         sign_kind, sign_text, take_kept,
     };
     use super::super::assembly::{assemble, disassemble};
@@ -2387,6 +2387,42 @@ mod tests {
             holds_all(s);
             nothing_dropped(s);
         });
+    }
+
+    /// #1462: who sat on a seat of a train that goes back at once still sits there.
+    #[test]
+    fn who_sits_on_a_train_that_can_not_be_saved_keeps_their_seat() {
+        run(
+            "who_sits_on_a_train_that_can_not_be_saved_keeps_their_seat",
+            |s| {
+                use crate::glue::contraptions::seats;
+                use crate::platform::prelude::PlayersHost as _;
+
+                s.join(7);
+                let folder = crate::glue::world_data::folder(s).unwrap();
+                let file = folder.join("railway.nbt");
+                std::fs::remove_file(&file).unwrap();
+                std::fs::create_dir(&file).unwrap();
+                std::fs::write(file.join("in the way"), "").unwrap();
+                s.standing.push((7, [15.5, 67.0, 0.5]));
+                let player = s.player(7).unwrap().entity();
+                let mob = s.mob(VILLAGER, 99, Compound::new());
+                s.with_entity(SIGN_AT, PLATE, sign_kind(), sign_text());
+                for rider in [player, mob] {
+                    assert!(seats::sit_down(&mut s.level(), SIGN_AT, rider));
+                    assert!(!assemble(&mut s.level(), STATION));
+                    assert_eq!(trains(), 0);
+                    let lv = s.level();
+                    assert_eq!(seats::rider_on(&lv, SIGN_AT), Some(rider));
+                    let on = rider.vehicle(&*lv.host).unwrap();
+                    assert_eq!(crate::glue::passengers(on, &*lv.host), Some(vec![rider]));
+                    rider.stop_riding(s);
+                    seats::vacated(&mut s.level(), SIGN_AT);
+                    assert!(!seats::occupied(0, SIGN_AT));
+                }
+                std::fs::remove_dir_all(&file).unwrap();
+            },
+        );
     }
 
     /// Two trains with the same schedule: its items are one stack, of two.
