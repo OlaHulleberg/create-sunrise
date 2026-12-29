@@ -239,6 +239,8 @@ pub struct KineticPart {
     /// The radii in blocks at which its rotation indicators start and end their circle
     /// (`KineticBlock.getParticleInitialRadius`, `getParticleTargetRadius`).
     pub indicator_radii: [f32; 2],
+    /// None: it passes on its source's sequence, as most blocks do.
+    pub(crate) sequence: Option<Option<Sequence>>,
 }
 
 /// How fast something turns, as Create's gauges and goggles tell it (`IRotate.SpeedLevel`).
@@ -254,6 +256,41 @@ pub enum SpeedLevel {
     Medium,
     /// From `fastSpeed` of the server's Create config (100 RPM).
     Fast,
+}
+
+/// How far a part turns what it drives before it stops (`SequenceContext.fromGearshift`): Create's
+/// bearings (an angle), pistons, pulleys, elevators and gantry carriages (a distance) stop there
+/// exactly, rather than wherever they are when the part stops.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum Sequence {
+    /// So many `degrees`, turning at `rpm` (`SequencerInstructions.TURN_ANGLE`).
+    #[non_exhaustive]
+    Angle { degrees: f32, rpm: f32 },
+    /// So many `blocks`, turning at `rpm` (`SequencerInstructions.TURN_DISTANCE`).
+    #[non_exhaustive]
+    Distance { blocks: f32, rpm: f32 },
+}
+
+impl Sequence {
+    /// A turn of `degrees` at `rpm`, the speed of the part itself.
+    pub const fn angle(degrees: f32, rpm: f32) -> Self {
+        Self::Angle { degrees, rpm }
+    }
+
+    /// A move of `blocks` at `rpm`, the speed of the part itself.
+    pub const fn distance(blocks: f32, rpm: f32) -> Self {
+        Self::Distance { blocks, rpm }
+    }
+}
+
+/// The engine's context for `sequence`, and its `relativeValue`.
+pub(crate) fn engine_sequence(sequence: Sequence) -> (create_engine::kinetics::Context, f32) {
+    let (distance, value, rpm) = match sequence {
+        Sequence::Angle { degrees, rpm } => (false, degrees, rpm),
+        Sequence::Distance { blocks, rpm } => (true, blocks, rpm),
+    };
+    create_engine::kinetics::Context::from_gearshift(distance, figure(value), figure(rpm))
 }
 
 impl KineticPart {
@@ -299,6 +336,7 @@ impl KineticPart {
             impact: 0.0,
             minimum_speed: SpeedLevel::None,
             indicator_radii: [0.75, 0.65],
+            sequence: None,
         }
     }
 
@@ -371,6 +409,18 @@ impl KineticPart {
     pub fn with_indicator_radii(self, initial: f32, target: f32) -> Self {
         Self {
             indicator_radii: [initial, target],
+            ..self
+        }
+    }
+
+    /// Owning the sequence of what it drives (`KineticBlockEntity.sequenceContext` with
+    /// `copySequenceContextFrom` left empty, as a valve handle's and a sequenced gearshift's):
+    /// `sequence` while it turns so far, None while it doesn't. Give it, None too, for each of the
+    /// block's states, or the part passes on its source's sequence. What it drives takes the
+    /// sequence as it starts to turn with it, so stop between two turns.
+    pub fn with_sequence(self, sequence: Option<Sequence>) -> Self {
+        Self {
+            sequence: Some(sequence),
             ..self
         }
     }
@@ -849,18 +899,21 @@ fn api_axis(a: create_engine::kinetics::Axis) -> Axis {
     }
 }
 
+/// `x` as Create counts it: 0 for one that isn't finite, else no further than [`FIGURE_LIMIT`].
+fn figure(x: f32) -> f32 {
+    if x.is_finite() {
+        x.clamp(-FIGURE_LIMIT, FIGURE_LIMIT)
+    } else {
+        0.0
+    }
+}
+
 /// The engine's part for `p`. A figure that isn't finite counts as 0, stress as no less, and
 /// each no further than [`FIGURE_LIMIT`]. A saved part loads as it was saved, and takes the
 /// part its mod gives now once its network is loaded (`Kinetics::restore_addon_part`).
 pub(crate) fn engine_part(p: KineticPart) -> create_engine::kinetics::Part {
-    use create_engine::kinetics::{Cog as C, Part, ShaftRotation as R};
-    let finite = |x: f32| {
-        if x.is_finite() {
-            x.clamp(-FIGURE_LIMIT, FIGURE_LIMIT)
-        } else {
-            0.0
-        }
-    };
+    use create_engine::kinetics::{Cog as C, Part, SequenceContextSource, ShaftRotation as R};
+    let finite = figure;
     Part {
         shafts: Dir::ALL
             .into_iter()
@@ -892,6 +945,10 @@ pub(crate) fn engine_part(p: KineticPart) -> create_engine::kinetics::Part {
         generated: finite(p.generated),
         capacity: finite(p.capacity).max(0.0),
         impact: finite(p.impact).max(0.0),
+        context: match p.sequence {
+            Some(_) => SequenceContextSource::Owned,
+            None => SequenceContextSource::Inherited,
+        },
         ..Part::shaft(engine_axis(p.axis))
     }
 }
@@ -1586,6 +1643,62 @@ mod tests {
                 assert_eq!(read_dim(0, |k| k.speed(ADDON_MOTOR)), Some(rpm), "{rpm}");
                 assert_eq!(read_dim(0, |k| k.speed(MOTOR)), Some(rpm), "{rpm}");
             });
+        }
+    }
+
+    /// `KineticBlockEntity.write` keeps the sequence: a part saved in the middle of its turn, and
+    /// what it turns, come back with it, one saved at rest with none, and a part from a save
+    /// made before it owned its sequence goes on turning.
+    #[test]
+    fn a_part_saved_in_the_middle_of_its_turn_keeps_its_sequence() {
+        let turning = KineticPart::half(Direction::East)
+            .generating(16.0, 4.0)
+            .with_sequence(Some(Sequence::angle(90.0, 16.0)));
+        let (context, relative) = engine_sequence(Sequence::angle(90.0, 16.0));
+        let limits = || {
+            read_dim(0, |k| {
+                Some([ADDON_MOTOR, MOTOR].map(|p| k.sequence_limit(p, false)))
+            })
+        };
+        let load = |sequence, tag: &Compound, shaft| {
+            with_world(|w| {
+                w.set_addon_part(0, ADDON_MOTOR, Some(engine_part(turning)));
+                w.dims[0]
+                    .kinetics
+                    .set_sequence_context(ADDON_MOTOR, sequence);
+                crate::glue::kinetics::restore_addon_state(w, 0, ADDON_MOTOR, tag);
+                w.dims[0].kinetics.set(MOTOR, Part::shaft(Axis::X));
+                if let Some(shaft) = shaft {
+                    w.restore_kinetic_state(0, MOTOR, shaft);
+                }
+            });
+        };
+        let solve = || with_world(|w| w.dims[0].kinetics.solve(&mut Vec::new()));
+        for (sequence, limit) in [(Some((context, relative)), Some(90.0)), (None, None)] {
+            let (tag, shaft) = with_test_world(world(), || {
+                load(sequence, &Compound::new(), None);
+                solve();
+                assert_eq!(limits(), Some([limit; 2]));
+                let mut tag = Compound::new();
+                crate::glue::kinetics::write_addon_fields(0, ADDON_MOTOR, &mut tag);
+                (tag, read_dim(0, |k| k.saved_state(MOTOR)).unwrap())
+            });
+            let mut before = tag.clone();
+            let Some(crate::platform::Tag::Compound(part)) = before.get_mut(&"create:part".into())
+            else {
+                panic!("no saved part: {before:?}");
+            };
+            assert!(part.remove(&"OwnSequence".into()).is_some());
+            for tag in [tag, before] {
+                with_test_world(world(), || {
+                    load(None, &tag, Some(shaft));
+                    for _ in 0..4 {
+                        solve();
+                        assert_eq!(limits(), Some([limit; 2]));
+                        assert_eq!(read_dim(0, |k| k.speed(MOTOR)), Some(16.0));
+                    }
+                });
+            }
         }
     }
 

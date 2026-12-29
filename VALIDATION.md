@@ -498,6 +498,23 @@ times away and back (17 of 17 in both modes), a world of 0.2.12 with either chun
 
 Not played: links and targets on contraptions, a board that grows.
 
+## Addon API: a part's sequence (branch `feat/api-sequence-context`), in game on Dev `814d486`
+
+`KineticPart::with_sequence` gives what a part drives how far to go, as a valve handle and a sequenced gearshift do
+(`SequenceContext.fromGearshift`). A probe's handle (not committed) turns for the ticks its turn takes and 2 more, as Create's valve
+handle does; a second one turns as long without a sequence. In single player and on a dedicated server with a separate client:
+
+- **Angle:** a turn of 45 degrees at 32 RPM leaves a mechanical bearing at 45.0, and at 67.0 without a sequence. Through a large
+  cogwheel onto a small one it is 90.0. A turn of no degrees moves nothing. In single player also 30 degrees back at 16 RPM, to 15.0,
+  and beside them Create's copper valve handle: 45.0 a click.
+- **Distance:** a rope pulley, a mechanical piston and a gantry carriage each go 2 blocks, and the 2 back.
+- **In the middle of a turn:** 170 degrees at 2 RPM, 80 at 1 RPM through the cogwheels, and the 2 blocks at 8 RPM, the world
+  reopened or the server restarted on the way: each ends where it should (170.0 further, 160.0, 2 blocks). In single player also with
+  the chunks unloaded on the way, and on the server killed after a save (100.0 back).
+- **Changed on the way** (single player): a turn of 90 degrees made one of 20 in its middle keeps to its 90; the handle stopped it at 77.
+
+Not played: an elevator, an overstressed turn, a handle on a contraption.
+
 ## Addon API: track types (branch `feat/api-track-types`), in game on Dev `814d486`
 
 A track material names its type and a bogey the types it runs on and looks for its way over (`TrackMaterial.trackType`,

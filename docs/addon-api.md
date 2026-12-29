@@ -145,8 +145,9 @@ Start from a shape builder and chain modifiers:
   `.with_impact(impact_per_rpm)`, `.with_propagation(channel, [x, y, z], ratio)` (a part it drives at an offset; see
   [extra propagation](addon-propagation.md))
 - From the release after `6.0.11-0.2.12`: `.with_minimum_speed(SpeedLevel::Medium)`, the speed level it needs
-  (`getMinimumRequiredSpeedLevel`), and `.with_indicator_radii(initial, target)`, how wide its rotation indicators
-  circle (`getParticleInitialRadius`, `getParticleTargetRadius`; `0.75` and `0.65` unless set)
+  (`getMinimumRequiredSpeedLevel`), `.with_indicator_radii(initial, target)`, how wide its rotation indicators
+  circle (`getParticleInitialRadius`, `getParticleTargetRadius`; `0.75` and `0.65` unless set),
+  and `.with_sequence(Option<Sequence>)`, how far it turns what it drives (below)
 - Query: `.has_shaft(face)`
 - Limits: non-finite figures count as `0.0`, negative capacity or impact count as `0.0`, and every figure is clamped to
   `±FIGURE_LIMIT` (`1_000_000.0`).
@@ -170,6 +171,25 @@ let it drive Create's through a chain that doesn't reach back (`getConveyedSpeed
 - Create's drives beside the part are reshaped when its block changes or `refresh` asks it again, as Java's
   `updateNeighbourShapes` does; not when its chunk loads, as Java reshapes nothing on a load, and not when a contraption
   takes the block (`UPDATE_KNOWN_SHAPE`). A chain saved whole comes back as it was.
+
+From the release after `6.0.11-0.2.12`, `.with_sequence(...)` makes the part own the sequence of what it drives, as a
+valve handle and a sequenced gearshift do (`KineticBlockEntity.sequenceContext`, with `copySequenceContextFrom` left
+empty). A mechanical bearing it turns stops at exactly `Sequence::angle(degrees, rpm)`, and a piston, pulley, elevator
+or gantry carriage at `Sequence::distance(blocks, rpm)`, scaled by the gears between; `rpm` is the part's own speed.
+Read it from the block entity's data as the speed is, and give `None` while the part is at rest:
+
+```rust
+let part = KineticPart::half(facing(q));
+Some(match turning(q) {
+    // `ValveHandleBlockEntity.activate`: overshoot a little, the target stops early.
+    Some(degrees) => part.generating(32.0, 8.0).with_sequence(Some(Sequence::angle(degrees, 32.0))),
+    None => part.with_sequence(None),
+})
+```
+
+What it drives takes the sequence as it starts to turn, so the part comes to rest between two turns: one changed in the
+middle of a turn waits for the next. The block counts its own ticks and calls `refresh` as it starts and stops. A turn
+that is saved goes on with its sequence once it loads. A turn of no degrees or blocks, or at no speed, moves nothing.
 
 See [extra propagation and connection forwarding](addon-propagation.md) for links beyond adjacent parts
 (`.with_propagation`) and blocks that forward connections without a block entity (`register_forwarder(r, block, axes)`).
