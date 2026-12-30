@@ -329,6 +329,36 @@ mod tests {
         assert!(client.0.take().is_empty());
     }
 
+    /// `CarriageSounds`: only the wheels' loop is the bogey style's (`BogeyStyle.soundEvent`).
+    #[test]
+    fn only_the_wheels_loop_sounds_as_the_style_says() {
+        let client = Client::default();
+        let mut train = Train::default();
+        let loops = Loops {
+            at: [0.0, 64.0, 0.0],
+            volumes: [0.5; 3],
+            pitches: [1.0; 3],
+            trailing: false,
+        };
+        let mut heard = |wheels: Option<&str>| {
+            train.roll_as(&client, wheels.map(str::to_owned));
+            train.play(&client, loops);
+            client.0.take()
+        };
+        let start = |name: &str| format!("start {name} 0.5 1");
+        assert_eq!(heard(None), LOOPS.map(start));
+        // The others play on.
+        assert_eq!(
+            heard(Some("mymod:hum")),
+            ["stop".to_owned(), start("mymod:hum")]
+        );
+        train.stop(&client);
+        client.0.take();
+        train.play(&client, loops);
+        let [first, _, last] = LOOPS.map(start);
+        assert_eq!(client.0.take(), [first, start("mymod:hum"), last]);
+    }
+
     #[test]
     fn a_loop_that_cannot_play_is_not_started_every_tick() {
         let client = Client::default();
