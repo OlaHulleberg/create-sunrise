@@ -550,10 +550,10 @@ impl Train {
     /// its bogey spacing past its trailing one. The way along is the station-end carriage's own
     /// direction, from its end at the station to its other end, so a tail round a corner doesn't
     /// turn the layout; which end of the train is the station's is the one nearer the middle of
-    /// `track`. A train with both ends on that block, on wheels that close, has driven there (one
-    /// assembled stands a block on) and may have stopped a little past the middle: it lies along
-    /// `way`, the unit along x and z the station assembles trains in (`getAssemblyDirection`), if
-    /// it has one.
+    /// `track`. A train of one carriage with both ends on that block, on wheels that close, has
+    /// driven there (one assembled stands a block on) and may have stopped a little past the
+    /// middle: it lies along `way`, the unit along x and z the station assembles trains in
+    /// (`getAssemblyDirection`), if it has one. The others of a longer train tell its ends apart.
     pub fn disassembly_cells(
         &self,
         g: &Graph,
@@ -577,7 +577,7 @@ impl Train {
         };
         let (dx, dz) = (far[0] - near[0], far[1] - near[1]);
         let step = |v: f64| if v < 0.0 { -1 } else { 1 };
-        let on_block = off(near).max(off(far)) < 0.5;
+        let on_block = n == 1 && off(near).max(off(far)) < 0.5;
         let dir = match way.filter(|_| on_block) {
             Some(way) => way,
             None if dx.abs() >= dz.abs() => [step(dx), 0],
@@ -1216,6 +1216,43 @@ mod tests {
         let bogey = [spaced(MIN_WHEEL_GEOMETRY)];
         let t = Train::assembled(&r.net, 0, [41.0, 64.0, 0.5], [1.0, 0.0, 0.0], &l, &bogey);
         let cells = t.unwrap().disassembly_cells(g, track, Some([-1, 0]));
+        assert_eq!(cells, [[41, 65, 0]]);
+    }
+
+    /// The station broken and put back the other way while the train stands there: turned over, its
+    /// carriages would land in each other.
+    #[test]
+    fn a_longer_train_on_very_close_wheels_lands_where_it_lies() {
+        use crate::trains::MIN_WHEEL_GEOMETRY;
+        use crate::trains::assembly::layout_spaced;
+        use crate::trains::test_support::structure;
+        let mut r = straight(100);
+        r.ensure(std::iter::once((0, &Curves::default())));
+        let g = &r.net.graph;
+        let s = [MIN_WHEEL_GEOMETRY, 2.0, 2.0];
+        let l = layout_spaced(&[0, 5, 8], &s, |i| match i {
+            0 => structure(3, &[0], true),
+            _ => structure(6, &[5, 8], false),
+        })
+        .unwrap();
+        for past in [-0.04, 0.0, 0.04] {
+            let origin = [40.5 - past - l.offsets[0], 64.0, 0.5];
+            let bogeys = s.map(spaced);
+            let t = Train::assembled(&r.net, 0, origin, [1.0, 0.0, 0.0], &l, &bogeys).unwrap();
+            for way in [None, Some([1, 0]), Some([-1, 0])] {
+                assert_eq!(
+                    t.disassembly_cells(g, [40, 64, 0], way),
+                    [[41, 65, 0], [46, 65, 0]],
+                    "{past} {way:?}"
+                );
+            }
+        }
+        // One carriage on two bogeys tells its ends apart too.
+        let l = layout_spaced(&[0, 3], &s[..2], |_| structure(6, &[0, 3], true)).unwrap();
+        let origin = [40.5 - l.offsets[0], 64.0, 0.5];
+        let bogeys = [spaced(s[0]), spaced(s[1])];
+        let t = Train::assembled(&r.net, 0, origin, [1.0, 0.0, 0.0], &l, &bogeys).unwrap();
+        let cells = t.disassembly_cells(g, [40, 64, 0], Some([-1, 0]));
         assert_eq!(cells, [[41, 65, 0]]);
     }
 

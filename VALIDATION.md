@@ -28,7 +28,13 @@ schedule to a station that picked its track, some 40 to 70 blocks on. "Main" is 
   the client's course stopping by the bogey's own wheel spacing, the drawn state's name sent to clients, an unregistered style not drawn
   by the default style's renderer, and only the wheels' loop taking the style's sound. Thirteen deliberate breaks each fail one test.
 
-Not played: a station along z; wheels 1/8 and 1/4 apart (an engine test covers both).
+**After review** (branch `fix/close-wheels-long`): only a train of one carriage takes the station's way. Longer ones took it too: with the
+station broken, picked from the other side and put back under a standing train, their carriages landed in each other and knocked blocks out,
+in single player and on a server; now they land where they lie, as on main before. Built in creative; the station broken, picked and placed in
+survival. In the same review 84 trips of one carriage on wheels 1/16, 1/8 and 1/4 apart, along x and z, single player and a server with a
+joined client, all on the right side, each with 84 items and a pig on board. Create's own trains move and land as on main.
+
+Not played: relocating such a train, curves, slopes, another dimension.
 
 ## Moving structures, last part (#1622, #1624, #1464, #1542, #1504, #1563), in game on Dev `814d486`
 
