@@ -9,6 +9,30 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Placed bogeys under the wrench and their looks (branch `feat/api-bogey-wrench`, #1266), in game on Dev `814d486`
+
+Create's wrench takes a placed bogey through the styles of its cycle group, a station's click changes an addon bogey's size, and an addon
+can have its placed bogeys drawn by their styles' renderers. Played with a throwaway addon (not committed): four bogey blocks and four
+styles, three of them in `create:standard`. "Server" is a dedicated server with a separate client.
+
+| | Single player | Server |
+| --- | --- | --- |
+| Create's small and large bogey through every style and back: block, axis, data and the name in the action bar | right, axis x and z | right |
+| Two clicks at once | one change | not played |
+| A style alone in its group | nothing changes | nothing changes |
+| Survival, adventure, something in the off hand, sneaking (picks it up) | right | not played |
+| The look at the client after each change, two styles sharing a block among them | right | right, and after joining again |
+| A click on a station's assembly track | next size, data kept; "no other sizes"; Create's own too | next size and back, data kept |
+| A train on a styled bogey and one of a style no mod has: looks and coloured dust riding, landed | right; the landed data not read | right, both bogeys land with all their data |
+| A deployer holding the wrench | changes the style on every turn | not played |
+
+- **Found while playing:** clients were never sent a placed bogey's data, so two styles sharing a block looked the same. Fixed here, with a test.
+- **Differs from Create:** a deployer changes the style on each use, as its wait runs out; in Java its fake player's never does, so it would
+  do so once. The order is that of registration; Java's is a hash map's. A train of Create's own bogey drops data an addon's style left on it.
+- **Tests:** twenty-one deliberate breaks each fail a test.
+
+Not played: a bogey changed while another player looks on, another dimension, upside-down bogeys (not ported).
+
 ## Large ghosts, engines, many belts (branch `fix/speed-f2`), in game on Dev `814d486`
 
 Speeds: single player, the player in creative or spectator, a software renderer, main beside this branch with the same scripts, run in turn, median of three runs (range of the

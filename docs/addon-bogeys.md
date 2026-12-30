@@ -17,13 +17,15 @@ with the train and lands back, with its block entity's `BogeyData`.
 | `geometry_of(block)` / `style_of(style)` | What was registered | |
 | `block_for(style, size)` | A style's block for a size | `BogeyStyle.getBlockForSize` |
 | `register_renderer(r, style_id, Size, render)` | Draws a style's bogeys of a size on moving carriages, wheels turning | `BogeyRenderer`, `BogeyStyle.Builder.size` |
+| `register_placed_renderer(r, kind)` | Has placed bogeys of a block entity type drawn by those renderers too | `BogeyBlockEntityRenderer` |
 | `next_style(group, current)` | The style after `current` in its group | `BogeyStyle.getNextStyle` |
 | `can_assemble(block)` | Whether a station takes the block as a bogey | |
 | `BOGEY_DATA_KEY`, `BOGEY_STYLE_KEY` | `"BogeyData"`, `"BogeyStyle"` | `AbstractBogeyBlockEntity` |
 | `MIN_GEOMETRY`, `MAX_RADIUS`, `MAX_SPACING` | 1/16, 4 and 8 blocks | |
 | `Geometry::with_coupling(up, out)`, `in_pairs()` | Where the coupling hangs; no carriage on it alone | `getConnectorAnchorOffset`, `allowsSingleBogeyCarriage` |
-| `Style::with_sound(id)`, `with_particles(contact, smoke)` | What its wheels sound as and throw | `soundEvent`, `contactParticle`, `smokeParticle` |
-| `RegisterError` | `InvalidId`, `ReservedNamespace`, `Duplicate`, `InvalidGeometry`, `InvalidBlock`, `InvalidStyle`, `UnknownBlock`, `UnknownStyle` | |
+| `Style::with_sound(id)`, `with_particles(contact, smoke)`, `with_particle_options(contact, smoke)` | What its wheels sound as and throw | `soundEvent`, `contactParticle`, `smokeParticle` |
+| `Style::with_name(Text)`, `with_default_data(Compound)` | What the wrench calls it, and adds to a bogey that takes it | `displayName`, `defaultData` |
+| `RegisterError` | `InvalidId`, `ReservedNamespace`, `Duplicate`, `InvalidGeometry`, `InvalidBlock`, `InvalidStyle`, `UnknownBlock`, `UnknownStyle`, `UnknownType` | |
 
 ## Registration
 
@@ -80,6 +82,7 @@ Refused:
 - `InvalidStyle`: a style naming no block, a size twice, or one block under two sizes.
 - `UnknownBlock`: a style naming a block not registered as a bogey.
 - `UnknownStyle`: a renderer for a style that isn't registered or has no block of that size.
+- `UnknownType`: placed bogeys to be drawn of a block entity type no registered bogey has.
 
 ## Which bogeys a station takes
 
@@ -110,11 +113,46 @@ its wheel points, and is drawn as `mymod:fancy_bogey`.
 
 A style no mod has registered (its mod gone, a typo) is kept as it is and draws the placed block. Create instead falls
 back to the block's default style (`AbstractBogeyBlockEntity.getStyle`); the port keeps the name so that the style
-returns with its mod.
+returns with its mod. Only its look is the default style's meanwhile: a renderer of that style draws it.
 
-This API cycles nothing itself. In Create the wrench swaps the block: to change a placed bogey's style, an addon writes
-the new style id into its block entity's `BogeyData` (`next_style` gives the group's next one, `block_for` its block for
-the size) and, where that block differs, sets it.
+## Changing a placed bogey's style and size
+
+From the release after `6.0.11-0.2.13`, as in Create (`AbstractBogeyBlock.useItemOn`), Create's wrench used on a placed
+bogey without sneaking gives it the next style of its cycle group, in a station's assembly mode or not. The addon does
+nothing for it but register the styles:
+
+- **Order:** the order of registration, and round. A group may hold any mod's styles. Create's own style is the first
+  of the group `create:standard`, so a style registered in that group is reached from Create's own bogeys, and back.
+  (Java's order is that of a hash map.) Styles whose blocks don't resolve are passed over.
+- **Block and size:** the bogey becomes the style's block for its size, with the properties the two blocks share. A
+  style without that size gives it the other one.
+- **Data:** the bogey keeps its `BogeyData`, and `Style::with_default_data` is merged over it, compounds key by key.
+- **Message:** the player is told the style's name (`Style::with_name`, else Create's "Unnamed style").
+- **Waiting:** the wrench then waits a second. As in Java it does so whenever any mod registered a style, also when the
+  group has no other: such a bogey ignores the wrench. That goes for Create's own bogeys too, which the wrench otherwise
+  changes in size: with only styles of other groups registered, it no longer does.
+
+```rust
+use create::api::trains::bogeys::{Size, Style, register_style};
+use mod_api::{Compound, Tag, Text};
+
+let paint = Compound::from([("Colour".into(), Tag::Int(0xB02E26))]);
+register_style(
+    r,
+    "mymod:red",
+    Style::new(vec![(Size::Large, "mymod:red_bogey".into())], "create:standard")
+        .with_name(Text::translate("mymod.bogey.style.red", Vec::new()))
+        .with_default_data(paint),
+)?;
+```
+
+A click by a bogey on a station's assembly track gives it its style's next size (`getNextSize`), its data kept, or says
+that the style has no other. The wrench used sneaking picks a bogey up (`IWrenchable.onSneakWrenched`).
+
+An addon that wants the wrench for something else registers its own block part with `use_item_on` on the block before
+`register_bogey`: the first part that answers has the click. An addon that cycled styles itself in `right_click_block`
+goes on as before, as that comes first; it can now drop it. `next_style` lists other mods' styles alone, without
+Create's.
 
 ## BogeyData
 
@@ -199,9 +237,25 @@ register_renderer(r, "mymod:wide", Size::Large, |draw, bogey: &BogeyRender<'_>| 
 It draws from the bogey's anchor in the middle of the track, running along z, where Create's bogey models have their
 origin; a block is drawn from its corner. `wheel_angle` is `CarriageBogey.wheelAngle` in degrees, by the placed bogey's
 own radius, and `data` its `BogeyData` as the train was assembled (empty when that takes over 4096 bytes). It is called
-each frame on clients, for moving carriages only: a placed bogey is drawn by its own block entity renderer. It is told
+each frame on clients, for moving carriages, and for placed bogeys as told below. It is told
 no host, so `frame_state()` and `wheel_state()` above are block states the addon found before, in a client tick. If it
 panics it is dropped and the block's model is drawn.
+
+### Placed bogeys
+
+From the release after `6.0.11-0.2.13`, `register_placed_renderer(r, &kind)` has the placed bogeys of a block entity
+type drawn by the same renderers, as a Java mod does by giving its type Create's `BogeyBlockEntityRenderer`: from the
+anchor on the track below, turned to the block's `axis`, `wheel_angle` 0. Call it after `register_bogey`.
+
+```rust
+register_placed_renderer(r, &kind)?;
+```
+
+`BogeyRender::in_contraption` tells the two apart, true on a moving carriage. The block's own model is still drawn as
+well, so give a block that is drawn this way alone a model without elements. A bogey whose style has no renderer for
+its size shows its model alone. Clients are sent the block entity's `BogeyData` for it (`SyncedBlockEntity`): a part
+of the mod's own with a `block_entity_update_tag`, registered before, answers in its place and has to give `BogeyData`
+too. A bogey whose style no mod registered is drawn as its block's default style, placed and riding.
 
 ## Sounds, particles and couplings
 
@@ -210,8 +264,9 @@ From the release after `6.0.11-0.2.12`:
 - **Sound:** a train rolls with the sound of one bogey of its first carriage, the farther one from the listener as the
   train is first heard. That is Create's choice (`CarriageSounds`). The other two of the train's loops are Create's own.
 - **Particles:** each bogey throws its own style's, by Create's rules: `contact` off the track, `smoke` as it lets off
-  steam. Only particles without options can be named, and
-  they must exist: the game refuses to load a mod that names an unknown one.
+  steam. `with_particles` names particles without options; they must exist, as the game refuses to load a mod that names
+  an unknown one. From the release after `6.0.11-0.2.13`, `with_particle_options` takes ones with options:
+  `ParticleOptions::dust(r.particle_key("minecraft:dust"), [0.7, 0.2, 0.1], 1.0)`.
 - An unregistered style sounds and throws as the block's default style does.
 - **Coupling:** `with_coupling(up, out)` places the coupling's end `up` over the anchor and `out` toward the next
   carriage, tilting with the bogey. Create's bogeys have 7/32 and 1. Neither may be over `MAX_SPACING`.
@@ -242,10 +297,8 @@ bogeys' spacing. Its bogey blocks land turned as it stands, as its other blocks 
 ## Not ported
 
 - Upside-down bogeys: `UpsideDown` is kept in the data, but every addon bogey rides upright.
-- The wrench on an addon bogey. In Create a wrench used without sneaking cycles the style of any bogey, in a station's
-  assembly mode or not, setting the next style's block where it differs; wrenched as a block (`IWrenchable`), a
-  bogey changes size and turns. `next_style` and `block_for` let an addon cycle styles itself.
-- Clicking a bogey on a station's assembly track to change its size (`AbstractBogeyBlock.getNextSize`): only Create's
-  own bogeys change size there.
+- `getBogeyBlockCycle`, by which a mod's blocks change into each other under the wrench without styles.
+- `BogeyData` on Create's own bogeys: one that an addon bogey became by the wrench keeps the data while it stands and as
+  its size changes on a station's track, but a train of it doesn't.
 - The railway casing a schematic asks for a bogey (`AbstractBogeyBlock.getRequiredItems`).
 - Changing Create's own bogeys or styles.

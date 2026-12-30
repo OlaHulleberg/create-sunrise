@@ -176,6 +176,9 @@ fn predict(
         return None;
     }
     let state = host.level(host.dimension())?.block_state(&*host, pos)?;
+    if is_addon_bogey(&*host, state) {
+        return Some(InteractionResult::Success);
+    }
     let (block, _) = super::super::client_state(&*host, state)?;
     if !create_engine::wrench::wrenchable(block.name()) {
         return (others && sneaking(&*host, player) && pickup(&*host, state))
@@ -189,6 +192,12 @@ fn predict(
     } else {
         InteractionResult::Success
     })
+}
+
+/// Whether `state` is another mod's bogey (`AbstractBogeyBlock` is an `IWrenchable`).
+fn is_addon_bogey(host: &dyn crate::platform::Host, state: crate::platform::BlockState) -> bool {
+    (host.block_state_string(state))
+        .is_some_and(|text| crate::glue::trains::bogeys::is_registered_id(states::split(&text).0))
 }
 
 /// `MechanicalPistonBlock.onWrenched` answering PASS: the piston's head is out.
@@ -224,6 +233,13 @@ fn use_on(host: &mut dyn ServerHost, event: &Use<'_>, others: bool) -> Option<In
     let Some(block) = block else {
         // `onItemUseOnOther`: any block in `create:wrench_pickup`, sneaking.
         let state = lv.block_state(pos)?;
+        // `IWrenchable` on a bogey, which turns only Create's own.
+        if is_addon_bogey(&*lv.host, state) {
+            if back && !refused(&mut lv, player, pos) {
+                remove(&mut lv, player, pos, event.stack);
+            }
+            return Some(InteractionResult::Success);
+        }
         if !others || !back || !pickup(&*lv.host, state) {
             return None;
         }

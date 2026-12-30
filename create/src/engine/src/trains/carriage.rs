@@ -39,6 +39,14 @@ impl BogeySize {
             BogeySize::Large => 12.5 / 16.0,
         }
     }
+
+    /// `BogeySize.nextBySize`: from the smallest up, and round.
+    pub const fn next(self) -> Self {
+        match self {
+            BogeySize::Small => BogeySize::Large,
+            BogeySize::Large => BogeySize::Small,
+        }
+    }
 }
 
 /// Whether `radius` and `spacing` (blocks) can be a bogey's wheel radius and wheel point

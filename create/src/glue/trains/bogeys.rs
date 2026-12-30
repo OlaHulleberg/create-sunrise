@@ -18,13 +18,15 @@ use crate::api::trains::bogeys::{
 };
 use crate::glue::addon_calls::{Id, Role};
 use crate::platform::{
-    BlockEntityDrawContext, BlockEntityTypeKey, BlockState, Compound, Host, ParticleKey, Registrar,
-    Tag,
+    BlockEntityDrawContext, BlockEntityTypeKey, BlockState, Compound, Host, ParticleOptions,
+    Registrar, Tag, Text,
 };
 use create_engine::track::track_type;
-use create_engine::trains::{AddonBogey, Bogey, BogeyLook, BogeySize, RunsOn};
+use create_engine::trains::{
+    AddonBogey, Bogey, BogeyLook, BogeySize, RunsOn, STANDARD_STYLE, next_style as style_after,
+};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 /// A registered bogey block (`mymod:wide_bogey`), its block entity type and geometry.
 struct Registered {
@@ -38,8 +40,8 @@ static BOGEYS: RwLock<Vec<Registered>> = RwLock::new(Vec::new());
 /// Each registered style and its id, in order of registration.
 static STYLES: RwLock<Vec<(String, Style)>> = RwLock::new(Vec::new());
 /// Each style's particles, by its id.
-static PARTICLES: RwLock<Vec<(String, [ParticleKey; 2])>> = RwLock::new(Vec::new());
-/// What draws a style's bogeys of a size on moving carriages.
+static PARTICLES: RwLock<Vec<(String, Arc<[ParticleOptions; 2]>)>> = RwLock::new(Vec::new());
+/// What draws a style's bogeys of a size.
 static RENDERERS: RwLock<Vec<(String, Size, BogeyRenderFn)>> = RwLock::new(Vec::new());
 /// Whether any bogey is registered: a game without one reads no registry on assembly.
 static ANY: AtomicBool = AtomicBool::new(false);
@@ -47,7 +49,7 @@ static ANY: AtomicBool = AtomicBool::new(false);
 static WARNED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// Create's own bogey block entity type, which no addon bogey may take.
-static CREATE_KIND: Mutex<Option<BlockEntityTypeKey>> = Mutex::new(None);
+pub(super) static CREATE_KIND: Mutex<Option<BlockEntityTypeKey>> = Mutex::new(None);
 
 /// Create's bogey block entity type was built (`bogey::register`).
 pub(super) fn create_kind(kind: BlockEntityTypeKey) {
@@ -60,7 +62,7 @@ fn reserved(id: &str) -> bool {
 
 /// `create::api::trains::bogeys::register_bogey`.
 pub(crate) fn register_bogey(
-    _r: &mut dyn Registrar,
+    r: &mut dyn Registrar,
     block: &str,
     kind: &BlockEntityTypeKey,
     geometry: Geometry,
@@ -113,6 +115,7 @@ pub(crate) fn register_bogey(
             geometry,
         });
     ANY.store(true, Ordering::Release);
+    super::bogey_placed::attach(r, block);
     Ok(())
 }
 
@@ -169,8 +172,11 @@ pub(crate) fn register_style(
         });
     }
     let [contact, smoke] = &style.particles;
-    if let Some(bad) = [&style.sound, contact, smoke]
+    let named = [contact, smoke]
         .into_iter()
+        .filter(|_| style.particle_options.is_none());
+    if let Some(bad) = std::iter::once(&style.sound)
+        .chain(named)
         .find(|id| !crate::api::is_id(id))
     {
         return Err(RegisterError::InvalidId { id: bad.clone() });
@@ -199,11 +205,12 @@ pub(crate) fn register_style(
             return Err(RegisterError::UnknownBlock { id: id(block) });
         }
     }
-    let particles = [contact, smoke].map(|id| r.particle_key(id));
+    let particles = (style.particle_options.clone())
+        .unwrap_or_else(|| [contact, smoke].map(|id| ParticleOptions::simple(r.particle_key(id))));
     PARTICLES
         .write()
         .unwrap_or_else(|e| e.into_inner())
-        .push((style_id.to_owned(), particles));
+        .push((style_id.to_owned(), Arc::new(particles)));
     STYLES
         .write()
         .unwrap_or_else(|e| e.into_inner())
@@ -251,13 +258,10 @@ pub(super) struct Look {
     /// The style drawn, sounding and throwing particles: the one its data names, else its block's
     /// default one (`AbstractBogeyBlockEntity.getStyle`).
     style: String,
-    /// Whether that is the style its data names: a style that isn't registered draws the placed
-    /// block.
-    named: bool,
     data: Compound,
     pub sound: String,
     /// `contactParticle` and `smokeParticle`, none for a style that isn't registered.
-    pub particles: Option<[ParticleKey; 2]>,
+    pub particles: Option<Arc<[ParticleOptions; 2]>>,
     /// [`Geometry::coupling`].
     pub coupling: [f64; 2],
 }
@@ -265,19 +269,17 @@ pub(super) struct Look {
 /// [`Look`] of a bogey as the server told it.
 pub(super) fn look(told: &BogeyLook) -> Look {
     let geometry = geometry_of(&told.block);
-    let named = style_of(&told.style).is_some();
     let style = match &geometry {
-        Some(g) if !named => g.default_style.clone(),
+        Some(g) if style_of(&told.style).is_none() => g.default_style.clone(),
         _ => told.style.clone(),
     };
     let sound = style_of(&style).map(|s| s.sound);
     let particles = (PARTICLES.read().unwrap_or_else(|e| e.into_inner()))
         .iter()
         .find(|(id, _)| *id == style)
-        .map(|(_, p)| *p);
+        .map(|(_, p)| p.clone());
     Look {
         style,
-        named,
         data: super::saved::compound_from_bytes(&told.data),
         sound: sound.unwrap_or_else(|| STOCK_SOUND.to_owned()),
         particles,
@@ -299,21 +301,12 @@ impl Look {
         size: BogeySize,
         wheel_angle: f32,
     ) -> bool {
-        let render = (RENDERERS.read().unwrap_or_else(|e| e.into_inner()))
-            .iter()
-            .find(|(s, z, _)| self.named && *s == self.style && engine_size(*z) == size)
-            .map(|(_, z, f)| (*z, *f));
-        let Some((size, render)) = render else {
-            return false;
-        };
         let bogey = BogeyRender {
             wheel_angle,
+            in_contraption: true,
             data: &self.data,
         };
-        crate::glue::contraptions::draw::guarded(draw, |draw| {
-            let id = Id::on(&self.style, size_name(size));
-            Role::BogeyRenderer.call(id, "render", || render(draw, &bogey))
-        })
+        render(draw, &self.style, size, &bogey)
     }
 
     /// Whether [`Look::draw`] has something to call.
@@ -321,12 +314,32 @@ impl Look {
         (RENDERERS.read().unwrap_or_else(|e| e.into_inner()))
             .iter()
             .any(|(s, z, _)| {
-                self.named
-                    && *s == self.style
+                *s == self.style
                     && engine_size(*z) == size
                     && !Role::BogeyRenderer.dropped(Id::on(s, size_name(*z)))
             })
     }
+}
+
+/// Has the renderer of style `style` for `size` draw `bogey`. False when there is none, or it
+/// panicked.
+pub(super) fn render(
+    draw: &mut dyn BlockEntityDrawContext,
+    style: &str,
+    size: BogeySize,
+    bogey: &BogeyRender<'_>,
+) -> bool {
+    let render = (RENDERERS.read().unwrap_or_else(|e| e.into_inner()))
+        .iter()
+        .find(|(s, z, _)| s == style && engine_size(*z) == size)
+        .map(|(_, z, f)| (*z, *f));
+    let Some((size, render)) = render else {
+        return false;
+    };
+    crate::glue::contraptions::draw::guarded(draw, |draw| {
+        let id = Id::on(style, size_name(size));
+        Role::BogeyRenderer.call(id, "render", || render(draw, bogey))
+    })
 }
 
 /// Whether `block`, or its block entity type `kind`, acts as one of Create's blocks, is Create's
@@ -412,18 +425,70 @@ pub(crate) fn style_of(style_id: &str) -> Option<Style> {
         .map(|(_, s)| s.clone())
 }
 
+/// The styles registered in `cycle_group`, in order of registration.
+pub(super) fn group(cycle_group: &str) -> Vec<String> {
+    (STYLES.read().unwrap_or_else(|e| e.into_inner()))
+        .iter()
+        .filter(|(_, s)| s.cycle_group == cycle_group)
+        .map(|(id, _)| id.clone())
+        .collect()
+}
+
 /// `create::api::trains::bogeys::next_style`.
 pub(crate) fn next_style(cycle_group: &str, current: &str) -> Option<String> {
-    let styles = STYLES.read().unwrap_or_else(|e| e.into_inner());
-    let group: Vec<&str> = (styles.iter())
-        .filter(|(_, s)| s.cycle_group == cycle_group)
-        .map(|(id, _)| id.as_str())
-        .collect();
-    let next = match group.iter().position(|id| *id == current) {
-        Some(i) => group[(i + 1) % group.len()],
-        None => *group.first()?,
-    };
-    Some(next.to_owned())
+    let group = group(cycle_group);
+    let ids: Vec<&str> = group.iter().map(String::as_str).collect();
+    style_after(&ids, current).map(str::to_owned)
+}
+
+/// Whether another mod registered a style (`BOGEY_STYLES.size() > 1`).
+pub(super) fn styled() -> bool {
+    ANY.load(Ordering::Acquire) && !(STYLES.read().unwrap_or_else(|e| e.into_inner())).is_empty()
+}
+
+/// [`style_of`], or Create's own (`AllBogeyStyles.STANDARD`), which no mod is told of.
+pub(super) fn any_style(style_id: &str) -> Option<Style> {
+    if style_id != STANDARD_STYLE {
+        return style_of(style_id);
+    }
+    let blocks = vec![
+        (Size::Small, "create:small_bogey".to_owned()),
+        (Size::Large, "create:large_bogey".to_owned()),
+    ];
+    let name = Text::translate("create.bogey.style.standard", Vec::new());
+    Some(Style::new(blocks, STANDARD_STYLE).with_name(name))
+}
+
+/// Whether a bogey can take the style: it is Create's own, or its blocks resolve.
+pub(super) fn usable(style_id: &str) -> bool {
+    style_id == STANDARD_STYLE
+        || style_of(style_id).is_some_and(|s| style_valid(style_id, &s).is_ok())
+}
+
+/// The size and default style of the bogey block `block`, Create's or another mod's. None for
+/// another block, or one whose default style doesn't name it (logged once).
+pub(super) fn size_and_style(block: &str) -> Option<(BogeySize, String)> {
+    match block {
+        "create:small_bogey" => return Some((BogeySize::Small, STANDARD_STYLE.to_owned())),
+        "create:large_bogey" => return Some((BogeySize::Large, STANDARD_STYLE.to_owned())),
+        _ if !is_registered_id(block) => return None,
+        _ => {}
+    }
+    match size_of(block) {
+        Ok(r) => Some((engine_size(r.size), r.default_style)),
+        Err(why) => {
+            warn_once(&why);
+            None
+        }
+    }
+}
+
+/// The first registered bogey of block entity type `kind`.
+pub(super) fn block_of_type(kind: &BlockEntityTypeKey) -> Option<String> {
+    (BOGEYS.read().unwrap_or_else(|e| e.into_inner()))
+        .iter()
+        .find(|r| r.kind == *kind)
+        .map(|r| r.block.clone())
 }
 
 /// `create::api::trains::bogeys::can_assemble`.
@@ -611,7 +676,7 @@ pub(crate) fn bogey_data(data: &Compound) -> Option<Compound> {
 }
 
 /// The style a `BogeyData` compound names.
-fn style_in(data: &Compound) -> Option<String> {
+pub(super) fn style_in(data: &Compound) -> Option<String> {
     match data.get(&BOGEY_STYLE_KEY.into()) {
         Some(Tag::String(s)) => Some(s.to_string_lossy()),
         _ => None,
@@ -655,6 +720,12 @@ fn with_shared(
         Some(state) => Some((state, host.block_state_string(state).unwrap_or(joined))),
         None => Some((default, text.clone())),
     }
+}
+
+/// The state of block `target` with the properties it shares with `placed`.
+pub(super) fn sharing(host: &dyn Host, target: &str, placed: BlockState) -> Option<BlockState> {
+    let text = host.block_state_string(placed)?;
+    with_shared(host, target, &crate::glue::states::split(&text).1).map(|(state, _)| state)
 }
 
 /// The block of state `state`, whose block entity holds `data`, as a station's assembly takes it:
@@ -2163,15 +2234,21 @@ mod tests {
     }
 
     /// A style's renderer draws its bogeys in place of their block, told its data and the wheels'
-    /// turn; its sound and particles are the style's, and an unregistered style's the default's.
+    /// turn; its sound and particles are the style's, and an unregistered style's all the
+    /// default's.
     #[test]
     fn a_styles_renderer_sound_and_particles_are_its_bogeys() {
         use crate::glue::contraptions::recorded::Recorder;
         use crate::platform::testing::FakeHost;
         fn render(draw: &mut dyn BlockEntityDrawContext, b: &BogeyRender<'_>) {
+            assert!(b.in_contraption);
             assert_eq!(b.data.get(&"Paint".into()), Some(&Tag::Int(3)));
             draw.push();
             draw.rotate_about([1.0, 0.0, 0.0], b.wheel_angle, [0.0; 3]);
+        }
+        fn dust(r: &mut dyn Registrar) -> ParticleOptions {
+            let key = r.particle_key("minecraft:dust");
+            ParticleOptions::dust(key, [1.0, 0.0, 0.0], 2.0)
         }
         fn broken(_: &mut dyn BlockEntityDrawContext, _: &BogeyRender<'_>) {
             panic!("the addon's own mistake");
@@ -2188,6 +2265,15 @@ mod tests {
                     .with_sound("mymod:hum")
                     .with_particles("mymod:dust", "mymod:steam");
                     api::register_style(r, "mymod:loud", style).unwrap();
+                    // The last of the two calls counts.
+                    let blocks = || vec![(Size::Large, "mymod:wide_bogey".to_owned())];
+                    let red = dust(r);
+                    let options =
+                        api::Style::new(blocks(), "mymod:group").with_particles("No id", "Neither");
+                    let options = options.with_particle_options(red.clone(), red.clone());
+                    api::register_style(r, "mymod:red", options.clone()).unwrap();
+                    let plain = options.with_particles("mymod:dust", "mymod:steam");
+                    api::register_style(r, "mymod:plain", plain).unwrap();
                     let renderer = |r: &mut dyn Registrar, style, size| {
                         api::register_renderer(r, style, size, render)
                     };
@@ -2202,7 +2288,7 @@ mod tests {
                         Err(RegisterError::UnknownStyle { id: id() })
                     );
                     api::register_renderer(r, "mymod:fancy", Size::Large, broken).unwrap();
-                    // The block's own default style, which a style not registered isn't drawn as.
+                    // The block's own default style, which a style not registered is drawn as.
                     api::register_renderer(r, "mymod:wide", Size::Large, render).unwrap();
                 });
                 let data = Compound::from([("Paint".into(), Tag::Int(3))]);
@@ -2213,9 +2299,12 @@ mod tests {
                 };
                 let loud = look(&told("mymod:loud"));
                 assert_eq!(loud.sound, "mymod:hum");
+                let red = look(&told("mymod:red")).particles.unwrap();
+                assert!(red.iter().all(|p| p.scale == 2.0), "{red:?}");
+                assert_eq!(look(&told("mymod:plain")).particles, loud.particles);
                 let gone = look(&told("mymod:gone"));
                 assert_eq!(gone.sound, STOCK_SOUND);
-                assert!(gone.particles.is_some_and(|p| Some(p) != loud.particles));
+                assert!(gone.particles.is_some() && gone.particles != loud.particles);
                 assert_eq!(gone.coupling, STOCK_COUPLING);
 
                 let host = FakeHost::new();
@@ -2231,8 +2320,10 @@ mod tests {
                 assert_eq!(lines, ["push", turned, "pop", "unlit false"]);
                 assert!(!loud.draws(BogeySize::Small));
                 assert!(look(&told("mymod:wide")).draws(BogeySize::Large));
-                assert!(!gone.draws(BogeySize::Large));
-                assert_eq!(drawn(&gone), (false, Vec::new()));
+                assert!(gone.draws(BogeySize::Large));
+                assert_eq!(drawn(&gone), drawn(&loud));
+                let short = look(&told("mymod:short"));
+                assert_eq!(drawn(&short), (false, Vec::new()));
 
                 // On a carriage it stands for the block's model, after the pose.
                 let model = crate::platform::LevelHost::block_state(&host, [0, 0, 0]);
@@ -2257,7 +2348,7 @@ mod tests {
                 let drawn_so = posed(look(&told("mymod:loud")));
                 assert!(drawn_so.contains(&turned.to_owned()));
                 assert!(!drawn_so.contains(&"other".to_owned()));
-                let own_block = posed(look(&told("mymod:gone")));
+                let own_block = posed(short);
                 assert!(own_block.contains(&"other".to_owned()));
 
                 let fancy = look(&told("mymod:fancy"));

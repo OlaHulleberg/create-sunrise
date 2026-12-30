@@ -1076,40 +1076,12 @@ fn bogey_clicked(
     let valid = !((offset < 3 || bogeys.is_empty()) && offset != 0)
         && !bogeys.iter().any(|&j| offset >= j - 2 && offset <= j + 2);
     if !valid {
-        // A bogey by the click changes size (`getNextSize`: small, large, small).
+        // A bogey by the click changes size.
         for i in -1..=1 {
             let p = [pos[0] + d[0] * i, pos[1] + 1, pos[2] + d[2] * i];
-            let next = match bogey_size(lv.block(p)) {
-                Some(BogeySize::Small) => "create:large_bogey",
-                Some(BogeySize::Large) => "create:small_bogey",
-                None => continue,
-            };
-            let Some(state) = lv.block_state(p) else {
-                continue;
-            };
-            // `copyProperties` of the axis and the water.
-            let keep = |key, or: &str| {
-                super::property(&*lv.host, state, key).unwrap_or_else(|| or.to_owned())
-            };
-            let (axis, water) = (keep("axis", "z"), keep("waterlogged", "false"));
-            let kept = [("axis", axis.as_str()), ("waterlogged", water.as_str())];
-            let Some(next) = super::default_state(&*lv.host, next)
-                .and_then(|s| super::with_props(&*lv.host, s, &kept))
-            else {
-                continue;
-            };
-            lv.set_state(p, next, update_all());
-            // `IWrenchable.playRotateSound`.
-            lv.level.play_sound(
-                &mut *lv.host,
-                "create:wrench_rotate",
-                p.map(|v| f64::from(v) + 0.5),
-                crate::platform::SoundSource::Blocks,
-                1.0,
-                1.0,
-                None,
-            );
-            return true;
+            if super::bogey_placed::resize(lv, player, p) {
+                return true;
+            }
         }
         return false;
     }
