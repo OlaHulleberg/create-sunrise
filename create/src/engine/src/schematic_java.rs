@@ -104,7 +104,8 @@ fn curve(entry: &Nbt) -> Option<Nbt> {
     };
     let mut ends = Vec::new();
     for tag in pair("Positions")? {
-        ends.extend(place(tag.get("Pos")?)?);
+        // Create before 1.20.5 wrote the place itself.
+        ends.extend(place(tag.get("Pos").unwrap_or(tag))?);
     }
     let tilted = entry.get("Smoothing").is_some();
     let mut numbers = Vec::new();
@@ -590,14 +591,18 @@ mod tests {
         let read = read_curves(vec![drawn, copy, own.clone()]);
         assert_eq!(read, [own.clone(), copied, own.clone()]);
         // Places as the game wrote them before 1.20.5.
-        let mut old = java_curve(true, false);
-        let at = |x, y, z| {
-            let at = [("X", Nbt::Int(x)), ("Y", Nbt::Int(y)), ("Z", Nbt::Int(z))];
-            Nbt::compound([("Pos", Nbt::compound(at))])
-        };
-        let ends = Nbt::List(vec![at(0, 0, 0), at(8, 1, 0)]);
-        old.insert("Positions".into(), ends);
-        assert_eq!(read_curves(vec![Nbt::Compound(old)]), [own]);
+        let at =
+            |x, y, z| Nbt::compound([("X", Nbt::Int(x)), ("Y", Nbt::Int(y)), ("Z", Nbt::Int(z))]);
+        let bare = [at(0, 0, 0), at(8, 1, 0)];
+        let named = bare.clone().map(|at| Nbt::compound([("Pos", at)]));
+        for ends in [bare, named] {
+            let mut old = java_curve(true, false);
+            old.insert("Positions".into(), Nbt::List(ends.into()));
+            assert_eq!(
+                read_curves(vec![Nbt::Compound(old)]),
+                std::slice::from_ref(&own)
+            );
+        }
         // Tilted at its first end, between two slopes: its axis lies flat again.
         let raised = [[1.0, 0.125, 0.5], [8.0, 1.0, 0.5]];
         let mut tilted = java_curve(true, false);

@@ -100,6 +100,47 @@ opens it itself. What drops at the cannon is lost if the game is killed before i
 
 Not played: a world saved by Create for Java itself, several players at a time, the Nether and the End.
 
+## Curves, brackets and flags in ghosts (branch `fix/ghost-curves`, #1652, #1561), in game on Dev `814d486`
+
+The preview of a deployed schematic (the ghost) beside the build it was saved from and beside its print. Single player and
+a dedicated server with a joined client, building in creative, curves laid by hand in survival with 20 health; main
+beside it with the same scripts.
+
+| | Main | Branch, single player | Branch, server |
+| --- | --- | --- | --- |
+| Two curves, one with girders, in the ghost | only the tracks at their ends | all there | all there |
+| The ghost turned three ways, mirrored two, turned and mirrored two | no curves | each lies where it should | the same |
+| Turned and mirrored, then printed by a schematicannon | the print is right, its ghost had no curves | the print lies on the ghost; same curves, girders and material | the same |
+| Tracks and girders laid by hand | 14 a curve, 24 girders | the same | the same |
+| Printed in part (2 and 4 blocks stand, the cannon taken away), then the rest by another | no curves in the ghost | the ghost's curves stay whole; the finished print has the same 37 blocks and curves as the build | the same |
+| A schematic that cuts a curve off; one of Create's own, with places as before 1.20.5 | no curves | drawn whole past the edge; all there | the same |
+| One that has only a curve's far end; one of 2000 curves on a track, over the limit for data | the tracks alone | the tracks alone | the same |
+| One with bad data | game goes on | what can be read of its curves is drawn, the game goes on | the same |
+| Brackets of a girder at a wall or a block, in the ghost and on a moving structure | none | as in the world: standing, moving and set down | as single player |
+| A station's flag and a signal's light in the ghost | none | there; no marks on the tracks, as `TrackTargetingBehaviour.render` draws none in a schematic | the same |
+| A mechanical roller in the ghost | boxes 32 blocks wide in the missing texture around it | the roller alone | the same |
+| A full block standing in the ghost's place; the ghost at night | the ghost black; dark | fully lit, as Catnip's `SchematicLevel` answers 15 | the same |
+| 99 kinds of blocks in the ghost, beside those in the world | an encased cog's casing stretched, no shaft on a flywheel, a smouldering burner lit | as in the world but for what is left out below | the same |
+| The same 99 lifted by a piston (those Create lets move) | no shaft on a flywheel | as in the world | the same |
+| Belts laid in all four directions, printed, three diamonds put on each | off the same end | off the same end | off the same end |
+
+- **Cost** (single player, machine not idle, load 6 to 7): 0.6 to 1.0 ms a frame with 0, 40 or 256 curves in the ghost,
+  0.5 without a ghost. With 50,000 blocks around them the first build takes 148, 158 and 184 ms, once; new light every
+  half second 0.5, 0.8 and 0.8 ms, 4.0 ms at worst.
+- **Belts:** a belt laid to the east is printed as `facing=west` with its ends the other way round. Create's
+  `LaunchedItem.ForBelt` does the same, and it runs the same way. Nothing was changed; a test holds it now.
+- **Tests:** the curve's place and turn, the rule for brackets, the station's flag and its turn, the ghost's light, faces
+  without a material, the flywheel's shaft, the burner and the old curve entries each have a test that fails without the
+  change. The encased cog's casing, the brackets reaching a moving structure and the signal's light are checked in game
+  only, and the belt's test passes on main too.
+- **On main too:** a resource pack's animated sheet of joined textures is garbled in a ghost. Not changed here.
+- **Left:** a ghost shows no items, fluids and texts, no controller on a lectern. A structure can't carry
+  tracks or stations, as in Create.
+- **From #1561's list of what wasn't played:** a steam engine with a stressometer and goggles, a cannon printing over a
+  chunk's edge (75 of 75 blocks) and leaving to the title with a ghost shown, on both sides. A pack with joined
+  textures of 2 and 4 times the size looks the same in the ghost as in the world (single player). Still not played: an
+  addon's bogey renderer and track material in a ghost.
+
 ## Carts, printing, loops and packages after a crash or restart (branch `fix/safe-carts-d5`), in game on Dev `814d486`
 
 Survival with 20 health and no effects, scenes built in creative and with commands; single player and a dedicated server with a joined client, main

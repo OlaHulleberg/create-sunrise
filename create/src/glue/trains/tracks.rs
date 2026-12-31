@@ -3041,6 +3041,13 @@ pub(super) fn draw_light(host: &dyn ClientHost, event: &mut crate::glue::Submit<
     false
 }
 
+/// The light of a signal no server tells of: `indicator_off`.
+pub(super) fn draw_dark_light(host: &dyn ClientHost, event: &mut crate::glue::Submit<'_>) {
+    if let Some(b) = partial_state(host, "part_signal_indicator_off", "up") {
+        event.draw.block(b);
+    }
+}
+
 /// The state of partial model `name` facing `facing`.
 fn partial_state(host: &dyn ClientHost, name: &str, facing: &str) -> Option<BlockState> {
     let key = states::partial(name)?;

@@ -9,6 +9,7 @@
 use super::actors::SHOWN_CARRIED;
 use super::draw::Drawn;
 use crate::glue::copycat::parts::uv_rectangle;
+use crate::glue::decor::RidingGirders;
 use crate::glue::logistics::carried::brass_sides_shown;
 use crate::glue::names::Named as _;
 use crate::glue::processing::carried::crafter_input_shown;
@@ -208,6 +209,11 @@ fn rules(host: &dyn ClientHost) -> Rc<Rules> {
     all
 }
 
+/// Whether `sprite` is a sheet of joined textures: the atlas has a sheet's first tile at most.
+pub(crate) fn is_sheet(host: &dyn ClientHost, sprite: &str) -> bool {
+    rules(host).values().flatten().any(|r| *r.sheet == *sprite)
+}
+
 /// The rules by the block they are for; none whose sheet isn't `there`, which a resource pack can
 /// take away: its blocks stay as they are. In the order of their names, however they were listed.
 fn gather(
@@ -382,8 +388,16 @@ pub(super) fn prepare(host: &dyn ClientHost, blocks: &[Drawn]) {
     let structure = Structure::of(blocks, |state| {
         (!rules.is_empty()).then(|| look(host, &rules, state, model(host, state)))
     });
+    let girders = RidingGirders::of(host);
     for (at, b) in &structure.cells {
         *b.joined.borrow_mut() = Some((loaded, structure.faces(*at, b)));
+        let brackets = girders.as_ref().map(|girders| {
+            girders.on(b.state, |d| {
+                let beside = structure.cells.get(&sum(*at, d.offset()))?;
+                Some((beside.state, beside.entity.as_ref()))
+            })
+        });
+        *b.brackets.borrow_mut() = brackets.unwrap_or_default();
     }
     // Two blocks at one offset: the one that lost its cell is drawn as it is.
     for b in blocks {
@@ -570,6 +584,13 @@ pub(super) fn hidden(b: &Drawn) -> bool {
 #[cfg(test)]
 pub(super) fn hide_for_test(b: &Drawn, hide: bool) {
     *b.joined.borrow_mut() = Some((LOADED.get(), hide.then(|| [].into())));
+}
+
+/// Draws the brackets on `b`, a girder (`ConnectedGirderModel`).
+pub(super) fn draw_brackets(draw: &mut dyn BlockEntityDrawContext, b: &Drawn) {
+    for model in b.brackets.borrow().iter() {
+        let _ = draw.model(*model, 0xFF_FFFF);
+    }
 }
 
 /// Draws `b`: its joined faces, or its own model.

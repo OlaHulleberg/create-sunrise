@@ -3085,6 +3085,10 @@ impl BlockStatesBackend for TestServer {
         Some(text != AIR && !self.hollow.contains(&state))
     }
 
+    fn block_state_is_solid(&self, state: BlockState) -> Option<bool> {
+        self.block_state_is_redstone_conductor(state)
+    }
+
     /// Every state but air and the hollow ones is a full cube.
     fn block_state_collision_is_full_block(&self, state: BlockState) -> Option<bool> {
         self.block_state_is_redstone_conductor(state)
