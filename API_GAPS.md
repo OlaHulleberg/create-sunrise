@@ -120,7 +120,7 @@ API, and remove it once the API has it and the port uses it.
   would carry them. The server counts on from the last move it took, so a footing that wasn't in
   reach of that one is no help: a connection that is dead for over 4 seconds from just after a slope still gets its
   player kicked, and so does a game that freezes for about 4 seconds on a lift, gantry, pulley or piston at 256 rpm,
-  and `/tick freeze` some of those who ride an elevator then. Nor does it reach far ahead where another player stands
+  and `/tick freeze` some of those who ride an elevator then, as does `/tick sprint` of 200 ticks. Nor does it reach far ahead where another player stands
   lower in that line, as it would stop them, and it is taken away for up to 2 seconds while another rider is behind
   and has to come through where it lies. Create zeroes `aboveGroundTickCount`
   ([`ContraptionCollider.java:117`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/ContraptionCollider.java#L117)).
