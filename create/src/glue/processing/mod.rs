@@ -433,6 +433,17 @@ impl Subsystem for Processing {
         carried::carry_out(lv, pos, block, out);
     }
 
+    fn carry_saved(
+        &self,
+        _host: &dyn crate::platform::Host,
+        state: crate::platform::BlockState,
+        block: Block,
+        own: &Compound,
+        out: &mut Compound,
+    ) {
+        carried::carry_saved(state, block, own, out);
+    }
+
     fn carry_in(
         &self,
         lv: &mut ServerLevel<'_>,

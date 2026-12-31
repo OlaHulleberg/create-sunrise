@@ -385,6 +385,17 @@ impl Subsystem for Decor {
         carried::carry_out(lv, pos, b, out);
     }
 
+    fn carry_saved(
+        &self,
+        host: &dyn crate::platform::Host,
+        _state: crate::platform::BlockState,
+        block: Block,
+        own: &Compound,
+        out: &mut Compound,
+    ) {
+        carried::carry_saved(host, block, own, out);
+    }
+
     fn carry_drops(&self, lv: &ServerLevel<'_>, data: &Compound) -> Vec<ItemStack> {
         carried::carry_drops(lv, data)
     }

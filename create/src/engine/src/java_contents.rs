@@ -1302,6 +1302,11 @@ fn item(tag: &Nbt, up: Upgrade<'_>) -> Option<Nbt> {
     Some(stack)
 }
 
+/// A stack on its own, as [`read`] reads those of a block.
+pub fn stack(tag: &Nbt, up: Upgrade<'_>) -> Option<Nbt> {
+    item(tag, up)
+}
+
 const APART: &str = "create:apart";
 
 /// Takes the custom data off `stack` and those it holds, a number in its place: what Create keeps

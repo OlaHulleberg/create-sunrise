@@ -447,6 +447,28 @@ impl Subsystem for Equipment {
         }
     }
 
+    fn carry_saved(
+        &self,
+        _host: &dyn crate::platform::Host,
+        _state: crate::platform::BlockState,
+        block: create_engine::Block,
+        own: &Compound,
+        out: &mut Compound,
+    ) {
+        if !is_backtank(block) {
+            return;
+        }
+        let int = |k: &str| match own.get(&k.into()) {
+            Some(Tag::Int(v)) => *v,
+            _ => 0,
+        };
+        let b = backtank(int(AIR), int(TIMER), int(CAPACITY_KEY));
+        out.insert(
+            CARRIED_AIR.into(),
+            Tag::IntArray(vec![b.air, b.timer, b.capacity]),
+        );
+    }
+
     fn carry_in(
         &self,
         lv: &mut ServerLevel<'_>,

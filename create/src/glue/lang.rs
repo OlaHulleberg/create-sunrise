@@ -37,8 +37,11 @@ pub(crate) const PACKAGE_TOO_BIG: &str = "create.gui.package_too_big";
 /// A train that went back into the world, as the railway's file can't be written.
 pub(crate) const NOT_SAVED: &str = "create.train_assembly.not_saved";
 
-/// A minecart's structure of Create for Java, which its item keeps.
+/// A minecart's structure of Create for Java that can't be read, which its item keeps.
 pub(crate) const CART_OF_JAVA: &str = "create.contraption.minecart_contraption_of_java";
+
+/// One that was read but for blocks this game doesn't have.
+pub(crate) const MISSING_OF_JAVA: &str = "create.contraption.minecart_contraption_missing_blocks";
 
 /// A settings file that can't be written.
 pub(crate) const SETTINGS_NOT_SAVED: &str = "create.settings.not_saved";
@@ -129,7 +132,11 @@ pub(crate) fn install(host: &dyn ClientHost) {
             ),
             (
                 CART_OF_JAVA.to_owned(),
-                "Saved by Create for Java: it can't be placed yet"
+                "Saved by Create for Java: this structure can't be read".to_owned(),
+            ),
+            (
+                MISSING_OF_JAVA.to_owned(),
+                "Blocks not in this game: %s. They were left out, and the items in them dropped"
                     .to_owned(),
             ),
             (
@@ -237,6 +244,7 @@ mod tests {
             super::SCHEDULE_NOT_CHANGED,
             super::NOT_SAVED,
             super::CART_OF_JAVA,
+            super::MISSING_OF_JAVA,
             super::SETTINGS_NOT_SAVED,
         ] {
             assert!(key.starts_with("create."), "{key}");

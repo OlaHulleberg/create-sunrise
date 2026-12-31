@@ -529,6 +529,51 @@ pub(in crate::glue) fn from_java(
     })
 }
 
+/// A stack Create for Java saved outside its blocks' own data. None of an item this game doesn't
+/// have.
+pub(in crate::glue) fn stack_from_java(host: &dyn Host, stack: &Nbt) -> Option<ItemStack> {
+    let up = |item, old| java_item(host, item, old);
+    let read = create_engine::java_contents::stack(stack, &up)?;
+    let Tag::Compound(read) = super::body::to_game(&read) else {
+        return None;
+    };
+    ItemStack::from_nbt(host, &read)
+}
+
+/// The block state Create for Java saved as `state`, by the game before components if `old`; its
+/// name where this game has no such block.
+pub(in crate::glue) fn state_from_java(
+    host: &dyn Host,
+    state: &Nbt,
+    old: bool,
+) -> Result<BlockState, String> {
+    let name = |s: &Nbt| s.get("Name").and_then(Nbt::text).unwrap_or("").to_owned();
+    let Tag::Compound(saved) = super::body::to_game(state) else {
+        return Err(name(state));
+    };
+    let version = if old { JAVA_TAGS } else { JAVA };
+    let new = upgraded(host, NbtDataType::BlockState, Some(version), &saved);
+    let new = super::body::to_engine(&Tag::Compound(new));
+    PaletteState::saved(&new)
+        .filter(|state| host.block_state_id(state.name()).is_some())
+        .and_then(|state| super::resolve_state(host, state.name(), state.properties()))
+        .ok_or_else(|| name(state))
+}
+
+/// The data of a block entity that is none of Create's, by the game before components if `old`.
+/// The stacks in its slots are not in it.
+pub(in crate::glue) fn entity_from_java(host: &dyn Host, data: &Nbt, old: bool) -> Compound {
+    let Tag::Compound(data) = super::body::to_game(data) else {
+        return Compound::new();
+    };
+    let version = if old { JAVA_TAGS } else { JAVA };
+    let mut data = upgraded(host, NbtDataType::BlockEntity, Some(version), &data);
+    if let Some(Tag::Compound(all)) = data.get_mut(&"components".into()) {
+        all.retain(|key, _| known(host, &key.to_string_lossy()));
+    }
+    data
+}
+
 /// A cannon's data with the blocks it has in flight as this game has them. One it doesn't have
 /// is left out, so that its item comes back.
 fn in_flight(host: &dyn Host, tag: &Compound) -> Compound {

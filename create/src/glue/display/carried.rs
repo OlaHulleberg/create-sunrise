@@ -9,7 +9,7 @@
 
 use crate::glue::server::ServerLevel;
 use crate::glue::world::with_world;
-use crate::platform::{Compound, Tag};
+use crate::platform::{Compound, Host, Tag};
 use create_engine::Block;
 use create_engine::contraption::Transform;
 use create_engine::display::{Config, is_nixie};
@@ -36,79 +36,101 @@ pub(super) fn carry_out(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, out: 
                 // Its clients forget it where it was (`nixie_removed`).
                 d.forgotten.push(pos);
                 // What it shows, for the moving structure's clients to draw.
-                let (left, right) = n.displayed();
-                out.insert(
-                    SHOWN.into(),
-                    Tag::List(vec![
-                        Tag::String(left.as_str().into()),
-                        Tag::String(right.as_str().into()),
-                    ]),
-                );
-                if let Some(text) = n.custom {
-                    out.insert(NIXIE.into(), Tag::String(text.as_str().into()));
-                    out.insert(NIXIE_INDEX.into(), Tag::Int(n.index));
-                }
+                put_nixie(n, out);
             }
         } else if block == Block::DisplayBoard {
             if let Some(mut b) = d.boards.remove(&pos) {
                 d.forgotten.push(pos);
-                if b.controller {
-                    let (mut nums, mut texts) = (Vec::new(), Vec::new());
-                    super::board_to_nums(&mut b, &mut nums, &mut texts);
-                    out.insert(BOARD.into(), Tag::IntArray(nums));
-                    out.insert(BOARD_TEXTS.into(), Tag::List(texts));
-                }
+                put_board(&mut b, out);
             }
         } else if block == Block::DisplayLink
             && let Some(l) = d.links.remove(&pos)
         {
-            let c = &l.config;
-            let start = c.start_time.unwrap_or(0);
-            let mut nums = l.target_offset.to_vec();
-            nums.extend([
-                l.target_line,
-                c.directional,
-                c.mode,
-                c.cycle,
-                i32::from(c.start_time.is_some()),
-                (start >> 32) as i32,
-                start as i32,
-                c.format,
-                c.collected,
-                c.interval,
-            ]);
-            out.insert(LINK.into(), Tag::IntArray(nums));
-            out.insert(
-                LINK_TEXTS.into(),
-                Tag::List(vec![
-                    Tag::String(super::saved_source(&l).into()),
-                    Tag::String(c.label.as_str().into()),
-                ]),
-            );
-            let mut more = Compound::new();
-            if let Some(f) = &c.filter {
-                more.insert("Filter".into(), Tag::String(f.as_str().into()));
-            }
-            if let Some(o) = &c.objective {
-                more.insert("Objective".into(), Tag::String(o.as_str().into()));
-            }
-            if let Some(n) = c.name_column {
-                more.insert("NameColumn".into(), Tag::Int(n));
-            }
-            if let Some(n) = c.platform_column {
-                more.insert("PlatformColumn".into(), Tag::Int(n));
-            }
-            super::keep_throughput(&mut more, &c.throughput);
-            if !l.panels.is_empty() {
-                let gauges = l.panels.iter();
-                let gauges = gauges.flat_map(|(q, slot)| [q[0], q[1], q[2], i32::from(*slot)]);
-                more.insert("LinkedGauges".into(), Tag::IntArray(gauges.collect()));
-            }
-            if !more.is_empty() {
-                out.insert(LINK_MORE.into(), Tag::Compound(more));
-            }
+            put_link(&l, out);
         }
     });
+}
+
+fn put_link(l: &create_engine::display::Link, out: &mut Compound) {
+    let c = &l.config;
+    let start = c.start_time.unwrap_or(0);
+    let mut nums = l.target_offset.to_vec();
+    nums.extend([
+        l.target_line,
+        c.directional,
+        c.mode,
+        c.cycle,
+        i32::from(c.start_time.is_some()),
+        (start >> 32) as i32,
+        start as i32,
+        c.format,
+        c.collected,
+        c.interval,
+    ]);
+    out.insert(LINK.into(), Tag::IntArray(nums));
+    out.insert(
+        LINK_TEXTS.into(),
+        Tag::List(vec![
+            Tag::String(super::saved_source(l).into()),
+            Tag::String(c.label.as_str().into()),
+        ]),
+    );
+    let mut more = Compound::new();
+    if let Some(f) = &c.filter {
+        more.insert("Filter".into(), Tag::String(f.as_str().into()));
+    }
+    if let Some(o) = &c.objective {
+        more.insert("Objective".into(), Tag::String(o.as_str().into()));
+    }
+    if let Some(n) = c.name_column {
+        more.insert("NameColumn".into(), Tag::Int(n));
+    }
+    if let Some(n) = c.platform_column {
+        more.insert("PlatformColumn".into(), Tag::Int(n));
+    }
+    super::keep_throughput(&mut more, &c.throughput);
+    if !l.panels.is_empty() {
+        let gauges = l.panels.iter();
+        let gauges = gauges.flat_map(|(q, slot)| [q[0], q[1], q[2], i32::from(*slot)]);
+        more.insert("LinkedGauges".into(), Tag::IntArray(gauges.collect()));
+    }
+    if !more.is_empty() {
+        out.insert(LINK_MORE.into(), Tag::Compound(more));
+    }
+}
+
+fn put_nixie(n: create_engine::display::Nixie, out: &mut Compound) {
+    let (left, right) = n.displayed();
+    let text = |t: &str| Tag::String(t.into());
+    out.insert(SHOWN.into(), Tag::List(vec![text(&left), text(&right)]));
+    if let Some(custom) = n.custom {
+        out.insert(NIXIE.into(), text(&custom));
+        out.insert(NIXIE_INDEX.into(), Tag::Int(n.index));
+    }
+}
+
+fn put_board(b: &mut create_engine::display::Board, out: &mut Compound) {
+    if b.controller {
+        let (mut nums, mut texts) = (Vec::new(), Vec::new());
+        super::board_to_nums(b, &mut nums, &mut texts);
+        out.insert(BOARD.into(), Tag::IntArray(nums));
+        out.insert(BOARD_TEXTS.into(), Tag::List(texts));
+    }
+}
+
+/// [`carry_out`] of a block with the saved fields `own`.
+pub(super) fn carry_saved(host: &dyn Host, block: Block, own: &Compound, out: &mut Compound) {
+    if block == Block::DisplayBoard {
+        if let Some(mut b) = super::saved_board(host, own) {
+            put_board(&mut b, out);
+        }
+    } else if is_nixie(block) {
+        put_nixie(super::saved_nixie(own).unwrap_or_default(), out);
+    } else if block == Block::DisplayLink
+        && let Some(l) = super::saved_link(own)
+    {
+        put_link(&l, out);
+    }
 }
 
 pub(super) fn carry_in(

@@ -7,7 +7,7 @@
 use crate::glue::items::filters;
 use crate::glue::server::ServerLevel;
 use crate::glue::world::with_world;
-use crate::platform::{Compound, ItemStack, Tag};
+use crate::platform::{Compound, Host, ItemStack, Tag};
 use create_engine::Block;
 use create_engine::filter::Filter;
 use create_engine::observe::Observer;
@@ -89,14 +89,7 @@ pub(super) fn carry_out(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, out: 
                 out.insert(OBSERVER.into(), f);
             }
             if let Some(s) = s {
-                let flags = i32::from(s.inverted)
-                    | i32::from(s.in_stacks) << 1
-                    | i32::from(s.state) << 2
-                    | i32::from(s.powered) << 3;
-                out.insert(
-                    SWITCH.into(),
-                    Tag::IntArray(vec![s.on_above, s.off_below, flags, s.level, s.min, s.max]),
-                );
+                out.insert(SWITCH.into(), switch_tag(&s));
                 if let Some(f) = s.filter.as_ref().and_then(filter_tag) {
                     out.insert(SWITCH_FILTER.into(), f);
                 }
@@ -104,6 +97,64 @@ pub(super) fn carry_out(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, out: 
         }
         _ => {}
     }
+}
+
+/// [`carry_out`] of a block with the saved fields `own`.
+pub(super) fn carry_saved(host: &dyn Host, block: Block, own: &Compound, out: &mut Compound) {
+    use super::saved;
+    let mut keep = |from: &str, to: &str| {
+        if let Some(tag @ Tag::Compound(_)) = own.get(&from.into())
+            && filters::filter_from_nbt(host, tag).is_some()
+        {
+            out.insert(to.into(), tag.clone());
+        }
+    };
+    let int = |k: &str| match own.get(&k.into()) {
+        Some(Tag::Int(v)) => *v,
+        _ => 0,
+    };
+    match block {
+        Block::RedstoneLink => {
+            let key = |k: &str| {
+                let item = saved::key_from_nbt(Some(host), own.get(&k.into()));
+                Tag::String(item.as_str().into())
+            };
+            let keys = vec![key(saved::FREQUENCY_FIRST), key(saved::FREQUENCY_LAST)];
+            out.insert(LINK.into(), Tag::List(keys));
+            let transmit = int(saved::TRANSMIT).clamp(0, 15);
+            out.insert(LINK_TRANSMIT.into(), Tag::Int(transmit));
+        }
+        Block::PulseRepeater | Block::PulseExtender | Block::PulseTimer => {
+            if own.contains_key(&saved::SCROLL_VALUE.into()) {
+                let diode = vec![int(saved::STATE), int(saved::SCROLL_VALUE)];
+                out.insert(DIODE.into(), Tag::IntArray(diode));
+            }
+        }
+        Block::AnalogLever => {
+            let lever = vec![int(saved::STATE), int(saved::CHANGE_TIMER)];
+            out.insert(LEVER.into(), Tag::IntArray(lever));
+        }
+        Block::ContentObserver => {
+            keep(saved::FILTER, OBSERVER);
+            if int(saved::TURN_OFF) > 0 {
+                out.insert(OBSERVER_OFF.into(), Tag::Int(int(saved::TURN_OFF)));
+            }
+        }
+        Block::StockpileSwitch => {
+            keep(saved::FILTER, SWITCH_FILTER);
+            let s = saved::switch_of(own, None);
+            out.insert(SWITCH.into(), switch_tag(&s));
+        }
+        _ => {}
+    }
+}
+
+fn switch_tag(s: &create_engine::observe::Switch) -> Tag {
+    let flags = i32::from(s.inverted)
+        | i32::from(s.in_stacks) << 1
+        | i32::from(s.state) << 2
+        | i32::from(s.powered) << 3;
+    Tag::IntArray(vec![s.on_above, s.off_below, flags, s.level, s.min, s.max])
 }
 
 /// The filter item of an observer or a threshold switch that could not go back, as a broken one

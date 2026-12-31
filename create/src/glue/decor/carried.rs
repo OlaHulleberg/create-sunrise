@@ -8,7 +8,7 @@
 use super::with;
 use crate::glue::items::filters::{filter_from_nbt, filter_stack, filter_to_nbt};
 use crate::glue::server::ServerLevel;
-use crate::platform::{Compound, ItemStack, Tag};
+use crate::platform::{Compound, Host, ItemStack, Tag};
 use create_engine::Block;
 use create_engine::contraption::Transform;
 use create_engine::decor::Bracket;
@@ -37,21 +37,7 @@ pub(super) fn carry_out(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, out: 
         )
     });
     if let Some(b) = bracket {
-        let kind = super::saved::bracket_kind(b.kind);
-        if let create_engine::decor::BracketBlock::Other(_) = b.block
-            && let Some(id) = super::brackets::bracket_id(b.block)
-        {
-            out.insert(BRACKET_BLOCK.into(), Tag::String(id.as_str().into()));
-        }
-        out.insert(
-            BRACKET.into(),
-            Tag::IntArray(vec![
-                i32::from(b.block == create_engine::decor::BracketBlock::Wooden),
-                b.facing.index(),
-                i32::from(b.along_first),
-                kind,
-            ]),
-        );
+        put_bracket(b, out);
     }
     let stack = |s: Option<ItemStack>| s.and_then(|s| s.to_nbt(host)).map(Tag::Compound);
     if let Some(t) = stack(placard) {
@@ -68,6 +54,54 @@ pub(super) fn carry_out(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, out: 
     for (key, filter) in [(SUPPLY, supply), (HATCH, hatch)] {
         if let Some(t) = filter.and_then(|f| filter_to_nbt(host, &f)) {
             out.insert(key.into(), t);
+        }
+    }
+}
+
+fn put_bracket(b: Bracket, out: &mut Compound) {
+    let kind = super::saved::bracket_kind(b.kind);
+    if let create_engine::decor::BracketBlock::Other(_) = b.block
+        && let Some(id) = super::brackets::bracket_id(b.block)
+    {
+        out.insert(BRACKET_BLOCK.into(), Tag::String(id.as_str().into()));
+    }
+    out.insert(
+        BRACKET.into(),
+        Tag::IntArray(vec![
+            i32::from(b.block == create_engine::decor::BracketBlock::Wooden),
+            b.facing.index(),
+            i32::from(b.along_first),
+            kind,
+        ]),
+    );
+}
+
+/// [`carry_out`] of a block with the saved fields `own`.
+pub(super) fn carry_saved(host: &dyn Host, block: Block, own: &Compound, out: &mut Compound) {
+    use super::saved;
+    let mut keep = |from: &str, to: &str| {
+        if let Some(tag @ Tag::Compound(_)) = own.get(&from.into()) {
+            out.insert(to.into(), tag.clone());
+        }
+    };
+    match block {
+        Block::Placard => keep(saved::PLACARD, PLACARD),
+        Block::Clipboard => {
+            keep(saved::CLIPBOARD, CLIPBOARD);
+            if !out.contains_key(&CLIPBOARD.into())
+                && let Some(plain) = super::plain_clipboard().and_then(|s| s.to_nbt(host))
+            {
+                out.insert(CLIPBOARD.into(), Tag::Compound(plain));
+            }
+        }
+        Block::CreativeCrate => keep(saved::SUPPLY, SUPPLY),
+        Block::ItemHatch => keep(saved::HATCH, HATCH),
+        _ => {
+            if let Some(Tag::Compound(c)) = own.get(&saved::BRACKET.into())
+                && let Some(bracket) = saved::bracket_in(c)
+            {
+                put_bracket(bracket, out);
+            }
         }
     }
 }

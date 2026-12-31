@@ -138,6 +138,17 @@ impl Subsystem for Display {
         false
     }
 
+    fn carry_saved(
+        &self,
+        host: &dyn crate::platform::Host,
+        _state: crate::platform::BlockState,
+        block: Block,
+        own: &Compound,
+        out: &mut Compound,
+    ) {
+        carried::carry_saved(host, block, own, out);
+    }
+
     fn carry_in(
         &self,
         lv: &mut ServerLevel<'_>,
@@ -195,7 +206,7 @@ impl Subsystem for Display {
     ) {
         let own = tag.contains_key(&BOARD.into());
         if block == create_engine::Block::DisplayBoard && !own {
-            if let Some(board) = saved_board::read(&*lv.host, tag) {
+            if let Some(board) = saved_board(&*lv.host, tag) {
                 with_world(|w| w.dims[lv.dim].displays.boards.insert(pos, board));
             }
             return;
@@ -3253,60 +3264,17 @@ fn save_entities(dim: usize, chunk: [i32; 2], out: &mut crate::glue::entity_data
 
 /// The `read`s of the fields [`save_entities`] writes.
 fn load_entity(dim: usize, pos: [i32; 3], block: create_engine::Block, tag: &Compound) {
-    let Some(Tag::Compound(c)) = tag.get(&(*saved_key(block)).into()) else {
-        return;
-    };
-    let int = |k: &str| match c.get(&k.into()) {
-        Some(Tag::Int(v)) => *v,
-        _ => 0,
-    };
-    let text = |k: &str| match c.get(&k.into()) {
-        Some(Tag::String(v)) => Some(v.to_string_lossy()),
-        _ => None,
-    };
-    let ints = |k: &str| match c.get(&k.into()) {
-        Some(Tag::IntArray(v)) => v.clone(),
-        _ => Vec::new(),
-    };
-    with_world(|w| {
-        let d = &mut w.dims[dim].displays;
-        match block {
-            create_engine::Block::DisplayLink => {
-                let offset = ints("TargetOffset");
-                let (source, addon_source) = match text("Source") {
-                    Some(s) => read_saved_source(&s),
-                    None => (None, None),
-                };
-                let link = link_of(
-                    [0, 1, 2].map(|i| offset.get(i).copied().unwrap_or(0)),
-                    int("TargetLine"),
-                    source,
-                    addon_source,
-                    Config {
-                        label: text("Label").unwrap_or_default(),
-                        directional: int("Directional"),
-                        mode: int("Mode"),
-                        cycle: int("Cycle"),
-                        start_time: match c.get(&"StartTime".into()) {
-                            Some(Tag::Long(t)) => Some(*t),
-                            _ => None,
-                        },
-                        format: int("Format"),
-                        collected: int("Collected"),
-                        interval: int("Interval"),
-                        filter: text("Filter"),
-                        objective: text("Objective"),
-                        name_column: c.get(&"NameColumn".into()).map(|_| int("NameColumn")),
-                        platform_column: c
-                            .get(&"PlatformColumn".into())
-                            .map(|_| int("PlatformColumn")),
-                        throughput: throughput_of(c),
-                    },
-                    panels_of(&ints("LinkedGauges")),
-                );
+    match block {
+        create_engine::Block::DisplayLink => {
+            let Some(link) = saved_link(tag) else { return };
+            let Some(Tag::Compound(c)) = tag.get(&LINK.into()) else {
+                return;
+            };
+            with_world(|w| {
+                let d = &mut w.dims[dim].displays;
                 d.link_read(pos, link);
                 // Saved with the link by an older version: the target's own come first.
-                for r in ints("Reserved").as_chunks::<4>().0 {
+                for r in ints_in(c, "Reserved").as_chunks::<4>().0 {
                     let target = [r[0], r[1], r[2]];
                     if let std::collections::hash_map::Entry::Vacant(e) =
                         d.reserved.entry((target, r[3]))
@@ -3315,31 +3283,122 @@ fn load_entity(dim: usize, pos: [i32; 3], block: create_engine::Block, tag: &Com
                         persist::mark_pos_unsaved(dim, target);
                     }
                 }
-            }
-            create_engine::Block::DisplayBoard => {
-                let mut nums = ints("nums").into_iter();
-                let mut texts = match c.get(&"texts".into()) {
-                    Some(Tag::List(l)) => l
-                        .iter()
-                        .map(|t| match t {
-                            Tag::String(s) => s.to_string_lossy(),
-                            _ => String::new(),
-                        })
-                        .collect(),
-                    _ => Vec::new(),
-                }
-                .into_iter();
-                if let Some(b) = board_from_nums(&mut || nums.next(), &mut || texts.next()) {
-                    d.boards.insert(pos, b);
-                }
-            }
-            _ => {
-                let n = d.nixies.entry(pos).or_default();
-                n.custom = text("Text");
-                n.index = int("Index");
+            });
+        }
+        create_engine::Block::DisplayBoard => {
+            if let Some(b) = kept_board(tag) {
+                with_world(|w| w.dims[dim].displays.boards.insert(pos, b));
             }
         }
+        _ => {
+            if let Some(saved) = saved_nixie(tag) {
+                with_world(|w| {
+                    let n = w.dims[dim].displays.nixies.entry(pos).or_default();
+                    n.custom = saved.custom;
+                    n.index = saved.index;
+                });
+            }
+        }
+    }
+}
+
+fn int_in(c: &Compound, k: &str) -> i32 {
+    match c.get(&k.into()) {
+        Some(Tag::Int(v)) => *v,
+        _ => 0,
+    }
+}
+
+fn text_in(c: &Compound, k: &str) -> Option<String> {
+    match c.get(&k.into()) {
+        Some(Tag::String(v)) => Some(v.to_string_lossy()),
+        _ => None,
+    }
+}
+
+fn ints_in(c: &Compound, k: &str) -> Vec<i32> {
+    match c.get(&k.into()) {
+        Some(Tag::IntArray(v)) => v.clone(),
+        _ => Vec::new(),
+    }
+}
+
+/// The link a display link saved in `tag`.
+fn saved_link(tag: &Compound) -> Option<display::Link> {
+    let Some(Tag::Compound(c)) = tag.get(&LINK.into()) else {
+        return None;
+    };
+    let int = |k: &str| int_in(c, k);
+    let text = |k: &str| text_in(c, k);
+    let offset = ints_in(c, "TargetOffset");
+    let (source, addon_source) = match text("Source") {
+        Some(s) => read_saved_source(&s),
+        None => (None, None),
+    };
+    Some(link_of(
+        [0, 1, 2].map(|i| offset.get(i).copied().unwrap_or(0)),
+        int("TargetLine"),
+        source,
+        addon_source,
+        Config {
+            label: text("Label").unwrap_or_default(),
+            directional: int("Directional"),
+            mode: int("Mode"),
+            cycle: int("Cycle"),
+            start_time: match c.get(&"StartTime".into()) {
+                Some(Tag::Long(t)) => Some(*t),
+                _ => None,
+            },
+            format: int("Format"),
+            collected: int("Collected"),
+            interval: int("Interval"),
+            filter: text("Filter"),
+            objective: text("Objective"),
+            name_column: c.get(&"NameColumn".into()).map(|_| int("NameColumn")),
+            platform_column: c
+                .get(&"PlatformColumn".into())
+                .map(|_| int("PlatformColumn")),
+            throughput: throughput_of(c),
+        },
+        panels_of(&ints_in(c, "LinkedGauges")),
+    ))
+}
+
+/// The controlling board saved in `tag`, by the port or by Create.
+fn saved_board(host: &dyn crate::platform::Host, tag: &Compound) -> Option<display::Board> {
+    if tag.contains_key(&BOARD.into()) {
+        kept_board(tag)
+    } else {
+        saved_board::read(host, tag)
+    }
+}
+
+fn kept_board(tag: &Compound) -> Option<display::Board> {
+    let Some(Tag::Compound(c)) = tag.get(&BOARD.into()) else {
+        return None;
+    };
+    let mut nums = ints_in(c, "nums").into_iter();
+    let texts = match c.get(&"texts".into()) {
+        Some(Tag::List(l)) => &l[..],
+        _ => &[],
+    };
+    let mut texts = texts.iter().map(|t| match t {
+        Tag::String(s) => s.to_string_lossy(),
+        _ => String::new(),
     });
+    board_from_nums(&mut || nums.next(), &mut || texts.next())
+}
+
+/// The text a nixie tube saved in `tag`.
+fn saved_nixie(tag: &Compound) -> Option<display::Nixie> {
+    let Some(Tag::Compound(c)) = tag.get(&NIXIE.into()) else {
+        return None;
+    };
+    Some(display::Nixie {
+        custom: text_in(c, "Text"),
+        index: int_in(c, "Index"),
+        ..display::Nixie::default()
+    })
 }
 
 /// What a print turned by `turn` keeps of what a display link saved
@@ -3494,14 +3553,6 @@ pub(super) fn read_saved_source(saved: &str) -> (Option<Source>, Option<String>)
         return (Some(source), None);
     }
     (None, None)
-}
-
-fn saved_key(block: create_engine::Block) -> &'static &'static str {
-    match block {
-        create_engine::Block::DisplayLink => &LINK,
-        create_engine::Block::DisplayBoard => &BOARD,
-        _ => &NIXIE,
-    }
 }
 
 /// A controlling board as its block entity saves it: size, line count, then per line its dye (-1 none),

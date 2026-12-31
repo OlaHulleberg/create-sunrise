@@ -741,6 +741,17 @@ impl Subsystem for Packages {
         carried::take(lv, pos, block, out);
     }
 
+    fn carry_saved(
+        &self,
+        _host: &dyn crate::platform::Host,
+        _state: crate::platform::BlockState,
+        block: Block,
+        own: &Compound,
+        out: &mut Compound,
+    ) {
+        carried::carry_saved(block, own, out);
+    }
+
     fn carry_in(
         &self,
         lv: &mut ServerLevel<'_>,

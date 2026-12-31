@@ -497,6 +497,17 @@ pub(super) fn carry_out(lv: &ServerLevel<'_>, pos: [i32; 3], out: &mut Compound)
     }
 }
 
+/// [`carry_out`] of a cloth with the saved fields `own`, whose ticker is from where it stood.
+pub(super) fn carry_saved(own: &Compound, out: &mut Compound) {
+    if let Some(Tag::List(saved)) = own.get(&"ClothState".into())
+        && let Some(Tag::Compound(cloth)) = saved.first()
+    {
+        let mut cloth = cloth.clone();
+        cloth.insert("Pos".into(), Tag::IntArray(vec![0; 3]));
+        out.insert(CARRIED.into(), Tag::Compound(cloth));
+    }
+}
+
 /// The cloth [`carry_out`] took stands at `pos` now, turned by `turn`. What lay on one that stood
 /// there drops. The ticker is as far from it as it was (`AutoRequestData.targetOffset`, which
 /// nothing turns).

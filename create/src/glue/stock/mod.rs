@@ -1313,6 +1313,22 @@ impl Subsystem for Stock {
         });
     }
 
+    fn carry_saved(
+        &self,
+        _host: &dyn crate::platform::Host,
+        _state: crate::platform::BlockState,
+        block: Block,
+        own: &Compound,
+        out: &mut Compound,
+    ) {
+        if shop::is_cloth(block) {
+            shop::carry_saved(own, out);
+        }
+        let keep =
+            |(_, key): &(&str, &str)| Some(((*key).into(), own.get(&(*key).into())?.clone()));
+        out.extend(saved_of(block).iter().filter_map(keep));
+    }
+
     /// `addBlocksToWorld`: the block entity placed at `pos` loads what it was taken with. What
     /// stood there before was destroyed for it, though its notice is still to come.
     fn carry_in(
