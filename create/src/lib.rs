@@ -862,6 +862,17 @@ impl Hooks for Create {
         until_cancel(|s| s.entity_mount(host, event))
     }
 
+    fn entity_travel_to_dimension(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut crate::platform::EntityTravelToDimensionEvent<'_>,
+    ) -> Flow {
+        for s in SUBSYSTEMS {
+            s.entity_travels(host, event);
+        }
+        Flow::Continue
+    }
+
     fn entity_join_level(
         &self,
         host: &mut dyn ServerHost,

@@ -963,6 +963,9 @@ struct State {
     /// The carts that left a level, or whose rider did, not by unloading, and when: killed, or on
     /// their way to another.
     left_level: HashMap<u128, (Known, i64)>,
+    /// The carts that went through a portal and are in no level till the one behind it has loaded,
+    /// and since when.
+    crossing: HashMap<u128, i64>,
     /// The carts that came into a level this tick, or of which an older copy goes: what leaves of
     /// them wasn't killed.
     lives_on: HashSet<u128>,
@@ -1300,6 +1303,14 @@ impl Subsystem for Carts {
         if !rider {
             cart_left(&mut lv, event.entity);
         }
+    }
+
+    fn entity_travels(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut crate::platform::EntityTravelToDimensionEvent<'_>,
+    ) {
+        goes_through(host, event.entity);
     }
 
     /// A column left the level: its carts are no longer followed until admission. It is written with
@@ -3844,8 +3855,9 @@ fn level_tick(lv: &mut ServerLevel<'_>) {
 fn keep_through(lv: &mut ServerLevel<'_>) {
     let now = lv.game_time();
     let arrived = CARTS.with_borrow_mut(|c| {
-        c.parted
-            .retain(|_, since| (0..coupling::ON_ITS_WAY).contains(&(now - *since)));
+        let on_its_way = |since: i64| (0..coupling::ON_ITS_WAY).contains(&(now - since));
+        c.parted.retain(|_, since| on_its_way(*since));
+        c.crossing.retain(|_, since| on_its_way(*since));
         std::mem::take(&mut c.arrived)
     });
     let dim = lv.dim;
@@ -4435,6 +4447,7 @@ fn can_add_motion(nc: &Cart, stalled: bool) -> bool {
 fn cart_joined(dim: usize, uuid: u128, entity: EntityRef, pos: [f64; 3]) {
     CARTS.with_borrow_mut(|c| {
         c.left_level.remove(&uuid);
+        c.crossing.remove(&uuid);
         c.lives_on.insert(uuid);
         if c.parted.remove(&uuid).is_some() {
             c.arrived.push((dim, entity, coupling::THROUGH_PORTAL));
@@ -4481,6 +4494,19 @@ fn cart_left(lv: &mut ServerLevel<'_>, entity: u32) {
     killed_cart(lv, uuid, pos);
 }
 
+/// The game is about to send `entity` through a portal or to another level.
+fn goes_through(host: &dyn ServerHost, entity: EntityRef) {
+    CARTS.with_borrow_mut(|c| {
+        let followed = c.known.iter().find(|(_, k)| k.entity == entity);
+        if let Some((&uuid, k)) = followed
+            && let Some(level) = level_id(k.dim).and_then(|id| host.level(&id))
+        {
+            c.crossing
+                .insert(uuid, level.game_time(&*host).unwrap_or(0));
+        }
+    });
+}
+
 /// The cart or rider `entity` left level `lv`.
 fn note_left(lv: &ServerLevel<'_>, entity: u32) {
     let now = lv.game_time();
@@ -4489,6 +4515,7 @@ fn note_left(lv: &ServerLevel<'_>, entity: u32) {
         let mut all = c.known.iter().chain(&c.resting);
         if let Some((uuid, k)) = all.find(|(_, k)| k.dim == lv.dim && is(k))
             && !c.lives_on.contains(uuid)
+            && !c.crossing.contains_key(uuid)
             && lv.is_loaded(k.pos.map(|v| v.floor() as i32))
         {
             c.left_level.insert(*uuid, (*k, now));
@@ -7569,6 +7596,13 @@ mod tests {
                     left(s, gone, rider);
                     cart_joined(1, nc.uuid, gone, next);
                     assert!(kept(s), "it is in the other level");
+                    // The level behind the portal has to load first: it is in none for a while.
+                    left(s, gone, rider);
+                    CARTS.with_borrow_mut(|c| c.left_level.clear());
+                    goes_through(s, gone);
+                    note_left(&s.level(), GONE);
+                    assert!(kept(s), "it is between two levels");
+                    CARTS.with_borrow_mut(|c| assert!(c.crossing.remove(&nc.uuid).is_some()));
                     // Its rider leaves only then.
                     cart_joined(1, nc.uuid, gone, next);
                     left(s, nc.entity, gone);
