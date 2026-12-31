@@ -66,7 +66,7 @@ pub struct Side {
 }
 
 impl Girder {
-    fn get(&self, d: Dir) -> bool {
+    pub fn get(&self, d: Dir) -> bool {
         match d {
             Dir::Up => self.top,
             Dir::Down => self.bottom,

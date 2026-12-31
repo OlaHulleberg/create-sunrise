@@ -18,10 +18,12 @@
 
 use super::super::server::ServerLevel;
 use super::super::world::with_world;
+use crate::glue::{Riding, Submit};
 use crate::platform::{
     BlockEntityClientTickEvent, BlockEntityDrawContext, BlockEntityPart, BlockPart, ClientHost,
     Compound, Tag,
 };
+use create_engine::Block;
 use create_engine::network::{Place, Target};
 use create_engine::track::TrackShape;
 use create_engine::track_target::{OverlayPose, assembly_yaw, curve_pose, straight_pose};
@@ -413,15 +415,7 @@ pub fn refresh(lv: &mut ServerLevel<'_>) {
                 [d[0], d[2]]
             }
             // `resolveFlagAngle`: the nearest way to the axis times the step.
-            None if picked => {
-                let axis = shape.axes()[0];
-                let s = target.step();
-                if (axis[0] * s).abs() >= (axis[2] * s).abs() {
-                    [(axis[0] * s).signum() as i32, 0]
-                } else {
-                    [0, (axis[2] * s).signum() as i32]
-                }
-            }
+            None if picked => flag_way(shape, target.step()),
             None => DIRS.with_borrow(|m| m.get(&(dim, pos)).copied()).unwrap_or(
                 if shape == TrackShape::Xo {
                     [1, 0]
@@ -483,6 +477,16 @@ fn light_near(lv: &ServerLevel<'_>, p: [i32; 3], own: bool) -> u32 {
     }
     let c = |v: i32| (v.clamp(0, 15) as u32) * 16;
     c(sky) | c(block) << 8
+}
+
+/// `resolveFlagAngle`: the nearest way to the axis of the track times the step.
+fn flag_way(shape: TrackShape, step: f64) -> [i32; 2] {
+    let [x, _, z] = shape.axes()[0].map(|v| v * step);
+    if x.abs() >= z.abs() {
+        [x.signum() as i32, 0]
+    } else {
+        [0, z.signum() as i32]
+    }
 }
 
 /// `Direction.toYRot` of a horizontal unit.
@@ -735,7 +739,19 @@ pub fn draw(
         return;
     };
     let assembly = s.assembling && !s.present;
-    let (flag, progress) = flag_pose(pos, draw.partial(), assembly);
+    let flag = flag_pose(pos, draw.partial(), assembly);
+    draw_shown(host, draw, flag, &s);
+    keep(draw, pos, nbt);
+}
+
+/// Its flag, with its model and how far up it is, and its marker or its assembly's on its track.
+fn draw_shown(
+    host: &dyn ClientHost,
+    draw: &mut dyn BlockEntityDrawContext,
+    (flag, progress): (&str, f32),
+    s: &Shown,
+) {
+    let assembly = s.assembling && !s.present;
     // `resolveFlagAngle`: turned to the track's way, flipped by the side the track is on.
     let flag_y_rot = -y_rot(s.dir) - 90.0;
     let clockwise = [-s.dir[1], s.dir[0]];
@@ -769,7 +785,6 @@ pub fn draw(
         {
             draw_posed(draw, m, s.track, pose);
         }
-        keep(draw, pos, nbt);
         return;
     }
     draw.push();
@@ -796,7 +811,73 @@ pub fn draw(
         }
     }
     draw.pop();
-    keep(draw, pos, nbt);
+}
+
+/// What a block of a ghost shows of the track it picked.
+#[derive(Debug, PartialEq)]
+struct Picked {
+    /// The marker, and its pose on a straight track; one on a curve isn't shown.
+    marker: Option<(&'static str, OverlayPose)>,
+    track: [i32; 3],
+    /// The way a station's flag is turned to.
+    way: [i32; 2],
+}
+
+/// `block`'s, from the pick its data has, if its ghost has that track too. No moving structure has
+/// a track to pick.
+fn picked(
+    host: &dyn ClientHost,
+    block: Block,
+    nbt: &Compound,
+    riding: Riding<'_>,
+) -> Option<Picked> {
+    let target = super::tracks::data_target([0; 3], nbt)?;
+    let [x, y, z] = [0, 1, 2].map(|i| riding.at[i].checked_add(target.track[i]));
+    let shape = super::tracks::shape_of(host, (riding.block)([x?, y?, z?])?)?;
+    if shape.axes().is_empty() {
+        return None;
+    }
+    let overlay = match nbt.get(&"Overlay".into()) {
+        Some(Tag::String(s)) => s.to_string_lossy().to_string(),
+        _ => String::new(),
+    };
+    let name = match (block, &*overlay) {
+        (Block::TrackStation, _) => Some(OVERLAY),
+        (Block::TrackObserver, _) => Some(OBSERVER),
+        (_, "SKIP") => None,
+        (_, "DUAL") => Some(SIGNAL_DUAL),
+        _ => Some(SIGNAL),
+    };
+    let straight = target.bezier.is_none();
+    let pose = straight
+        .then(|| straight_pose(shape, target.front))
+        .flatten();
+    Some(Picked {
+        marker: name.zip(pose),
+        track: target.track,
+        way: flag_way(shape, target.step()),
+    })
+}
+
+/// `StationRenderer`, `SignalRenderer` and `TrackObserverRenderer` in a schematic's ghost, which no
+/// server tells of its marks.
+pub(super) fn draw_picked(host: &dyn ClientHost, block: Block, event: &mut Submit<'_>) {
+    let Some(p) = (event.riding).and_then(|r| picked(host, block, event.entity.nbt(), r)) else {
+        return;
+    };
+    if block == Block::TrackStation {
+        let shown = Shown {
+            track: p.track,
+            dir: p.way,
+            pose: p.marker.map(|(_, pose)| pose),
+            ..Shown::default()
+        };
+        draw_shown(host, event.draw, (FLAG_OFF, 0.0), &shown);
+    } else if let Some((name, pose)) = p.marker
+        && let Some(m) = model(host, name)
+    {
+        draw_posed(event.draw, m, p.track, &pose);
+    }
 }
 
 /// The drawing is kept until the data changes, unless the flag moves (drawn again next frame).
@@ -817,6 +898,53 @@ fn valid_bogey_offset(i: i32, count: usize, bogeys: &[i32]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Issue #1652: a ghost shows the marks of the tracks its blocks picked, where the server would.
+    #[test]
+    fn a_ghost_shows_the_marks_of_its_own_tracks() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        isolated_assembly(
+            "glue::trains::station_draw::tests::a_ghost_shows_the_marks_of_its_own_tracks",
+            || {
+                let track = "create:track[shape=xo,turn=false,waterlogged=false]";
+                let (s, world) = TestServer::with_create(&[(track, 0)], &[]);
+                crate::glue::world::with_test_world(world, || {
+                    let there = s.state(track);
+                    let block = |p: [i32; 3]| (p == [4, 0, 2]).then_some(there);
+                    let shown = |of: Block, by: [i32; 3], front: bool, overlay: &str| {
+                        let nbt = Compound::from([
+                            ("TargetTrack".into(), Tag::IntArray(by.to_vec())),
+                            ("TargetDirection".into(), Tag::Byte(front.into())),
+                            ("Overlay".into(), Tag::String(overlay.into())),
+                        ]);
+                        let riding = Riding {
+                            at: [4, 0, 5],
+                            block: &block,
+                            centre: None,
+                            camera: None,
+                        };
+                        picked(&s, of, &nbt, riding)
+                    };
+                    let marker = |of, front, overlay| {
+                        let p = shown(of, [0, 0, -3], front, overlay)?;
+                        assert_eq!(p.track, [0, 0, -3]);
+                        assert_eq!(p.way, [if front { 1 } else { -1 }, 0]);
+                        p.marker
+                    };
+                    for front in [true, false] {
+                        let on = |name| Some((name, straight_pose(TrackShape::Xo, front).unwrap()));
+                        assert_eq!(marker(Block::TrackStation, front, ""), on(OVERLAY));
+                        assert_eq!(marker(Block::TrackObserver, front, ""), on(OBSERVER));
+                        assert_eq!(marker(Block::TrackSignal, front, "RENDER"), on(SIGNAL));
+                        assert_eq!(marker(Block::TrackSignal, front, "DUAL"), on(SIGNAL_DUAL));
+                        assert_eq!(marker(Block::TrackSignal, front, "SKIP"), None);
+                    }
+                    // Past the ghost's edge.
+                    assert_eq!(shown(Block::TrackStation, [0, 0, 3], true, ""), None);
+                });
+            },
+        );
+    }
 
     #[test]
     fn a_station_first_seen_with_a_train_rises_from_zero() {

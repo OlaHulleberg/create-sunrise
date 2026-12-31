@@ -652,6 +652,10 @@ pub(super) fn shown(
         changed(printed_keys(block), &mut data, |own| turn(block, own, by));
     } else if matches!(block, Block::CopycatPanel | Block::CopycatStep) {
         adopt_material(host, (mirror, rotation), &mut data, |_, _| true);
+    } else if block == Block::Track {
+        turn_curves([0; 3], (mirror, rotation), &mut data);
+    } else if tracks::PRINTED_PICK == *printed_keys(block) {
+        turn_pick(Turn { mirror, rotation }, &mut data);
     }
     let Tag::Compound(mut own) = super::body::to_game(&data) else {
         return Compound::new();
@@ -659,6 +663,11 @@ pub(super) fn shown(
     if let Some(Tag::Compound(bracket)) = own.get(&BRACKET.into()) {
         let shown = shown_bracket(bracket);
         own.insert(crate::glue::decor::BRACKET.into(), shown);
+    }
+    if block == Block::Track
+        && let Some(curves) = own.remove(&CONNECTIONS.into())
+    {
+        own.insert(tracks::CURVES.into(), curves);
     }
     if matches!(block, Block::CopycatPanel | Block::CopycatStep) {
         let material = match own.get(&COPYCAT_MATERIAL.into()) {

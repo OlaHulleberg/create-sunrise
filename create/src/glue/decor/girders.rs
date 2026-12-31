@@ -172,6 +172,25 @@ pub(super) fn blocks() -> Vec<BlockKey> {
     blocks
 }
 
+/// [`side_in`] for a block of a structure, `state` being the block beside the girder on side `d`
+/// (`isFaceFull(blockState.getShape(..)) && blockState.isSolid()`). A shape that asks its level
+/// finds nothing around it.
+pub(super) fn side_riding(
+    host: &dyn Host,
+    level: LevelRef,
+    state: BlockState,
+    d: Dir,
+    bracket: bool,
+) -> Side {
+    const NOWHERE: [i32; 3] = [0, i32::MIN / 2, 0];
+    let text = super::state_text(host, state);
+    let shape = crate::glue::block_shape(level, host, state, NOWHERE, BlockShapeKind::Outline)
+        .unwrap_or_default();
+    let full_face = create_engine::shapes::face_full(&shape, d.opposite())
+        && crate::platform::HostBlockStates::block_states(host).is_solid(state) == Some(true);
+    side_of(d, state, &text, shape.is_empty(), bracket, full_face)
+}
+
 /// The sides `GirderBlock.isConnected` asks of the girder or encased shaft `state`: a girder's
 /// `x` and `z`, an encased shaft's across its shaft. None for any other block.
 pub(super) fn sides_held(host: &dyn Host, state: BlockState) -> Option<decor::Girder> {

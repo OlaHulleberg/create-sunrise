@@ -131,8 +131,20 @@ impl Subsystem for Trains {
     ) -> bool {
         if super::bogey::is_bogey(block) {
             super::bogey::draw(host, event);
+        } else if block == Block::Track {
+            // A ghost's: no structure takes a track along (`BlockMovementChecksImpl`).
+            let curves = saved::curves_of(event.entity.nbt().get(&tracks::CURVES.into()));
+            if !curves.is_empty() {
+                let (track, girders) = tracks::curve_models(host);
+                tracks::draw_curves(event.draw, [0; 3], &curves, track, girders);
+            }
+        } else if matches!(block, Block::TrackStation | Block::TrackObserver) {
+            super::station_draw::draw_picked(host, block, event);
         } else if block == Block::TrackSignal {
-            tracks::draw_light(host, event);
+            super::station_draw::draw_picked(host, block, event);
+            if !tracks::draw_light(host, event) {
+                tracks::draw_dark_light(host, event);
+            }
             let light = event.entity.nbt().get(&tracks::LIGHT.into());
             return light == Some(&Tag::Byte(create_engine::trains::LIGHT_BLINK as i8));
         }

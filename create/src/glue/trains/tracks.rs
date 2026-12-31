@@ -2912,24 +2912,32 @@ impl BlockEntityPart for TrackEntity {
         if curves.is_empty() {
             return;
         }
-        let part = |name: &str| partial_state(host, name, "south");
-        let track = [
-            "part_track_tie",
-            "part_track_segment_left",
-            "part_track_segment_right",
-        ]
-        .map(part);
-        let girders = [
-            "part_girder_segment_middle",
-            "part_girder_segment_top",
-            "part_girder_segment_bottom",
-        ]
-        .map(part);
+        let (track, girders) = curve_models(host);
         // `TrackVisual.collectCrumblingInstances`.
         event.draw.crumbling(true);
         draw_curves(event.draw, event.pos, &curves, track, girders);
         event.draw.keep();
     }
+}
+
+pub(super) type Models = [Option<BlockState>; 3];
+
+/// Create's own pieces of a curve: the tie and both rails, and a girder's middle, top and bottom.
+pub(super) fn curve_models(host: &dyn ClientHost) -> (Models, Models) {
+    let part = |name: &str| partial_state(host, name, "south");
+    let track = [
+        "part_track_tie",
+        "part_track_segment_left",
+        "part_track_segment_right",
+    ]
+    .map(part);
+    let girders = [
+        "part_girder_segment_middle",
+        "part_girder_segment_top",
+        "part_girder_segment_bottom",
+    ]
+    .map(part);
+    (track, girders)
 }
 
 /// `renderBezierTurn` of each of `curves`, drawn from the track at `origin`: a girder curve's
@@ -3004,6 +3012,13 @@ pub(super) fn draw_light(host: &dyn ClientHost, event: &mut crate::glue::Submit<
         return true;
     }
     false
+}
+
+/// The light of a signal no server tells of: `indicator_off`.
+pub(super) fn draw_dark_light(host: &dyn ClientHost, event: &mut crate::glue::Submit<'_>) {
+    if let Some(b) = partial_state(host, "part_signal_indicator_off", "up") {
+        event.draw.block(b);
+    }
 }
 
 /// The state of partial model `name` facing `facing`.

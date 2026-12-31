@@ -265,8 +265,8 @@ pub fn draw(
     shared(draw, heat, angle, animation, true, wear, hash);
 }
 
-/// `renderInContraption`: a burner carried by a moving structure, its blaze at least fading,
-/// its head at `angle`, with no flame, the goggles it wore and a conductor's train hat. `hash`
+/// `renderInContraption`: a burner carried by a moving structure or in a schematic's ghost, its
+/// head at `angle`, with no flame, the goggles it wore and a conductor's train hat. `hash`
 /// sets its bobbing apart.
 pub fn draw_moving(
     draw: &mut dyn BlockEntityDrawContext,
@@ -276,7 +276,6 @@ pub fn draw_moving(
     conductor: bool,
     hash: i32,
 ) {
-    let heat = heat.max(Heat::Fading);
     let wear = Wear {
         goggles,
         hat: conductor.then_some("part_train_hat"),

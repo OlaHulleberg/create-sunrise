@@ -1,8 +1,9 @@
 //! The block sprites a schematic's ghost draws faces of, each as a texture of the mod's own: a
 //! draw of the mod's vertices binds the whole block atlas, and nothing tells where in it a sprite
 //! lies (`API_GAPS.md`). An animated sprite shows its first frame. A sheet of joined textures is
-//! in no atlas a mod can read, and is bound as the file it is.
+//! bound as the file it is: the atlas a mod can read has its first tile at most.
 
+use crate::glue::contraptions::joined::is_sheet;
 use crate::platform::{ClientHost, DynamicTextureError, Identifier, TextureSource};
 use std::collections::{HashMap, HashSet};
 
@@ -45,8 +46,13 @@ impl Sheets {
             if self.made.contains_key(*sprite) {
                 continue;
             }
+            let made = if is_sheet(host, sprite) {
+                None
+            } else {
+                upload(host, sprite).map(Sheet::Made)
+            };
             let file = || Identifier::parse(sprite).ok().map(Sheet::File);
-            if let Some(sheet) = upload(host, sprite).map(Sheet::Made).or_else(file) {
+            if let Some(sheet) = made.or_else(file) {
                 self.made.insert((*sprite).to_owned(), sheet);
             }
         }

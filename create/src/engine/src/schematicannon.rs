@@ -2763,6 +2763,82 @@ mod tests {
         }
     }
 
+    /// Issue #1561: `ForBelt.place` lays the belt from the end that is fired, so one facing east or
+    /// south is printed facing back with its ends swapped, and one going up as one going down.
+    #[test]
+    fn a_printed_belt_starts_at_the_end_it_is_laid_from() {
+        use crate::belt::{Part, Segment, Slope};
+        use crate::belt_connector::layout;
+        use crate::kinetics::Axis;
+        let record = |s: &Segment| {
+            let slope = match s.slope {
+                Slope::Horizontal => BeltSlope::Horizontal,
+                Slope::Upward => BeltSlope::Upward,
+                Slope::Downward => BeltSlope::Downward,
+                Slope::Vertical => BeltSlope::Vertical,
+                Slope::Sideways => BeltSlope::Sideways,
+            };
+            let part = match s.part {
+                Part::Start => BeltPart::Start,
+                Part::Middle => BeltPart::Middle,
+                Part::End => BeltPart::End,
+                Part::Pulley => BeltPart::Pulley,
+            };
+            Entry {
+                belt: Some(BeltPiece {
+                    facing: s.facing.offset(),
+                    slope,
+                    part,
+                    shaft: 9,
+                }),
+                ..entry(1, false)
+            }
+        };
+        let start = [4, 4, 4];
+        for (step, shaft) in [
+            ([1, 0, 0], Axis::Z),
+            ([0, 0, 1], Axis::X),
+            ([1, 0, 0], Axis::Y),
+            ([1, 1, 0], Axis::Z),
+            ([0, 1, 1], Axis::X),
+            ([1, -1, 0], Axis::Z),
+            ([0, 1, 0], Axis::X),
+        ] {
+            for way in [1, -1] {
+                let end = [0, 1, 2].map(|i| start[i] + step[i] * way * 3);
+                let shafts = |p| (p == start || p == end).then_some(shaft);
+                let laid = layout(start, end, shaft, shafts);
+                let blocks: Vec<_> = laid.iter().enumerate().map(|(i, b)| (b.0, i)).collect();
+                let s = structure([8, 8, 8], &blocks, blocks.len());
+                let p = Printer::load(&s, [0; 3], Rotation::None, Mirror::None);
+                let entries: Vec<_> = laid.iter().map(|(_, s)| record(s)).collect();
+                let fired = |i: usize| launch(&p, &entries, laid[i].0, laid[i].0, &entries[i], 20);
+                let belts: Vec<_> = (0..laid.len())
+                    .filter_map(|i| Some((laid[i].0, fired(i).1?)))
+                    .collect();
+                let [(from, to)] = belts[..] else {
+                    panic!("{step:?} {way}: {belts:?}")
+                };
+                let printed = layout(from, to, shaft, shafts);
+                // The high end of a slope, else the one furthest east, south or up.
+                let high = if step[1] == 0 { 1 } else { step[1] };
+                if way == high {
+                    let facing = laid[0].1.facing.opposite();
+                    assert_eq!((from, to), (end, start), "{step:?} {way}");
+                    assert!(printed.iter().all(|(_, s)| s.facing == facing));
+                    assert!(printed.iter().all(|(_, s)| s.slope != Slope::Upward));
+                    let mut there: Vec<_> = printed.iter().map(|b| b.0).collect();
+                    there.reverse();
+                    assert!(there.iter().eq(laid.iter().map(|b| &b.0)), "{step:?} {way}");
+                } else {
+                    assert_eq!(printed, laid, "{step:?} {way}");
+                }
+                assert_eq!(printed[0].1.part, Part::Start);
+                assert!(!printed[0].1.facing.positive() || step[1] != 0);
+            }
+        }
+    }
+
     #[test]
     fn a_belt_of_three_is_laid_from_its_end_across_all_its_segments() {
         let s = structure(
