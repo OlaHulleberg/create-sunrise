@@ -367,6 +367,7 @@ impl Recording {
 pub struct Recorder<'a> {
     host: &'a dyn ClientHost,
     game_time: i64,
+    partial: f32,
     animation_time: f64,
     light: u32,
     view: Option<WorldRenderView<'a>>,
@@ -380,6 +381,7 @@ impl<'a> Recorder<'a> {
         Recorder {
             host,
             game_time,
+            partial: 0.0,
             animation_time,
             light,
             view: None,
@@ -393,6 +395,12 @@ impl<'a> Recorder<'a> {
             view: Some(view),
             ..self
         }
+    }
+
+    /// A frame `partial` of a tick past its game time.
+    #[cfg(test)]
+    pub(super) fn past(self, partial: f32) -> Self {
+        Recorder { partial, ..self }
     }
 
     pub fn finish(self) -> Recording {
@@ -427,7 +435,7 @@ impl BlockEntityDrawContext for Recorder<'_> {
             .expect("a structure is recorded with the frame's view")
     }
     fn partial(&self) -> f32 {
-        0.0
+        self.partial
     }
     fn game_time(&self) -> i64 {
         self.game_time

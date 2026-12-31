@@ -205,19 +205,44 @@ impl Railway {
         if let Some(s) = self.auto_schedules.remove(&pos).filter(|_| !moved) {
             self.dropped_schedules.push((pos, s));
         }
-        if self.stations.contains_key(&pos) {
+        let station = self.stations.remove(&pos);
+        if let Some(name) = &station {
             self.removed_stations.push(pos);
+            self.station_gone(pos, name);
         }
         let bound = self.portals.remove(&pos);
         self.partners_gone.extend(bound);
         if self.tracks.remove(&pos).is_some()
             || bound.is_some()
-            || self.stations.remove(&pos).is_some()
+            || station.is_some()
             || signal
             || observer
             || point
         {
             self.dirty = true;
+        }
+    }
+
+    /// The station `name` at `pos` is no longer the one its trains know: one that stands there has
+    /// left it, and one on its way there finds none (`Train.getCurrentStation`,
+    /// `TrackTargetingBehaviour.destroy`). Another one put there is a new one.
+    pub(super) fn station_gone(&mut self, pos: Place, name: &str) {
+        for t in &mut self.trains {
+            if t.train.at_station == Some(pos) {
+                t.train.at_station = None;
+            }
+            if let Some(nav) = t.train.nav.as_mut().filter(|n| n.bound_for() == Some(pos)) {
+                nav.gone = Some(name.to_owned());
+            }
+        }
+    }
+
+    /// Trains loaded at a station that is gone (older versions kept them there) stand at none.
+    pub fn leave_lost_stations(&mut self) {
+        for t in &mut self.trains {
+            if (t.train.at_station).is_some_and(|p| !self.stations.contains_key(&p)) {
+                t.train.at_station = None;
+            }
         }
     }
 
@@ -791,7 +816,9 @@ impl Railway {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::schedule::{Condition, Entry, TimeUnit};
+    use crate::network::Target;
+    use crate::schedule::{Condition, Entry, Instruction, State, TimeUnit};
+    use crate::trains::Manual;
     use crate::trains::assembly::layout;
     use crate::trains::carriage::Bogey;
     use crate::trains::dimensional::Dimensional;
@@ -799,6 +826,7 @@ mod tests {
     use crate::trains::geometry::{length, sub};
     use crate::trains::motion::Pose;
     use crate::trains::navigation::Control;
+    use crate::trains::status::Said;
     use crate::trains::test_support::{
         assemble, at, l_curves, l_shape, portal_railway, push, straight, structure,
     };
@@ -972,6 +1000,208 @@ mod tests {
         assert_eq!(visits, [far, home]);
         assert_eq!(r.present_train(home).map(|p| p.id), Some(r.trains[i].id));
         assert!(r.present_train(far).is_none());
+    }
+
+    fn build(r: &mut Railway) {
+        r.ensure(std::iter::once((0, &Curves::default())));
+    }
+
+    /// A train standing at a station on a straight track, and that station.
+    fn train_at_a_station() -> (Railway, usize, Place) {
+        let station = at([10, 64, 2]);
+        let mut r = straight(80);
+        r.add_station(station);
+        r.set_target(station, Some(pick([10, 64, 0])));
+        build(&mut r);
+        let i = assemble(&mut r, &[[10, 64, 0]], [1.0, 0.0, 0.0]);
+        r.trains[i].train.at_station = Some(station);
+        assert!(r.present_train(station).is_some());
+        (r, i, station)
+    }
+
+    fn pick(track: [i32; 3]) -> Target {
+        Target {
+            track,
+            front: false,
+            bezier: None,
+        }
+    }
+
+    fn put_back(r: &mut Railway, station: Place) {
+        r.add_station(station);
+        r.set_target(station, Some(pick([10, 64, 0])));
+    }
+
+    #[test]
+    fn a_station_put_back_has_no_train_until_one_arrives() {
+        for built_between in [false, true] {
+            let (mut r, i, station) = train_at_a_station();
+            r.remove(station);
+            if built_between {
+                build(&mut r);
+            }
+            put_back(&mut r, station);
+            build(&mut r);
+            assert_eq!(r.trains[i].train.at_station, None);
+            assert!(r.present_train(station).is_none() && r.imminent_train(station).is_none());
+            // Driven off a little, it finds the station again.
+            let mut events = Vec::new();
+            for back in [-1.0, 0.0] {
+                r.trains[i].train.double_ended = true;
+                r.trains[i].train.manual = Some(Manual {
+                    throttle: back,
+                    ..Manual::default()
+                });
+                for _ in 0..40 {
+                    r.tick(&mut events);
+                }
+            }
+            assert_eq!(r.trains[i].train.speed, 0.0);
+            let s = r.station_index(station).unwrap();
+            assert!(r.approach(i, &[s]));
+            for _ in 0..200 {
+                r.tick(&mut events);
+            }
+            assert_eq!(r.present_train(station).map(|t| t.id), Some(r.trains[i].id));
+        }
+    }
+
+    #[test]
+    fn a_station_picked_onto_other_track_loses_its_train() {
+        let (mut r, i, station) = train_at_a_station();
+        let turned = Target {
+            front: true,
+            ..pick([10, 64, 0])
+        };
+        r.set_target(station, Some(turned));
+        assert_eq!(r.trains[i].train.at_station, Some(station));
+        r.set_target(station, Some(pick([14, 64, 0])));
+        assert_eq!(r.trains[i].train.at_station, None);
+    }
+
+    #[test]
+    fn a_station_keeps_its_train_while_its_track_is_laid_again() {
+        let (mut r, i, station) = train_at_a_station();
+        r.remove(at([10, 64, 0]));
+        build(&mut r);
+        assert!(r.present_train(station).is_none());
+        r.set_track(at([10, 64, 0]), TrackShape::Xo);
+        build(&mut r);
+        assert_eq!(r.present_train(station).map(|t| t.id), Some(r.trains[i].id));
+    }
+
+    #[test]
+    fn a_train_loaded_at_a_station_that_is_gone_stands_at_none() {
+        let (mut r, i, station) = train_at_a_station();
+        r.leave_lost_stations();
+        assert_eq!(r.trains[i].train.at_station, Some(station));
+        r.stations.remove(&station);
+        r.leave_lost_stations();
+        assert_eq!(r.trains[i].train.at_station, None);
+    }
+
+    #[test]
+    fn a_train_drives_on_to_where_its_station_was() {
+        let mut stops = Vec::new();
+        for (put, relaid) in [(false, false), (true, false), (true, true)] {
+            let station = at([70, 64, 2]);
+            let mut r = straight(120);
+            r.add_station(station);
+            r.set_target(station, Some(pick([70, 64, 0])));
+            build(&mut r);
+            let i = assemble(&mut r, &[[5, 64, 0]], [1.0, 0.0, 0.0]);
+            r.trains[i].schedule = Some(Schedule {
+                entries: vec![Entry {
+                    instruction: Instruction::Destination("Track Station".to_owned()),
+                    conditions: Vec::new(),
+                }],
+                cyclic: true,
+                saved_progress: 0,
+            });
+            let s = r.station_index(station).unwrap();
+            assert!(r.navigate(i, &[s]));
+            r.trains[i].runtime.started();
+            let mut events = Vec::new();
+            for _ in 0..40 {
+                r.tick(&mut events);
+            }
+            r.remove(station);
+            if put {
+                build(&mut r);
+                r.add_station(station);
+                r.set_target(station, Some(pick([70, 64, 0])));
+                r.stations.insert(station, "Another".to_owned());
+            }
+            build(&mut r);
+            if relaid {
+                r.set_track(at([-60, 64, 30]), TrackShape::Xo);
+                build(&mut r);
+            }
+            assert_eq!(
+                r.trains[i].train.nav.as_ref().unwrap().gone.as_deref(),
+                Some("Track Station")
+            );
+            let mut ticks = 0;
+            while r.trains[i].train.nav.is_some() {
+                assert!(r.imminent_train(station).is_none());
+                r.tick(&mut events);
+                assert!(!events.iter().any(|e| e.run == Run::Arrived));
+                ticks += 1;
+                assert!(ticks < 2000, "it never gives up");
+            }
+            assert_eq!(r.trains[i].runtime.state, State::PreTransit);
+            assert_eq!(r.trains[i].train.at_station, None);
+            stops.push(r.trains[i].train.points[0].at(&r.net.graph)[0]);
+        }
+        // 10 blocks past the middle of the station's track.
+        assert!(stops.iter().all(|x| (80.0..81.5).contains(x)), "{stops:?}");
+    }
+
+    #[test]
+    fn a_train_whose_station_went_at_the_end_of_the_track_stops_there() {
+        for (last, says) in [(73, "end_of_track"), (120, "")] {
+            let station = at([70, 64, 2]);
+            let mut r = straight(last);
+            r.add_station(station);
+            r.set_target(station, Some(pick([70, 64, 0])));
+            build(&mut r);
+            let i = assemble(&mut r, &[[5, 64, 0]], [1.0, 0.0, 0.0]);
+            r.trains[i].train.status.owner = Some(7);
+            r.trains[i].schedule = Some(Schedule {
+                entries: vec![Entry {
+                    instruction: Instruction::Destination("Track Station".to_owned()),
+                    conditions: Vec::new(),
+                }],
+                cyclic: true,
+                saved_progress: 0,
+            });
+            let s = r.station_index(station).unwrap();
+            assert!(r.navigate(i, &[s]));
+            r.trains[i].runtime.started();
+            let mut events = Vec::new();
+            for _ in 0..40 {
+                r.tick(&mut events);
+            }
+            r.remove(station);
+            build(&mut r);
+            for _ in 0..1500 {
+                r.tick(&mut events);
+            }
+            let t = &mut r.trains[i];
+            assert_eq!((t.train.speed, t.train.at_station), (0.0, None));
+            assert!(t.train.nav.is_none() && !t.train.derailed);
+            assert_eq!(t.runtime.state, State::PreTransit);
+            let mut said = t.train.status.take();
+            assert_eq!(
+                said.pop(),
+                Some(Said::About("no_match", "Track Station".to_owned()))
+            );
+            assert_eq!(
+                said.contains(&Said::Bad(says)),
+                !says.is_empty(),
+                "{said:?}"
+            );
+        }
     }
 
     #[test]

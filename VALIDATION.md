@@ -66,6 +66,86 @@ One is a gap that stays: an interface emptied a cart, the cart was taken apart, 
 
 Not played: two players at one cart, addons' stores, three interfaces or a deployer beside them in one kill, a real power cut (the game was killed, the machine wasn't).
 
+## Several settings on one block, also a hinge (branch `feat/api-several-settings`), in game on Dev `814d486`
+
+An addon block can have several value boxes, each with its own data key, and a hinge can have them too. Played with a throwaway addon (not
+committed): a hinge by the rules of Crafts & Additions' (MIT) servo with its four settings, and a block with two overlapping boxes, B hidden while
+A is 3, whose pick of A sets B. Both worlds were saved before the servo had settings. "Server" is a dedicated server with a separate client.
+
+| | Single player | Server |
+| --- | --- | --- |
+| A block saved before: every setting at its default | right | right |
+| Four boxes: own tip, value or icon, own board (row name, numbers as degrees, options) | right | right |
+| A pick of each changes that setting alone | right | right |
+| Max Angle picked while the arm turns past it | the arm turns back | the arm turns back |
+| Facing east, north and down: boxes on the right sides, the turned one turned | right | the tops only, right |
+| B hidden while A is 3 and back at 4; B as A's callback set it | right | right |
+| Moving off A onto B while holding | A's press is given up, B's opens | not played |
+| Clipboard copied from one servo to another | all four; the two angles share a key and end up equal, as in Java | the same |
+| World closed and opened, or server restarted and joined again | all values kept, a turning arm goes on | all values kept; a turning arm not looked at |
+| A deployer clicking a box | that setting's short click | not played |
+| A picked mode at landing; the servo broken while turning | lands by the mode; the planks land | not played |
+| The game frozen (`/tick freeze`) | not played | the box and its tip still show |
+
+- **Tests:** twenty-one deliberate breaks each fail a test.
+
+**After review** (branch `fix/pump-setting-keys`), survival, single player and a server with two clients unless said: what was open above works, that is a second player
+looking on and both picking at once, a schematicannon's and a creative print, the Nether, and on the server the overlapping boxes, the deployer, the landing modes and
+breaking the turning servo. A pump that turns by itself (`with_own_speed`) lost a setting kept under a key of Create's pump (`Owner`) at the next save; such keys are now
+refused (single player). Settings sharing a clipboard key take a pasted value only while their box is active.
+
+Not played: that refusal on a server, turned boxes on a server, a world made by the 0.2.13 release itself, forged messages.
+
+## A hinge's top turning with its structure (branch `feat/api-hinge-client-angle`), in game on Dev `814d486`
+
+`hinge::client::angle` tells an addon's own drawing the angle a hinge's structure is drawn at. Played with a throwaway addon (not
+committed): a servo by the rules of Crafts & Additions' (MIT), a bar on its front drawn by that angle beside an arm of planks. "Server" is
+a dedicated server with a separate client.
+
+| | Single player | Server |
+| --- | --- | --- |
+| Facing up, east, north and down, on the way and at the target: bar and arm together | right | north right, the others not looked at |
+| From one limit (180) to the other (-180) through 0, at 16 rpm | together in each of six pictures | together |
+| Turned round on the way | right | right |
+| A drill on the arm stalled by obsidian, then let go | both stand, both go on | not played |
+| Landed upside down at a limit and taken up again there | the bar at the new zero | not played |
+| The world closed and opened, or joined again, on the way | goes on, together | together |
+| The game frozen (`/tick freeze`) | not played | together |
+
+- **Tests:** the angle against the one the structure is drawn at, tick by tick and between ticks, both ways through half a turn, held,
+  landed, and with the key gone. Four deliberate breaks each fail it.
+
+Not played: a second player looking on, another dimension.
+
+## Placed bogeys under the wrench and their looks (branch `feat/api-bogey-wrench`, #1266), in game on Dev `814d486`
+
+Create's wrench takes a placed bogey through the styles of its cycle group, a station's click changes an addon bogey's size, and an addon
+can have its placed bogeys drawn by their styles' renderers. Played with a throwaway addon (not committed): four bogey blocks and four
+styles, three of them in `create:standard`. "Server" is a dedicated server with a separate client.
+
+| | Single player | Server |
+| --- | --- | --- |
+| Create's small and large bogey through every style and back: block, axis, data and the name in the action bar | right, axis x and z | right |
+| Two clicks at once | one change | not played |
+| A style alone in its group | nothing changes | nothing changes |
+| Survival, adventure, something in the off hand, sneaking (picks it up) | right | not played |
+| The look at the client after each change, two styles sharing a block among them | right | right, and after joining again |
+| A click on a station's assembly track | next size, data kept; "no other sizes"; Create's own too | next size and back, data kept |
+| A train on a styled bogey and one of a style no mod has: looks and coloured dust riding, landed | right; the landed data not read | right, both bogeys land with all their data |
+| A deployer holding the wrench | changes the style on every turn | not played |
+
+- **Found while playing:** clients were never sent a placed bogey's data, so two styles sharing a block looked the same. Fixed here, with a test.
+- **Differs from Create:** a deployer changes the style on each use, as the wait doesn't hold it; in Java its fake player's never runs
+  out, so it would do so once. The order is that of registration; Java's is a hash map's. A train of Create's own bogey drops data an addon's style left on it.
+- **Tests:** twenty-one deliberate breaks each fail a test.
+
+**After review** (branch `fix/bogey-wrench-left`): a click by a station's assembly track keeps the name of a style whose mod is gone; it wrote the block's default
+style over it, as Java does. Played in survival in single player and on a server with a joined client. In the same review, both modes: survival, adventure, the off
+hand, the Nether, deployers, trains, an addon written for 0.2.13 with its world; server only: a second player looking on, spawn protection. Create's own bogeys
+without an addon's style are as on main (single player), but that a station's click writes their style into their data, as in Java.
+
+Not played: a deployer on Create's own bogeys, claims by another mod, schematics, upside-down bogeys (not ported).
+
 ## Large ghosts, engines, many belts (branch `fix/speed-f2`), in game on Dev `814d486`
 
 Speeds: single player, the player in creative or spectator, a software renderer, main beside this branch with the same scripts, run in turn, median of three runs (range of the
@@ -110,6 +190,47 @@ ghost of 50,000 blocks 165 and 203 ms a frame on main, 8 and 16 here; 1,000 runn
 
 Not played: a real graphics card, more than one player, shader packs, a resized window, engines on moving structures, an addon in game.
 
+## Stations that go, and trains in curves (branch `fix/stations-t1`, #1640, #1517, #1504), in game on Dev `814d486`
+
+Survival, 20 health, no damage resistance; scenes were built in creative. "Server" is a dedicated server with a joined client. "Main" is
+`18379c64`, played beside this branch with the same script. A train belonged to its station's place; now it belongs to the station,
+as in Create.
+
+| #1640, single player and server | Main | This branch |
+| --- | --- | --- |
+| A station broken by hand (survival and creative), taken with the wrench or replaced by a command, and put back beside a standing train | has the train at once and takes it apart | idle: no train, flag down, comparator off |
+| The same by `/clone` away and back | still has it | no train |
+| A station broken 70 blocks before its train gets there | the train gives up at once and rolls out | it drives on to where the station was, creeps on, gives up 10 blocks past it and asks its schedule again. Further off (288 blocks played) it looks for its way again first, and arrives if a station of that name is back |
+| The same with a new station at that place | no arrival | no arrival, the train passes it |
+| The track under a station taken out and laid again | the train is there again | the same |
+| A structure moving the block a station is glued to | the station stays | the same (`BlockMovementChecks`: stations don't move) |
+| World closed and opened; server killed; columns unloaded and loaded | standing trains keep their station, one under way arrives | the same |
+
+- **The way out:** a train without its station drives off by its controls and back in with space held; then it has its station, its icon on
+  the screen and comes apart. Played for a standing train, one that arrived by schedule, one that drove past and one stopped at the end of the track 3 blocks
+  on, each in both modes. The new station has to face the way the train comes, as in Create. A train past the
+  place comes by itself when a station with the name its schedule asks for is on its way.
+- **Signals and trains past the place:** on those 10 blocks the train looks at no signal, as in Create (`Navigation.tick` clamps its scan to the distance left). A signal held
+  red 5 blocks past it is passed, and a train standing behind one is run into at 1/32 blocks a tick: both derail and the standing one no longer comes apart (single player and server). Main stops short of it.
+- **A display board** still names the station while its train drives on (picture). A station's failed assembly goes with it (test only).
+- **A world of 0.2.13**, single player and server: a train standing at its station, one at a station put back, one whose station is gone and two under way open here
+  and go on, open in 0.2.13 again and here once more. One without its station stands at none; one put back in 0.2.13 keeps its train.
+- **Mobs in curves (#1517)**, zombies pinned to the track in the middle of a curve: 134 of 144 hit in single player and 56 of 72 on the server. Create's
+  rule worked out on the logged ticks gives the same for every one on the ground; the rest were in mid-jump, and Create spares those
+  too (`entity.onGround()`). They hop without a train as well: 9 of 24 cows in the air with the train parked, 15 of 24 hit; none in the air, 24 of 24, twice. 0.3 to 1.2 blocks beside the middle: 66 of 96; Create's rule differs for six, 0.80 to
+  0.85 away, at the very edge of being touched, which it spares. Nothing changed.
+- **Walking on a deck in a curve (#1517)**: a standing player drifts less than 0.1 blocks through the curve; a walking one goes on the way they
+  look while the deck turns under them, 0.20 to 0.22 blocks a tick (measured in single player; the same path on the server), which is Create's contact motion plus vanilla's step. Nothing changed.
+- **An addon's sliding door on an elevator (#1504)**, a throwaway addon with four kinds of door beside Create's own: all open at a floor, shut between
+  floors and follow the floor's door setting chosen on the contact's screen, as Create's does.
+- **Sounds far from the start (#1504)**, by a log of each: a chest, barrel, lever and gate on an elevator 110 blocks below its pulley and
+  98 above where it was taken up, its door and the floor's chime; chest, lever, bell, note block, wheels, engine and a run-over cow on a train 170 blocks on. Each
+  plays where the structure is at that moment. No sound device here: nobody listened.
+- **Tests:** six new and one extended fail without their part of the change; another new one keeps the train when only the track goes.
+
+Not played: another dimension, several players, computers on stations, junctions past a station that went, and the message to the
+train's owner that no station has the name (test only).
+
 ## Trains on very close wheels (branch `fix/close-wheels`, #1266), in game on Dev `814d486`
 
 A train on another mod's bogey with its wheels 1/16 apart, the closest allowed, could land on the far side of its station when taken
@@ -136,6 +257,18 @@ survival. In the same review 84 trips of one carriage on wheels 1/16, 1/8 and 1/
 joined client, all on the right side, each with 84 items and a pig on board. Create's own trains move and land as on main.
 
 Not played: relocating such a train, curves, slopes, another dimension.
+
+## An elevator contact's data (branch `fix/elevator-contact-data`), in game on Dev `814d486`
+
+An elevator contact takes the door setting and the names its data gives it (`ElevatorContactBlockEntity.read`), as with
+`/setblock ... create:elevator_contact{DoorControl:"NONE"}`. Before, the data showed them and nothing used them.
+
+- **Played** in survival (built in creative), in single player and on a server with a joined client: two floors, one contact placed with
+  `DoorControl:"NONE"`. The doors stay shut there and open at the other floor, the same after closing and opening the world and after
+  a kill of the server. On main they open at both.
+- **Test:** `a_contact_takes_what_its_data_gives` (also a name, and that a saved contact keeps what was set last).
+
+Not played: the names, a structure block, `/clone`.
 
 ## Moving structures, last part (#1622, #1624, #1464, #1542, #1504, #1563), in game on Dev `814d486`
 
@@ -3938,7 +4071,6 @@ station opens the ones it controls, they shut as the train leaves, also over a s
 and work by hand. Sliding and double doors taken along open by a bearing and a cart assembler do the same and land as they were. A second client sees,
 is stopped by and clicks the train's doors and a bearing's. Not played: elevators, a turning bearing, a rolling cart. Jumping on a driving train still
 leaves the rider on the rails (single player), with solid stone for doors too.
-
 ## Addon hinges (branch `feat/addon-servo-controller`), in game on Dev `814d486`
 
 Played with a throwaway addon (`hingeprobe:motor` and `hingeprobe:kinetic`, in `/work/.tmp/opencode/hinge-probe`) in
@@ -7630,7 +7762,6 @@ The creative search lists the dyed sails, as on 0.2.3 (#1190).
 
 Checks: formatting, `cargo sunrise-mod check`, `create-data`'s 76 tests and the tests of the schematics and of `block_item` by hand; the rest
 in CI. `compile` was run again: only the 15 `*_sail.json` change, back to 0.2.3's but for their sound.
-
 ## Banners, clipboards and dyed sails printed by the cannon (branch `fix/cannon-items`, #1171, #1172), in game on Dev `814d486`
 
 Causes. A banner cost its item whatever its components, so a plain one paid for a patterned, named or ominous one
@@ -9279,7 +9410,6 @@ folders swapped each round: the frame rate was 1.5% above main's in single playe
 
 Not checked: nobody has listened to it. Create takes the wheels' sound and the particles from the bogey's style; the port
 has only Create's own styles, which all use these. The camera and the turning view of #877 are not in this change.
-
 ## Addon API: other mods' kinetic parts carried by a bearing (branch `fix/pr9b-carried-parts`, #814)
 
 Regression tests only: no change to Create's code was needed. A mechanical bearing takes a slime block with three
@@ -11869,7 +11999,6 @@ as before. An addon's drain that changes a property as its item leaves no longer
 only). Not run on a dedicated server.
 
 `cargo sunrise-mod check`, fmt, clippy, 832 glue tests and 1637 engine tests pass.
-
 ## Placed blocks drawn wrong (#922, branch `fix/block-drawing`), in game on Dev `814d486`
 
 Creative, 2026-12-14, the same scene before and after, by screenshot.
@@ -16532,7 +16661,6 @@ during the runs and removed before the commit. Screenshots are in `/root/hz/shot
 
 The deployer's mode can't be read in game: the wrench clicks were made, but the mode left no trace after a reload. A deployer put back lost its hand and mode until branch `t3/moving-structure-deployer-seats-storage`. Not tried: a piston or gantry structure (the same anchored path as the bearing), the clock's minute hand, a dedicated
 server or second player, sounds (no audio device), `create-data compile`, and `./run.sh fuzz check` against a server.
-
 ## The chain tag, keeper close, ejector glider and map marker nits (Part of #294, branch `t3/burn-down-lane12`) in game on Dev `814d486`
 
 The review follow-ups on #788, #791, #793 and #794: `RIDEABLE` reads `create:chain_rideable` through `host.tags()`
@@ -16822,7 +16950,6 @@ Screenshots under `shots/t3/capability-journal-tanks-packages-toolbox/` (copied 
 Not done: another mod's pipe or tank (none installed). The port's abort is checked in game only (`itemprobe`): the test
 host has no block entity item slots. Pumps reach no other block's `FLUIDS`, and Create's other fluid holders (basins,
 spouts, drains, hoses) don't answer `FLUIDS` here: both are port work still to do.
-
 ## Data and declarations the port did not ship (branch `t3/gaps-c-data-declarations`) in game on Dev `814d486`
 
 The data the port did not ship is now produced by `tools/create-data`: its damage types
@@ -17496,7 +17623,6 @@ temporary `create_log!` DEBUG line in the client's player tick and in the hook (
 Shots in `/root/hz/shots/netherite-diving-boots-lava/` (each a view from inside the 3-deep pool, Fire Resistance on):
 `lava-noboots-start.png` (no armour bar), `lava-start.png` and `lava-boots-jump-walk.png` (one armour point, the boots, at
 the start and after a jumping walk), `lava-boots-walk-end.png` (the same run a moment later, the glass floor below).
-
 ## A pipe drains a basin's input tanks too (#754, branch `cs-integrator-basin-drain`)
 
 In game on Dev `814d486`: a 3000 mB tea tank, a mechanical pump driven by a creative motor through a cogwheel, two pipes and a basin.
@@ -18205,7 +18331,6 @@ Sneaking and off-hand clicks (empty hands, a package in hand, on both blocks): t
 Also run: a stone block by click and by shift-click is refused (carried stays, port unchanged); a package shift-clicked from the inventory lands in the first free slot.
 
 Not run: the open and close sounds (headless); two viewers at once (one client only); a disconnect with it open; a funnel or a train moving packages while the menu is open; the frogport head; the clipboard click; editing the address (the typed text did not reach the screen's field through `sunrise-ctl`).
-
 ## Belt passengers (#294) in game on Dev `ba1f24e` (branch `cs-integrator-belt-passengers`)
 
 One run on 2026-12-02 of Dev `dev-2026-11-26-ba1f24e` (headless, `cargo sunrise-mod run`): three 8-long east-facing flat belts at 16 rpm from creative motors, built while `tick freeze`d; pigs and a `NoAI` cow summoned on them. The first build of this branch carried no mob at all: the port turns an empty belt only when it holds items, and the passengers map is made by that turn, so an entity on an empty belt never joined. Create ticks every belt every tick. Now a passenger on a turning belt opens the map and keeps the belt turning (`Passengers::open`, `controller_turn`).

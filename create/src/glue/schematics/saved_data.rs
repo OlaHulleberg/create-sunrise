@@ -122,12 +122,13 @@ pub(super) fn prepare_block(
 fn addon_settings(name: &str, keys: &[&str], mut data: Compound) -> Compound {
     data.retain(|key, _| keys.contains(&&*key.to_string_lossy()));
     tracks::trim_pick(&mut data);
-    if let Some(value) = data.remove(&addon_settings::DATA_KEY.into())
-        && let Some(value) = addon_settings::numeric_int(&value)
-        && let Some(spec) = addon_settings::spec_of(name)
-    {
-        let value = Tag::Int(spec.clamp(value));
-        data.insert(addon_settings::DATA_KEY.into(), value);
+    for key in addon_settings::data_keys(name) {
+        if let Some(value) = data.remove(&key.into())
+            && let Some(value) = addon_settings::numeric_int(&value)
+            && let Some(spec) = addon_settings::spec_of_key(name, key)
+        {
+            data.insert(key.into(), Tag::Int(spec.clamp(value)));
+        }
     }
     data
 }
@@ -138,12 +139,9 @@ pub(super) fn has_pick(data: &Compound) -> bool {
 }
 
 /// The keys a print gives an addon's block named `name`: those of the behaviours it has from
-/// Create, its scroll value, its filter slot and its railway pick (`SmartBlockEntity.writeSafe`).
+/// Create, its scroll values, its filter slot and its railway pick (`SmartBlockEntity.writeSafe`).
 pub(super) fn addon_keys(name: &str) -> Vec<&'static str> {
-    let mut keys = Vec::new();
-    if addon_settings::is_registered_id(name) {
-        keys.push(addon_settings::DATA_KEY);
-    }
+    let mut keys = addon_settings::data_keys(name);
     if points::is_registered_id(name) {
         keys.extend(tracks::PRINTED_PICK);
     }

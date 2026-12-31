@@ -46,6 +46,8 @@
 //!   in the other level (`TrackBlock.connectToPortal`), and removing one end removes the other
 //!   (`TrackBlockEntity.remove`).
 //! - `signal`: the wrench on a signal.
+//! - `bogey_placed`: the wrench and a station's click on a placed bogey, and other mods' placed
+//!   bogeys drawn by their styles' renderers.
 //! - `bogeys`: other mods' bogey blocks and styles (`create::api::trains::bogeys`): what is
 //!   registered, how a block resolves, and what a placed one selects for its carriage.
 //! - `points`: other mods' edge points (`create::api::trains::points`), bound to the track as
@@ -72,6 +74,7 @@ mod aloud;
 mod arrival;
 pub mod assembly;
 pub(in crate::glue) mod bogey;
+pub(crate) mod bogey_placed;
 pub(crate) mod bogeys;
 mod cargo;
 mod carriage_draw;

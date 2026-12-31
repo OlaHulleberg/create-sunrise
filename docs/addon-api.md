@@ -283,7 +283,7 @@ Once a block is registered with `register_part` (on both sides):
 ### Syncing update tags (`synced_keys`)
 
 Create attaches an update-tag handler to your block entity type that sends `Speeds`, `Theory`, `Over`,
-`create:source_face`, `Gen`, and `Freezes`, and `ScrollValue` when the block has a
+`create:source_face`, `Gen`, and `Freezes`, and `ScrollValue` (or each setting's own data key) when the block has a
 [setting](addon-settings.md#a-setting-on-a-kinetic-part).
 
 The Sunrise SDK sends the **first** update tag returned by a block entity type's parts, in attachment order. If your
@@ -787,6 +787,7 @@ an empty railway.
 | `points::train_over(level, pos)` | `Option<TrainKey>` | `TrackObserver.getCurrentTrain` — the train over the point. Server only; nothing tells of a change: ask again each tick (from the release after `6.0.11-0.2.12`) |
 | `bogeys::register_bogey(r, block, kind, Geometry)` / `bogeys::register_style(r, id, Style)` | `Result<(), RegisterError>` | `AbstractBogeyBlock` (`getWheelRadius`, `getWheelPointSpacing`, `getDefaultStyle`) / `BogeyStyle` — an addon bogey a station assembles trains on, and the styles that pick the block drawn for it |
 | `bogeys::register_renderer(r, style, Size, BogeyRenderFn)` | `Result<(), RegisterError>` | `BogeyRenderer`, `BogeyStyle.Builder.size` — draws a style's bogeys on moving carriages, their wheels turning |
+| `bogeys::register_placed_renderer(r, kind)` | `Result<(), RegisterError>` | `BogeyBlockEntityRenderer` — draws placed bogeys of a block entity type by their styles' renderers |
 | `bogeys::geometry_of`, `style_of`, `block_for`, `next_style`, `can_assemble` | Registered geometry and styles | `BogeyStyle.getBlockForSize`, `getNextStyle` |
 | `track::register_material(r, id, kind, Material)` | `Result<(), RegisterError>` | `TrackMaterial` — an addon block acting as `create:track`, its laying/refunding item, optional curve tie and rail blocks (`Material::with_curve_models`, `TrackModelHolder`) and the material id its curves keep |
 | `track::material_at(host, level, pos)` | `Option<String>` | `TrackBlock.getMaterial` — the loaded block's material id (`create:andesite` for stock), not curves crossing the cell |
@@ -888,8 +889,10 @@ keeps a carriage from standing on the bogey alone. From the release after `6.0.1
 `Geometry::with_tracks` and `Style::with_tracks` name the track types it runs on (`create:standard` otherwise): its
 train stops on any other, and looks for its way over those all its bogeys take. From the release after
 `6.0.11-0.2.13`, `TrackTypes::with_also` names further types it runs on, and `Geometry::with_style_tracks` a bogey's
-own in one style. Upside-down bogeys, the wrench's style
-cycling, size change and rotation, a station's click that changes a bogey's size and the railway casing schematics ask
+own in one style. From the same release Create's wrench takes a placed bogey through the styles of its cycle group
+(`Style::with_name`, `with_default_data`), Create's own bogeys with those in `create:standard`; a click on a station's
+assembly track changes its size; `bogeys::register_placed_renderer` draws placed bogeys by their styles' renderers; and
+`Style::with_particle_options` takes particles with options. Upside-down bogeys and the railway casing schematics ask
 for are not ported. See [Railway bogeys](addon-bogeys.md).
 
 `track::register_material` makes an addon block a track material acting as `create:track`, with its
@@ -1263,14 +1266,16 @@ reads must be synced by the addon's own update tag ([§3](#syncing-update-tags-s
 the id, reserved namespace, roles of the block and its type both ways (`ActsAsCreate`, `ConflictingRole`), range,
 step, default grid, milestone, placement and board size (`MAX_BOARD_COLUMNS`, 256). See [Settings
 widgets](addon-settings.md) for the callback contexts, clamping and board rules, client/server interaction and
-limits (one integer setting per block, none on a Redstone Link, no arbitrary
+limits (none on a Redstone Link, no arbitrary
 `ValueBoxTransform` or custom value-box contents).
 A kinetic part may have a setting too: `ScrollValueSpec::kinetic` is the creative motor's speed setting, and
 `value_in` reads the value in the part's `PartFn` ([a setting on a kinetic
 part](addon-settings.md#a-setting-on-a-kinetic-part)). From the release after `6.0.11-0.2.11`,
 `ScrollValueSpec::options` is a pick from a list on a board of icons ([a pick from a
-list](addon-settings.md#a-pick-from-a-list)).
-A printed schematic keeps the value, as with Create's own blocks.
+list](addon-settings.md#a-pick-from-a-list)). From the release after `6.0.11-0.2.13`, a block may have [several
+settings](addon-settings.md#several-settings-on-one-block), each kept under its own `with_data_key`, and so may a
+[hinge](addon-settings.md#settings-on-a-hinge).
+A printed schematic keeps the values, as with Create's own blocks.
 
 ---
 
@@ -1477,7 +1482,9 @@ told once per target and interpolate the turn themselves, and an actor stall hol
 `disassemble` puts it back into the world at the nearest quarter turn. `state` reads
 `HingeState { assembled, angle, stalled }`. Create saves the structure under the block entity's
 `HingeContraption`, and lands it when the block goes. A block entity with
-its own update tag puts `hinge::synced_keys` in it. See [Addon hinges](addon-hinge.md) for the
+its own update tag puts `hinge::synced_keys` in it. From the release after `6.0.11-0.2.13`,
+`hinge::client::angle(data, draw)` gives its own drawing the angle the structure is drawn at, for a
+top that turns with it. See [Addon hinges](addon-hinge.md) for the
 example, the errors, turning, persistence and limits.
 
 ---

@@ -37,7 +37,8 @@ const DIAMOND: &str = "minecraft:diamond";
 
 thread_local! {
     static KIND: Cell<Option<BlockEntityTypeKey>> = const { Cell::new(None) };
-    /// 0: a hinge alone; 1: the kinetic part registered first; 2: the hinge first.
+    /// 0: a hinge alone; 1: the kinetic part registered first; 2: the hinge first; 3: with a
+    /// setting.
     static KINETIC: Cell<u8> = const { Cell::new(0) };
 }
 
@@ -83,6 +84,12 @@ impl crate::platform::Hooks for TestAddon {
             2 => {
                 hinge::register(r, HINGE, &kind).unwrap();
                 part(r);
+            }
+            3 => {
+                use crate::api::settings::{ScrollValueSpec, register_scroll_value};
+                hinge::register(r, HINGE, &kind).unwrap();
+                let max = ScrollValueSpec::new("Max", 0, 180, 90, 1).with_data_key("MaxAngle");
+                register_scroll_value(r, HINGE, &kind, max).unwrap();
             }
             _ => hinge::register(r, HINGE, &kind).unwrap(),
         }
@@ -280,6 +287,48 @@ fn registration_checks_ids_and_roles_and_takes_a_kinetic_part_either_way() {
                 );
                 assert!(!glue_hinge::update_keys(Some(kind)).any(|k| k == "Speeds"));
 
+                // Settings share the block, either way round, and both parts tell their values.
+                use crate::api::settings::{ScrollValueSpec, register_scroll_value};
+                let angle = || ScrollValueSpec::new("Max", 0, 180, 90, 1).with_data_key("MaxAngle");
+                let speed = || ScrollValueSpec::kinetic("Speed", -64, 64, 32);
+                let set_first = ty(r, "hgtest:set_first_be", &["hgtest:set_first"]);
+                for spec in [angle(), speed()] {
+                    let set = register_scroll_value(r, "hgtest:set_first", &set_first, spec);
+                    assert_eq!(set, Ok(()));
+                }
+                assert_eq!(register(r, "hgtest:set_first", &set_first), Ok(()));
+                for spec in [angle(), speed()] {
+                    let set = register_scroll_value(r, "hgtest:hinge_first", &hinge_first, spec);
+                    assert_eq!(set, Ok(()));
+                }
+                let told = |keys: Vec<&'static str>| {
+                    ["MaxAngle", "ScrollValue", draw::KEY, "Speeds"].map(|k| keys.contains(&k))
+                };
+                assert_eq!(
+                    told(glue_hinge::update_keys(Some(set_first)).collect()),
+                    [true, true, true, false]
+                );
+                assert_eq!(
+                    told(glue_hinge::update_keys(Some(hinge_first)).collect()),
+                    [true; 4]
+                );
+                let part_keys = crate::glue::addon_parts::update_keys(Some(hinge_first));
+                assert_eq!(told(part_keys.collect()), [true; 4]);
+                // A filter slot keeps a part of its own: not on a hinge, nor on a hinge's type.
+                use crate::api::filter_slot::{
+                    FilterSlotError, FilterSlotSpec, register_filter_slot,
+                };
+                use crate::api::settings::ValueBoxPlacement;
+                assert_eq!(register(r, HINGE, &kind), Ok(()));
+                let slot_kind = ty(r, "hgtest:slot_be", &["hgtest:slot"]);
+                for (block, kind) in [(HINGE, &slot_kind), ("hgtest:slot", &kind)] {
+                    let slot = FilterSlotSpec::new(ValueBoxPlacement::centred());
+                    assert_eq!(
+                        register_filter_slot(r, block, kind, slot),
+                        Err(FilterSlotError::ConflictingRole { id: block.into() })
+                    );
+                }
+
                 // A forwarder has no block entity: it is no hinge, either way round.
                 let forward = ty(r, "hgtest:forward_be", &["hgtest:forward"]);
                 assert_eq!(
@@ -320,6 +369,44 @@ fn registration_checks_ids_and_roles_and_takes_a_kinetic_part_either_way() {
             });
         },
     );
+}
+
+/// A hinge's settings are changed while it holds its structure, as a servo's: neither loses what the
+/// block entity keeps of the other.
+#[test]
+fn a_hinge_s_settings_change_while_it_turns() {
+    use crate::api::settings::{get_value_of, set_value_of};
+    run("a_hinge_s_settings_change_while_it_turns", 3, |s| {
+        let (anchor, front) = ([0, 64, 0], [0, 65, 0]);
+        place_hinge(s, anchor, HINGE_UP, Compound::new());
+        s.place(front, STONE);
+        assert_eq!(assemble(s, anchor, Direction::Up), Ok(()));
+        assert_eq!(turn(s, anchor, 90.0, 30.0), Ok(()));
+        tick(s);
+        let before = drawn(s, anchor).expect("told of its structure");
+        let level = s.level().level;
+        assert_eq!(set_value_of(s, level, anchor, "MaxAngle", 120), Ok(120));
+        assert_eq!(drawn(s, anchor), Some(before));
+        assert!((angle(s, anchor) - 9.0).abs() < 1e-3);
+        tick(s);
+        assert!((angle(s, anchor) - 18.0).abs() < 1e-3);
+        assert_eq!(
+            get_value_of(s, level, anchor, "MaxAngle"),
+            Some(120),
+            "turning keeps it"
+        );
+        let told = crate::glue::told::update_tag(
+            anchor,
+            &s.entity_data[&anchor],
+            glue_hinge::update_keys(Some(kind())),
+        )
+        .expect("an update tag");
+        assert_eq!(told.get(&"MaxAngle".into()), Some(&Tag::Int(120)));
+        assert!(told.contains_key(&draw::KEY.into()));
+        assert!(disassemble(s, anchor));
+        assert_eq!(s.level().block_state(front), Some(s.state(STONE)));
+        assert_eq!(get_value_of(s, level, anchor, "MaxAngle"), Some(120));
+    });
 }
 
 #[test]
@@ -443,6 +530,84 @@ fn a_hinge_assembles_its_storage_turns_smoothly_and_lands_quarter_turned() {
             assert_ne!(side_at, side);
             assert_eq!(s.level().block_state(side_at), Some(s.state(STONE)));
             assert!(s.level().is_air(side));
+        },
+    );
+}
+
+/// What the hinge's part draws at its client `partial` of a tick on (its rotations), and the
+/// angle an addon is told for the same frame.
+fn drawn_turn(s: &TestServer, pos: [i32; 3], partial: f32) -> (Vec<String>, Option<f32>) {
+    let nbt = s.entity_data[&pos].clone();
+    let data = crate::platform::DetachedBlockEntityData::new("hgtest:hinge", &nbt);
+    let now = s.game_time as f64 + f64::from(partial);
+    let mut r = super::recorded::Recorder::new(s, 0, s.game_time, now).past(partial);
+    let told = hinge::client::angle(data.view().nbt(), &r);
+    let mut event = crate::glue::Submit {
+        pos,
+        block: HINGE,
+        state: s.state(HINGE_UP),
+        entity: data.view(),
+        draw: &mut r,
+        riding: None,
+    };
+    draw::submit_hinge(s, &mut event);
+    let lines = r.finish().lines();
+    let turns = lines.into_iter().filter(|l| l.starts_with("rotate"));
+    (turns.collect(), told)
+}
+
+/// `getInterpolatedAngle`: a hinge's own top turns with its structure, on its way, held at its
+/// target, stalled and landed.
+#[test]
+fn clients_are_told_the_angle_the_structure_is_drawn_at() {
+    run(
+        "clients_are_told_the_angle_the_structure_is_drawn_at",
+        0,
+        |s| {
+            let anchor = [8, 64, 8];
+            place_hinge(s, anchor, HINGE_UP, Compound::new());
+            s.place([8, 65, 8], STONE);
+            assert_eq!(drawn_turn(s, anchor, 0.0), (Vec::new(), None));
+            assert_eq!(assemble(s, anchor, Direction::Up), Ok(()));
+            assert_eq!(drawn_turn(s, anchor, 0.5).1, Some(0.0));
+            // 3 degrees a tick, then 6 the other way through half a turn.
+            for (target, rpm, ticks, there) in [(90.0, 10.0, 7, 21.0), (-170.0, 20.0, 40, -170.0)] {
+                assert_eq!(turn(s, anchor, target, rpm), Ok(()));
+                for _ in 0..ticks {
+                    tick(s);
+                    for partial in [0.0, 0.25, 0.75] {
+                        let (turns, told) = drawn_turn(s, anchor, partial);
+                        let told = told.expect("assembled");
+                        let [turned] = &turns[..] else {
+                            panic!("one turn: {turns:?}");
+                        };
+                        let at: f32 = turned.split(' ').nth(4).unwrap().parse().unwrap();
+                        let off = (at - told).rem_euclid(360.0);
+                        assert!(off.min(360.0 - off) < 1e-3, "{turned}: {told}");
+                        assert!(told > -180.0 && told <= 180.0, "{told}");
+                    }
+                    let now = drawn_turn(s, anchor, 0.0).1.unwrap();
+                    assert!((now - angle(s, anchor)).abs() < 1e-3);
+                }
+                assert!((angle(s, anchor) - there).abs() < 1e-3);
+            }
+            // Between two ticks it is between their angles.
+            assert_eq!(turn(s, anchor, 100.0, 10.0), Ok(()));
+            tick(s);
+            let at = |partial| drawn_turn(s, anchor, partial).1.unwrap();
+            assert!((at(0.5) - at(0.0) + 1.5).abs() < 1e-3);
+            // A key taken away, as clients read it, and a structure of no turning kind.
+            let mut data = s.entity_data[&anchor].clone();
+            let r = super::recorded::Recorder::new(s, 0, 0, 0.0);
+            assert!(hinge::client::angle(&data, &r).is_some());
+            if let Some(Tag::Compound(c)) = data.get_mut(&draw::KEY.into()) {
+                c.insert("Kind".into(), Tag::Int(1));
+            }
+            assert_eq!(hinge::client::angle(&data, &r), None);
+            data.insert(draw::KEY.into(), crate::glue::kinetics::absent());
+            assert_eq!(hinge::client::angle(&data, &r), None);
+            assert!(disassemble(s, anchor));
+            assert_eq!(drawn_turn(s, anchor, 0.0), (Vec::new(), None));
         },
     );
 }

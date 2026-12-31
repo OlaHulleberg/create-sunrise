@@ -2,6 +2,7 @@
 //! railway by everything that shows or acts on it: the station's screen, comparator and
 //! drawing, assembly and conductors.
 
+use super::navigation::Nav;
 use super::railway::Railway;
 use super::train::TrainOnTrack;
 use crate::network::Place;
@@ -18,7 +19,7 @@ impl Railway {
     fn nearest_train(&self, station: Place) -> Option<&TrainOnTrack> {
         let mut nearest: Option<(&TrainOnTrack, f64)> = None;
         for t in &self.trains {
-            let bound_for = t.train.nav.as_ref().is_some_and(|n| n.station == station);
+            let bound_for = t.train.nav.as_ref().and_then(Nav::bound_for) == Some(station);
             if !bound_for && t.train.current_station() != Some(station) {
                 continue;
             }
@@ -42,7 +43,7 @@ impl Railway {
         for t in &self.trains {
             let nav = t.train.nav.as_ref();
             let distance = nav.map_or(0.0, |n| n.distance);
-            for station in [nav.map(|n| n.station), t.train.current_station()] {
+            for station in [nav.and_then(Nav::bound_for), t.train.current_station()] {
                 let Some(station) = station else { continue };
                 let best = nearest.entry(station).or_insert((distance, t));
                 if best.0 > distance {
@@ -90,7 +91,6 @@ impl Railway {
 mod tests {
     use super::*;
     use crate::track_curves::Curves;
-    use crate::trains::navigation::Nav;
     use crate::trains::test_support::{assemble, at, straight};
 
     fn railway_with_train() -> (Railway, Place) {
@@ -114,6 +114,7 @@ mod tests {
             cross: false,
             at_signal: false,
             ticks_waiting: 0,
+            gone: None,
         }
     }
 

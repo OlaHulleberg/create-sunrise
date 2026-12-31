@@ -147,8 +147,8 @@ fn camera(host: &mut dyn ClientHost) -> Option<Camera> {
 }
 
 /// `contactParticle` for a spark, else `smokeParticle`: a bogey's `own`, or Create's.
-fn thrown_as<K: Copy>(spark: bool, own: Option<[K; 2]>, stock: [K; 2]) -> K {
-    own.unwrap_or(stock)[usize::from(!spark)]
+fn thrown_as<'a, K>(spark: bool, own: Option<&'a [K; 2]>, stock: &'a [K; 2]) -> &'a K {
+    &own.unwrap_or(stock)[usize::from(!spark)]
 }
 
 /// A client tick after the trains moved. While the world stands (paused, frozen) the loops go on
@@ -190,7 +190,7 @@ pub fn tick(host: &mut dyn ClientHost, stands: bool) {
             t.play(&*host, now);
             for p in thrown.drain(..) {
                 let look = super::client::look_of(*id, p.car, p.trailing);
-                flung.push((p, look.and_then(|l| l.particles)));
+                flung.push((p, look.and_then(|l| l.particles.clone())));
             }
         }
         if !stands {
@@ -206,9 +206,9 @@ pub fn tick(host: &mut dyn ClientHost, stands: bool) {
     let Some(keys) = KEYS.get() else {
         return;
     };
+    let stock = [keys.crit, keys.poof].map(ParticleOptions::simple);
     for (p, own) in flung {
-        let kind = thrown_as(p.spark, own, [keys.crit, keys.poof]);
-        host.add_particle(&ParticleOptions::simple(kind), p.at, p.motion);
+        host.add_particle(thrown_as(p.spark, own.as_deref(), &stock), p.at, p.motion);
     }
     for at in smoke {
         let motion = create_engine::trains::SMOKE_MOTION;
@@ -227,9 +227,9 @@ mod tests {
     fn a_bogey_throws_its_own_particles_else_creates() {
         let stock = ["crit", "poof"];
         let own = Some(["dust", "steam"]);
-        assert_eq!([true, false].map(|s| thrown_as(s, None, stock)), stock);
+        assert_eq!([true, false].map(|s| *thrown_as(s, None, &stock)), stock);
         assert_eq!(
-            [true, false].map(|s| thrown_as(s, own, stock)),
+            [true, false].map(|s| *thrown_as(s, own.as_ref(), &stock)),
             ["dust", "steam"]
         );
     }

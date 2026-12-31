@@ -59,7 +59,7 @@ second call for a block changes nothing. It refuses:
 - a block, or a block entity type, that acts as one of Create's blocks (`ActsAsCreate`);
 - a block with another addon role its block entity can't share (`ConflictingRole`): a kinetic
   forwarder, rope or magnet, pole, Redstone Link, railway edge point, bogey or track material, or
-  a settings widget, or a type attached to one. Those registrations refuse a hinge too;
+  a filter slot, or a type attached to one. Those registrations refuse a hinge too;
 - a type the game would not attach Create's part to (`BlockEntityPart`).
 
 A **kinetic part** is allowed, as Create's own bearing is one:
@@ -67,6 +67,9 @@ A **kinetic part** is allowed, as Create's own bearing is one:
 type, before or after `hinge::register`. Both parts work side by side, and Create's update tag
 carries both parts' keys. A Create speed through the block does not turn the structure: only
 `turn_to` does.
+
+From the release after `6.0.11-0.2.13`, [settings](addon-settings.md#settings-on-a-hinge) are allowed too, as many as the
+hinge needs: a speed, a mode, the ends of its swing.
 
 ## Assembling
 
@@ -110,6 +113,8 @@ and holds it there:
   target, and goes the short way round: the signed difference falls in `(-180, 180]`, and half a
   turn goes the positive way. `angle` may be any finite number, so `-90` and `270` are the same
   target.
+  To go the long way round (a motor with limits, from `170` back to `-170` through `0`), aim less than half a
+  turn ahead on that side, and further on before it gets there.
 - `rpm` is revolutions per minute, as Create's speeds are: `0.3 * rpm` degrees a tick
   (`convertToAngular`). `0` holds the structure where it stands.
 - It stops at `angle`, as a sequenced gearshift's turn stops (`Turn`'s limit).
@@ -145,7 +150,33 @@ server is not ticking the level, or `pos` is not a loaded registered hinge.
 - `stalled`, whether an actor stalls it.
 
 It is `None` when no world is open, Create is changing it, or `pos` is not a loaded registered
-hinge. Every call is server-thread only.
+hinge. Every call but `hinge::client`'s is server-thread only.
+
+## Drawing what turns with the structure
+
+Create draws the structure, not the block that holds it. From the release after `6.0.11-0.2.13`,
+`hinge::client::angle(data, draw)` gives a block entity's own `block_entity_submit` the angle the
+structure is drawn at in that frame (`IBearingBlockEntity.getInterpolatedAngle`), for a top like a
+bearing's that turns with it:
+
+```rust
+use create::api::contraptions::hinge;
+
+fn block_entity_submit(&self, _: &dyn ClientHost, event: &mut BlockEntitySubmitEvent<'_>) {
+    let angle = hinge::client::angle(event.entity.nbt(), &*event.draw);
+    event.draw.push();
+    // About the axis of the facing it was assembled with, here up.
+    event.draw.rotate_about([0.0, 1.0, 0.0], angle.unwrap_or(0.0), [0.5; 3]);
+    draw_top(event.draw);
+    event.draw.pop();
+}
+```
+
+It is in `(-180, 180]` and measured as `HingeState::angle` is, so about the positive way of the
+axis whichever way the block faces. It is `None` when the data tells of no structure: nothing is
+assembled, or the block entity sends an update tag of its own without `hinge::synced_keys`. The
+angle is of that one frame, so don't keep what is drawn by it (`kinetics::client::keep`) while
+there is one.
 
 ## Saving, syncing and removal
 
@@ -170,7 +201,7 @@ Clients read `Contraption`, `Actors` and `LastException` from the update tag. Th
 the first update tag a block entity type's parts give, in the order they were attached. A block
 entity that sends an update tag of its own attaches its part before calling `register`, and puts
 `hinge::synced_keys(data)` in its tag, along with `kinetics::synced_keys(data)` when it is a
-kinetic part too. A key that is gone is in the tag as gone, so clients drop it.
+kinetic part too and the data key of each of its settings. A key that is gone is in the tag as gone, so clients drop it.
 
 When the hinge block goes in any way (broken, replaced, blown up, or turned into another block),
 Create lands its structure from the angle it stands at then, as a broken

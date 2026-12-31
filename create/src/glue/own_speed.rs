@@ -183,6 +183,8 @@ pub(in crate::glue) mod tests {
     pub(in crate::glue) fn register(r: &mut dyn Registrar) {
         let kind = register_pump(r);
         register_scroll_value(r, "mymod:electric_pump", &kind, setting()).unwrap();
+        let limit = ScrollValueSpec::new("Limit", 0, 100, 0, 1).with_data_key("Limit");
+        register_scroll_value(r, "mymod:electric_pump", &kind, limit).unwrap();
     }
 
     fn register_pump(r: &mut dyn Registrar) -> BlockEntityTypeKey {
@@ -389,6 +391,44 @@ pub(in crate::glue) mod tests {
                             id: "mymod:plain".into()
                         })
                     );
+                });
+            },
+        );
+    }
+
+    /// Create saves a pump's own fields over what the block entity has under their keys, and sends
+    /// its clients others: a setting is kept under none of them, whichever is registered first.
+    #[test]
+    fn its_settings_are_kept_under_no_key_of_create_s_pump() {
+        isolated_assembly(
+            "glue::own_speed::tests::its_settings_are_kept_under_no_key_of_create_s_pump",
+            || {
+                let (_s, _world) = TestServer::with_extra_states(&[], &[], |r| {
+                    let kind = register_pump(r);
+                    let id = "mymod:electric_pump";
+                    let keyed = |key: &str| setting().with_data_key(key);
+                    for key in ["Owner", "Connections", "ScrollOption", "Flow"] {
+                        assert_eq!(
+                            register_scroll_value(r, id, &kind, keyed(key)),
+                            Err(SettingsError::InvalidDataKey { key: key.into() })
+                        );
+                    }
+                    register_scroll_value(r, id, &kind, keyed("Limit")).unwrap();
+                    let mut kind = |id: &str| r.block_entity_type(id).blocks(&[id]).build();
+                    let [first, plain] = ["mymod:first", "mymod:plain"].map(&mut kind);
+                    let pump = "create:mechanical_pump";
+                    let options = AliasOptions::new().with_own_speed(speed);
+                    register_scroll_value(r, "mymod:first", &first, keyed("Owner")).unwrap();
+                    assert_eq!(
+                        acts_as_with(r, "mymod:first", &first, pump, options),
+                        Err(ActsAsError::AlreadyRegistered {
+                            block: "mymod:first".into()
+                        })
+                    );
+                    register_scroll_value(r, "mymod:plain", &plain, keyed("Owner")).unwrap();
+                    let refused =
+                        register_scroll_value(r, "mymod:plain", &plain, keyed("create:x"));
+                    assert!(matches!(refused, Err(SettingsError::InvalidDataKey { .. })));
                 });
             },
         );

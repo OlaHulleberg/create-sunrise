@@ -32,7 +32,8 @@ pub(crate) mod value_text;
 pub(crate) mod values;
 
 pub(crate) use board::{
-    forget as forget_value, is_open as board_open, retain as retain_values, seen as value_seen,
+    forget as forget_value, is_open as board_open, retain as retain_values,
+    seen_of as value_seen_of,
 };
 pub(crate) use filter_slots::{CLICK_TO_REPLACE, CLICK_TO_SET};
 pub(crate) use hover::begin_tick;
@@ -129,6 +130,9 @@ impl Subsystem for Interaction {
     ) -> bool {
         match channel {
             values::VALUE_SETTINGS => values::value_settings_from_client(host, player, data),
+            values::VALUE_SETTINGS_OF => {
+                values::value_settings_of_from_client(host, player, data);
+            }
             hover::CHANNEL => hover::from_client(host, player, data),
             _ => return false,
         }
@@ -138,6 +142,7 @@ impl Subsystem for Interaction {
     fn server_message(&self, host: &mut dyn ClientHost, channel: &str, data: &[u8]) -> bool {
         match channel {
             VALUE => board::values_from_server(&*host, data),
+            values::VALUE_OF => board::values_of_from_server(&*host, data),
             placement::CHANNEL => placement::from_server(data),
             hover::CHANNEL => hover::from_server(data),
             _ => return false,

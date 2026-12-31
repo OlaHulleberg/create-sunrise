@@ -448,6 +448,8 @@ pub(in crate::glue) struct TestServer {
     pub(super) own_items: Option<(EntityRef, Vec<Option<ItemStack>>)>,
     /// The portal cooldowns that were set.
     pub(super) portal_waits: Vec<(EntityRef, i32)>,
+    /// The players waiting on an item, and how long: until a test takes them out.
+    pub(in crate::glue) item_waits: Vec<(u128, i32)>,
     /// The fuel carts were given.
     pub(super) fuelled: Vec<(EntityRef, i32)>,
     /// The mobs and stand-ins of seat tests ([`TestServer::mob`], [`LevelRef::summon`]).
@@ -755,6 +757,7 @@ impl TestServer {
             dead: Vec::new(),
             carts: Vec::new(),
             portal_waits: Vec::new(),
+            item_waits: Vec::new(),
             fuelled: Vec::new(),
             mobs: Vec::new(),
             summons: Vec::new(),
@@ -1855,6 +1858,7 @@ crate::platform::__mod_api_impl_backend_areas!(
         living,
         minecarts,
         mobs,
+        player_cooldowns,
         player_fakes,
         player_interaction,
         player_inventory,
@@ -5332,8 +5336,15 @@ impl LivingBackendMut for TestServer {
     }
 }
 
+impl PlayerCooldownsBackend for TestServer {
+    fn player_has_item_cooldown(&self, player: PlayerRef, _: &str) -> Option<bool> {
+        Some(self.item_waits.iter().any(|(p, _)| *p == player.uuid()))
+    }
+}
+
 impl PlayerCooldownsBackendMut for TestServer {
-    fn player_set_item_cooldown(&mut self, _: PlayerRef, _: &str, _: i32) -> bool {
+    fn player_set_item_cooldown(&mut self, player: PlayerRef, _: &str, ticks: i32) -> bool {
+        self.item_waits.push((player.uuid(), ticks));
         true
     }
 }

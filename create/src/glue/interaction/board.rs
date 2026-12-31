@@ -8,7 +8,7 @@ use super::super::kinetics;
 use super::super::net;
 use super::super::states;
 use super::addon_filters;
-use super::addon_settings;
+use super::addon_settings::{self, DATA_KEY};
 use super::values::{self, VALUE_SETTINGS, may_use_value_box, value_box_hit};
 use crate::glue::config;
 use crate::glue::lang::Shown;
@@ -53,6 +53,13 @@ struct OpenBoard {
     hovered: Option<Settings>,
 }
 
+impl OpenBoard {
+    /// The key its setting is kept under.
+    fn key(&self) -> &'static str {
+        self.addon.as_ref().map_or(DATA_KEY, |entry| entry.key)
+    }
+}
+
 /// GUI pixels the board's cursor moves for a degree the mouse would turn the view (vanilla's
 /// turn at the default sensitivity, `0.15°` a pixel, at a GUI scale of three).
 const CURSOR_PER_DEGREE: f32 = 2.2;
@@ -63,6 +70,8 @@ struct Held {
     pos: [i32; 3],
     hold: Hold,
     known: bool,
+    /// The key an addon's setting is kept under (`interactHeldBehaviour`), when the box is one's.
+    addon: Option<&'static str>,
     /// A factory gauge's panel.
     slot: Option<u8>,
 }
@@ -74,9 +83,13 @@ thread_local! {
     static VALUES: RefCell<Kept<Seen>> = RefCell::new(Kept::default());
 }
 
-/// A setting the server told, and of what: another block or another level at its place has its own.
+/// The settings the server told, and of what: another block or another level at its place has its
+/// own.
 struct Seen {
-    value: i32,
+    /// The one of a block of Create's, or an addon's under `DATA_KEY`.
+    value: Option<i32>,
+    /// An addon's others, by the keys they are kept under.
+    keyed: Vec<(String, i32)>,
     of: Option<Place>,
 }
 
@@ -96,10 +109,41 @@ pub(super) fn reset() {
 
 /// The value the server last told for the value box at `pos`.
 pub(crate) fn seen(host: &dyn ClientHost, pos: [i32; 3]) -> Option<i32> {
+    seen_of(host, pos, DATA_KEY)
+}
+
+/// [`seen`] for the setting an addon's block keeps under `key`.
+pub(crate) fn seen_of(host: &dyn ClientHost, pos: [i32; 3], key: &str) -> Option<i32> {
     VALUES.with_borrow(|m| {
-        let seen = m.get(&pos)?;
-        (seen.of == place(host, pos)).then_some(seen.value)
+        let seen = m.get(&pos).filter(|seen| seen.of == place(host, pos))?;
+        if key == DATA_KEY {
+            return seen.value;
+        }
+        let (_, value) = seen.keyed.iter().find(|(k, _)| k == key)?;
+        Some(*value)
     })
+}
+
+/// Keeps what the server told of the setting under `key` at `pos`, with the others of the same block.
+fn keep_seen(host: &dyn ClientHost, pos: [i32; 3], key: &str, value: i32) {
+    let of = place(host, pos);
+    VALUES.with_borrow_mut(|m| {
+        let known = m.remove(&pos).filter(|seen| seen.of == of);
+        let mut seen = known.unwrap_or(Seen {
+            value: None,
+            keyed: Vec::new(),
+            of,
+        });
+        if key == DATA_KEY {
+            seen.value = Some(value);
+        } else if let Some((_, v)) = seen.keyed.iter_mut().find(|(k, _)| k == key) {
+            *v = value;
+        } else {
+            seen.keyed.push((key.to_owned(), value));
+        }
+        let bytes = seen.keyed.iter().map(|(k, _)| k.len() + 32).sum();
+        m.insert(pos, seen, bytes);
+    });
 }
 
 /// Another block entity came at `pos`.
@@ -126,6 +170,17 @@ pub(super) fn block_at(host: &dyn ClientHost, pos: [i32; 3]) -> u32 {
 
 /// A setting the server sent: the value box and an open board or held press show it.
 pub(super) fn values_from_server(host: &dyn ClientHost, data: &[u8]) {
+    value_from_server(host, DATA_KEY, data);
+}
+
+/// [`values_from_server`] for a setting an addon's block keeps under a key of its own.
+pub(super) fn values_of_from_server(host: &dyn ClientHost, data: &[u8]) {
+    if let Some((key, words)) = values::split_keyed(data) {
+        value_from_server(host, key, words);
+    }
+}
+
+fn value_from_server(host: &dyn ClientHost, key: &str, data: &[u8]) {
     let w: Vec<i32> = data
         .as_chunks::<4>()
         .0
@@ -139,19 +194,18 @@ pub(super) fn values_from_server(host: &dyn ClientHost, data: &[u8]) {
         return;
     }
     let pos = [x, y, z];
-    let seen = Seen {
-        value: v,
-        of: place(host, pos),
-    };
-    VALUES.with_borrow_mut(|m| m.insert(pos, seen, 0));
+    keep_seen(host, pos, key, v);
     // The setting a held press or an open board waits for (`getValueSettings`).
     HOLD.with_borrow_mut(|h| {
-        if let Some(h) = h.as_mut().filter(|h| h.pos == pos) {
+        if let Some(h) = h
+            .as_mut()
+            .filter(|h| h.pos == pos && h.addon.unwrap_or(DATA_KEY) == key)
+        {
             h.known = true;
         }
     });
     BOARD.with_borrow_mut(|b| {
-        if let Some(open) = b.as_mut().filter(|o| o.pos == pos) {
+        if let Some(open) = b.as_mut().filter(|o| o.pos == pos && o.key() == key) {
             if !open.moved {
                 open.pick = match &open.addon {
                     Some(entry) => entry.pick(v),
@@ -192,7 +246,10 @@ pub(super) fn hovered_box(host: &dyn ClientHost) -> Option<([i32; 3], Vec<String
     }
     Some((
         pos,
-        vec![board_of(host, pos, false)?.board.title.text(lang), hint()],
+        vec![
+            board_of(host, pos, None, false)?.board.title.text(lang),
+            hint(),
+        ],
     ))
 }
 
@@ -234,9 +291,19 @@ fn filter_board_hit(
     amount::client_shown(host, pos)
 }
 
-/// The value box under the crosshair, for its outline: the block, the side it is on and its
-/// centre in the block (`ScrollValueRenderer.tick`'s highlighted box).
-pub(super) fn hovered_slot(host: &dyn ClientHost) -> Option<([i32; 3], Dir, [f64; 3], f32)> {
+/// A value box to outline: its block, the side it is on, its centre in the block, its scale and how
+/// many degrees it is turned about the vertical axis.
+pub(super) struct Slot {
+    pub(super) pos: [i32; 3],
+    pub(super) side: Dir,
+    pub(super) at: [f64; 3],
+    pub(super) scale: f32,
+    pub(super) turn: f32,
+}
+
+/// The value box under the crosshair, for its outline (`ScrollValueRenderer.tick`'s highlighted
+/// box).
+pub(super) fn hovered_slot(host: &dyn ClientHost) -> Option<Slot> {
     let Some(CrosshairTarget::Block { pos, hit, .. }) = host.crosshair_target() else {
         return None;
     };
@@ -248,7 +315,13 @@ pub(super) fn hovered_slot(host: &dyn ClientHost) -> Option<([i32; 3], Dir, [f64
     }
     let wrench = holds_wrench(host, player);
     if let Some(box_) = addon_settings::client_box_under(host, pos, hit.face, hit.point, wrench) {
-        return Some((pos, box_.side, box_.slot, box_.scale));
+        return Some(Slot {
+            pos,
+            side: box_.side,
+            at: box_.slot,
+            scale: box_.scale,
+            turn: box_.turn,
+        });
     }
     if !hits_value_box(host, pos, hit.face, hit.point) {
         return None;
@@ -266,7 +339,13 @@ pub(super) fn hovered_slot(host: &dyn ClientHost) -> Option<([i32; 3], Dir, [f64
         )
     })
     .flatten()?;
-    Some((pos, side, slot, 0.5))
+    Some(Slot {
+        pos,
+        side,
+        at: slot,
+        scale: 0.5,
+        turn: 0.0,
+    })
 }
 
 /// Whether the hit `hit` on the block at `pos` lands on its active value box.
@@ -293,8 +372,8 @@ fn hits_value_box(host: &dyn ClientHost, pos: [i32; 3], face: [i32; 3], point: [
 }
 
 /// A press on the value box of the block at `pos` begins (`startInteractionWith`), and the server is
-/// asked for the setting its board starts on.
-fn hold_box(host: &mut dyn ClientHost, pos: [i32; 3]) {
+/// asked for the setting its board starts on. `addon`: the key of the addon's setting it is on.
+fn hold_box(host: &mut dyn ClientHost, pos: [i32; 3], addon: Option<&'static str>) {
     let idle = HOLD.with_borrow(Option::is_none) && BOARD.with_borrow(Option::is_none);
     if idle {
         HOLD.with_borrow_mut(|h| {
@@ -302,6 +381,7 @@ fn hold_box(host: &mut dyn ClientHost, pos: [i32; 3]) {
                 pos,
                 hold: Hold::default(),
                 known: false,
+                addon,
                 slot: None,
             })
         });
@@ -323,16 +403,15 @@ pub(super) fn right_click(host: &mut dyn ClientHost, event: &mut RightClickBlock
         return Flow::Continue;
     };
     if may_use_value_box(&*host, player)
-        && addon_settings::client_box_under(
+        && let Some(box_) = addon_settings::client_box_under(
             &*host,
             click.pos,
             click.hit.face,
             click.hit.point,
             holds_wrench(&*host, player),
         )
-        .is_some()
     {
-        hold_box(host, click.pos);
+        hold_box(host, click.pos, Some(box_.entry.key));
         *event.cancellation_result = InteractionResult::Success;
         return Flow::Cancel;
     }
@@ -343,7 +422,7 @@ pub(super) fn right_click(host: &mut dyn ClientHost, event: &mut RightClickBlock
             == Some(true)
     {
         if addon_filters::client_shown(&*host, click.pos).is_some() {
-            hold_box(host, click.pos);
+            hold_box(host, click.pos, None);
         }
         *event.cancellation_result = InteractionResult::Success;
         return Flow::Cancel;
@@ -364,6 +443,7 @@ pub(super) fn right_click(host: &mut dyn ClientHost, event: &mut RightClickBlock
                     pos: click.pos,
                     hold: Hold::default(),
                     known: true,
+                    addon: None,
                     slot: Some(slot),
                 })
             });
@@ -375,7 +455,7 @@ pub(super) fn right_click(host: &mut dyn ClientHost, event: &mut RightClickBlock
         && (hits_value_box(&*host, click.pos, click.hit.face, click.hit.point)
             || filter_board_hit(&*host, click.pos, click.hit.face, click.hit.point).is_some())
     {
-        hold_box(host, click.pos);
+        hold_box(host, click.pos, None);
         *event.cancellation_result = InteractionResult::Success;
         return Flow::Cancel;
     }
@@ -423,11 +503,18 @@ fn board_pick(b: Board, v: i32) -> Settings {
 /// The board of the value box at `pos` (`createBoard`), starting on the block's setting when the
 /// server told it (`known`), else on what this client sees: the creative motor's speed and a
 /// brass tunnel's mode (a chassis' range board opens with the wrench only).
-fn board_of(host: &dyn ClientHost, pos: [i32; 3], known: bool) -> Option<OpenBoard> {
-    if let Some(entry) = addon_settings::board_entry(host, pos) {
+/// `addon`: the key of the addon's setting the box is of, if it is one's.
+fn board_of(
+    host: &dyn ClientHost,
+    pos: [i32; 3],
+    addon: Option<&str>,
+    known: bool,
+) -> Option<OpenBoard> {
+    if let Some(key) = addon {
+        // On what the server last sent, ahead of the client's copy of the block entity's data.
+        let (entry, value) = addon_settings::board_entry(host, pos, key)?;
         let b = entry.board();
-        // What the server last sent, ahead of the client's copy of the block entity's data.
-        let pick = entry.pick(addon_settings::client_value(host, pos, &entry));
+        let pick = entry.pick(value);
         return Some(OpenBoard {
             pos,
             board: b,
@@ -584,16 +671,21 @@ fn track_mouse(host: &mut dyn ClientHost) {
     }
 }
 
-/// The block under the crosshair when the hit lands on its active value box.
-fn aimed_value_box(host: &dyn ClientHost) -> Option<[i32; 3]> {
+/// The block under the crosshair when the hit lands on its active value box: of an addon's settings,
+/// on the box of the one kept under `addon`.
+fn aimed_value_box(host: &dyn ClientHost, addon: Option<&str>) -> Option<[i32; 3]> {
     let Some(CrosshairTarget::Block { pos, hit, .. }) = host.crosshair_target() else {
         return None;
     };
     let pos = [pos.x, pos.y, pos.z];
     let wrench = host.local_player().is_some_and(|p| holds_wrench(host, p));
-    let hit = addon_settings::client_box_under(host, pos, hit.face, hit.point, wrench).is_some()
-        || hits_value_box(host, pos, hit.face, hit.point)
-        || filter_board_hit(host, pos, hit.face, hit.point).is_some();
+    let hit = match addon {
+        Some(key) => addon_settings::client_hits_key(host, pos, hit.face, hit.point, wrench, key),
+        None => {
+            hits_value_box(host, pos, hit.face, hit.point)
+                || filter_board_hit(host, pos, hit.face, hit.point).is_some()
+        }
+    };
     hit.then_some(pos)
 }
 
@@ -635,8 +727,8 @@ pub(super) fn tick(host: &mut dyn ClientHost) {
         }
         let [x, y, z] = open.pos;
         let ctrl = i32::from(crate::glue::keys::ctrl(&*host));
-        let data = values::encode(&[x, y, z, open.pick.row, open.pick.value, ctrl]);
-        net::send_to_server(host, VALUE_SETTINGS, &data);
+        let words = [x, y, z, open.pick.row, open.pick.value, ctrl];
+        values::send_settings(host, open.key(), &words);
         return;
     }
     if BOARD.with_borrow(Option::is_some) {
@@ -644,7 +736,8 @@ pub(super) fn tick(host: &mut dyn ClientHost) {
         return;
     }
     let player = host.local_player();
-    let gauge_slot = HOLD.with_borrow(|h| h.as_ref().and_then(|h| h.slot));
+    let (gauge_slot, addon) =
+        HOLD.with_borrow(|h| h.as_ref().map_or((None, None), |h| (h.slot, h.addon)));
     let aimed = match player {
         Some(p) if may_use_value_box(&*host, p) => match gauge_slot {
             // The same panel still under the crosshair.
@@ -655,7 +748,7 @@ pub(super) fn tick(host: &mut dyn ClientHost) {
                 }
                 _ => None,
             },
-            None => aimed_value_box(&*host),
+            None => aimed_value_box(&*host, addon),
         },
         _ => None,
     };
@@ -688,7 +781,7 @@ pub(super) fn tick(host: &mut dyn ClientHost) {
                     hovered: None,
                 };
                 BOARD.with_borrow_mut(|b| *b = Some(open));
-            } else if let Some(open) = board_of(&*host, pos, known) {
+            } else if let Some(open) = board_of(&*host, pos, addon, known) {
                 BOARD.with_borrow_mut(|b| *b = Some(open));
             }
         }
@@ -701,8 +794,8 @@ pub(super) fn tick(host: &mut dyn ClientHost) {
                 gauge::short_click(host, pos, slot, wrench);
                 return;
             }
-            let data = values::encode(&[pos[0], pos[1], pos[2], i32::from(wrench)]);
-            net::send_to_server(host, VALUE_SETTINGS, &data);
+            let words = [pos[0], pos[1], pos[2], i32::from(wrench)];
+            values::send_settings(host, addon.unwrap_or(DATA_KEY), &words);
         }
         // The press is off the box.
         None => HOLD.with_borrow_mut(|h| *h = None),
@@ -814,7 +907,10 @@ pub(super) fn draw(host: &dyn ClientHost, draw: &mut dyn DrawContext) -> bool {
     let [width, height] = draw.size();
     let tw = |draw: &dyn DrawContext, s: &str| draw.text_width(s) as i32;
     let lang = &Shown(host);
-    let row_names: Vec<String> = b.rows.iter().map(|r| r.text(lang)).collect();
+    let row_names: Vec<String> = match addon.as_ref().and_then(|entry| entry.row(host)) {
+        Some(row) => vec![row],
+        None => b.rows.iter().map(|r| r.text(lang)).collect(),
+    };
     let label = row_names.iter().map(|r| tw(draw, r)).max().unwrap_or(0);
     let l = Layout::new(b, label, [width as i32, height as i32]);
     // The cursor starts on the pick; once the mouse moves it, the pick is the nearest row and
@@ -1240,13 +1336,13 @@ pub(super) mod tests {
                     assert_eq!(tip[0], "Gauge");
                     assert_eq!(tip[1], board::HOLD_TO_EDIT.text(&Shown(&client)));
                     // Outline slot and the addon scale.
-                    let (at, side, hit_slot, scale) = hovered_slot(&client).unwrap();
-                    assert_eq!((at, side), (pos, Dir::South));
-                    assert!((0..3).all(|i| (hit_slot[i] - slot[i]).abs() < 1e-9));
-                    assert!((scale - 0.4).abs() < 1e-6);
+                    let hit = hovered_slot(&client).unwrap();
+                    assert_eq!((hit.pos, hit.side), (pos, Dir::South));
+                    assert!((0..3).all(|i| (hit.at[i] - slot[i]).abs() < 1e-9));
+                    assert!((hit.scale - 0.4).abs() < 1e-6);
                     // The board opens on the current value's column and formats with the addon
                     // formatter.
-                    let open = board_of(&client, pos, false).unwrap();
+                    let open = board_of(&client, pos, Some(DATA_KEY), false).unwrap();
                     assert_eq!(open.addon.as_ref().unwrap().title(&client), "Gauge");
                     assert_eq!((open.board.max, open.board.milestone), (10, 10));
                     assert_eq!(open.pick, Settings { row: 0, value: 6 });
@@ -1266,7 +1362,7 @@ pub(super) mod tests {
                     client
                         .server
                         .with_entity(mode, OPTIONS, kind, Compound::new());
-                    let open = board_of(&client, mode, false).unwrap();
+                    let open = board_of(&client, mode, Some(DATA_KEY), false).unwrap();
                     assert!(open.board.icons);
                     assert_eq!((open.board.max, open.board.milestone), (1, 1));
                     assert_eq!(open.pick, Settings { row: 0, value: 1 });
@@ -1306,7 +1402,75 @@ pub(super) mod tests {
                     });
                     assert!(hovered_box(&client).is_none());
                     assert!(hovered_slot(&client).is_none());
-                    assert!(board_of(&client, pos, false).is_some());
+                    assert!(board_of(&client, pos, Some(DATA_KEY), false).is_some());
+                });
+            },
+        );
+    }
+
+    /// `ValueSettingsScreen.saveAndClose`: the pick goes to the setting whose board is open, which
+    /// follows only its own value. `startInteractionWith` keeps the box pressed on.
+    #[test]
+    fn an_open_board_is_one_setting_s() {
+        isolated_assembly(
+            "glue::interaction::board::tests::an_open_board_is_one_setting_s",
+            || {
+                const BLOCK: &str = "setprobe:two";
+                static KIND: OnceLock<BlockEntityTypeKey> = OnceLock::new();
+                let (mut s, world) = TestServer::with_extra_states(&[], &[(BLOCK, 0)], |r| {
+                    r.block_key(BLOCK);
+                    let kind = r.block_entity_type(BLOCK).blocks(&[BLOCK]).build();
+                    let _ = KIND.set(kind);
+                    for key in [DATA_KEY, "MaxAngle"] {
+                        let spec = ScrollValueSpec::new("A", 0, 180, 90, 1).with_data_key(key);
+                        addon_settings::register_scroll_value(r, BLOCK, &kind, spec).unwrap();
+                    }
+                });
+                with_test_world(world, || {
+                    let pos = [3, 64, 3];
+                    s.with_entity(pos, BLOCK, *KIND.get().unwrap(), Compound::new());
+                    let tell = |s: &TestServer, value| {
+                        values_from_server(s, &values::encode(&[3, 64, 3, value]));
+                    };
+                    let tell_max = |s: &TestServer, value| {
+                        let data = values::keyed("MaxAngle", &[3, 64, 3, value]);
+                        values_of_from_server(s, &data);
+                    };
+                    for (key, told, channel) in [
+                        (DATA_KEY, 20, VALUE_SETTINGS),
+                        ("MaxAngle", 120, values::VALUE_SETTINGS_OF),
+                    ] {
+                        let open = board_of(&s, pos, Some(key), false);
+                        BOARD.with_borrow_mut(|b| *b = open);
+                        let known = || BOARD.with_borrow(|b| b.as_ref().unwrap().known);
+                        if key == DATA_KEY {
+                            tell_max(&s, 120);
+                        } else {
+                            tell(&s, 20);
+                        }
+                        assert!(!known(), "{key}: another setting's value");
+                        tell(&s, 20);
+                        tell_max(&s, 120);
+                        assert!(known(), "{key}");
+                        // The use key is let go.
+                        s.asked_to_send.clear();
+                        tick(&mut s);
+                        let words = [3, 64, 3, 0, told, 0];
+                        let data = match key {
+                            DATA_KEY => values::encode(&words),
+                            key => values::keyed(key, &words),
+                        };
+                        assert_eq!(s.asked_to_send, [(channel.to_owned(), data)]);
+                        assert!(!is_open());
+                    }
+                    // A press waits for its own setting's value.
+                    hold_box(&mut s, pos, Some("MaxAngle"));
+                    let known = || HOLD.with_borrow(|h| h.as_ref().unwrap().known);
+                    tell(&s, 20);
+                    assert!(!known());
+                    tell_max(&s, 120);
+                    assert!(known());
+                    reset();
                 });
             },
         );

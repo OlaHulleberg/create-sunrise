@@ -25,6 +25,29 @@ fn block_click<'a>(
     )
 }
 
+/// Whether [`server_box_hit`] lands on the box of the setting under [`DATA_KEY`].
+fn box_hit(
+    host: &dyn Host,
+    level: LevelRef,
+    pos: [i32; 3],
+    side: Dir,
+    wrench: bool,
+    local: Option<[f64; 3]>,
+) -> bool {
+    server_box_hit(host, level, pos, side, wrench, local) == Some(DATA_KEY)
+}
+
+/// The setting `block` was registered with under [`DATA_KEY`].
+fn entry_of(block: &str) -> Arc<Registered> {
+    let on = on_block(block).unwrap();
+    Arc::clone(on.of_key(DATA_KEY).unwrap())
+}
+
+/// The value the client has for the setting under [`DATA_KEY`] at `pos`.
+fn client_value(client: &dyn ClientHost, pos: [i32; 3]) -> i32 {
+    board_entry(client, pos, DATA_KEY).unwrap().1
+}
+
 #[test]
 fn scroll_value_round_trip_callbacks_and_clamping() {
     isolated_assembly(
@@ -187,7 +210,7 @@ fn value_box_hit_active_wrench_side_placement_and_short_interact() {
                     let host: &dyn Host = &*lv.host;
                     let level = lv.level;
                     let hit = [0.5, 0.5, 1.0];
-                    assert!(server_box_hit(
+                    assert!(box_hit(
                         host,
                         level,
                         pos,
@@ -195,7 +218,7 @@ fn value_box_hit_active_wrench_side_placement_and_short_interact() {
                         true,
                         Some([0.6, 0.5, 1.0])
                     ));
-                    assert!(!server_box_hit(
+                    assert!(!box_hit(
                         host,
                         level,
                         pos,
@@ -203,29 +226,15 @@ fn value_box_hit_active_wrench_side_placement_and_short_interact() {
                         true,
                         Some([0.8, 0.5, 1.0])
                     ));
-                    assert!(server_box_hit(host, level, pos, Dir::South, true, None));
+                    assert!(box_hit(host, level, pos, Dir::South, true, None));
                     // East is horizontal and active: its slot is turned.
                     let east =
                         create_engine::board::sided_offset([0.5, 0.5, 15.5 / 16.0], Dir::East);
-                    assert!(server_box_hit(
-                        host,
-                        level,
-                        pos,
-                        Dir::East,
-                        true,
-                        Some(east)
-                    ));
+                    assert!(box_hit(host, level, pos, Dir::East, true, Some(east)));
                     // No wrench.
-                    assert!(!server_box_hit(
-                        host,
-                        level,
-                        pos,
-                        Dir::South,
-                        false,
-                        Some(hit)
-                    ));
+                    assert!(!box_hit(host, level, pos, Dir::South, false, Some(hit)));
                     // Up is not an active side.
-                    assert!(!server_box_hit(host, level, pos, Dir::Up, true, None));
+                    assert!(!box_hit(host, level, pos, Dir::Up, true, None));
                 }
                 // Inactive state: no question, pick, short click or paste is taken, nothing is
                 // written and no callback or sound runs.
@@ -234,13 +243,22 @@ fn value_box_hit_active_wrench_side_placement_and_short_interact() {
                 {
                     let lv = TestServer::level(&mut s);
                     let host: &dyn Host = &*lv.host;
-                    assert!(!server_box_hit(host, lv.level, pos, Dir::South, true, None));
+                    assert!(!box_hit(host, lv.level, pos, Dir::South, true, None));
                     let mut lv = TestServer::level(&mut s);
                     let player = lv.host.player(PLAYER).unwrap();
-                    assert_eq!(settings_at(&mut lv, player, pos, None, false), None);
+                    assert_eq!(
+                        settings_at(&mut lv, player, pos, DATA_KEY, None, false),
+                        None
+                    );
                     let pick = Some(Settings { row: 0, value: 9 });
-                    assert_eq!(settings_at(&mut lv, player, pos, pick, false), None);
-                    assert_eq!(settings_at(&mut lv, player, pos, None, true), None);
+                    assert_eq!(
+                        settings_at(&mut lv, player, pos, DATA_KEY, pick, false),
+                        None
+                    );
+                    assert_eq!(
+                        settings_at(&mut lv, player, pos, DATA_KEY, None, true),
+                        None
+                    );
                     let copied = Compound::from([(
                         "Settings".into(),
                         Tag::Compound(Compound::from([
@@ -281,6 +299,7 @@ fn value_box_hit_active_wrench_side_placement_and_short_interact() {
                             &mut lv,
                             player,
                             pos,
+                            DATA_KEY,
                             Some(Settings { row: 0, value: 5 }),
                             false
                         ),
@@ -304,12 +323,16 @@ fn value_box_hit_active_wrench_side_placement_and_short_interact() {
                             &mut lv,
                             player,
                             pos,
+                            DATA_KEY,
                             Some(Settings { row: 0, value: 5 }),
                             false
                         ),
                         Some(10)
                     );
-                    assert_eq!(settings_at(&mut lv, player, pos, None, false), Some(10));
+                    assert_eq!(
+                        settings_at(&mut lv, player, pos, DATA_KEY, None, false),
+                        Some(10)
+                    );
                 }
                 assert!(s.sounds.is_empty());
 
@@ -325,9 +348,15 @@ fn value_box_hit_active_wrench_side_placement_and_short_interact() {
                         Hand::Main,
                         Some(wrench)
                     ));
-                    assert_eq!(settings_at(&mut lv, player, pos, None, true), Some(8));
+                    assert_eq!(
+                        settings_at(&mut lv, player, pos, DATA_KEY, None, true),
+                        Some(8)
+                    );
                     assert!(items::set_held(&mut *lv.host, player, Hand::Main, None));
-                    assert_eq!(settings_at(&mut lv, player, pos, None, true), Some(8));
+                    assert_eq!(
+                        settings_at(&mut lv, player, pos, DATA_KEY, None, true),
+                        Some(8)
+                    );
                 }
                 assert_eq!(SHORT.lock().unwrap().as_slice(), &[(10, true), (8, false)]);
                 SHORT.lock().unwrap().clear();
@@ -338,7 +367,7 @@ fn value_box_hit_active_wrench_side_placement_and_short_interact() {
                     let player = lv.host.player(PLAYER).unwrap();
                     let state = lv.block_state(pos).unwrap();
                     let click = block_click(pos, [0, 0, 1], [4.5, 64.5, 4.75], PLAYER, None);
-                    fake_short_interact(&mut lv, player, pos, state, false, &click);
+                    fake_short_interact(&mut lv, player, pos, (state, DATA_KEY), false, &click);
                 }
                 assert_eq!(SHORT.lock().unwrap().as_slice(), &[(8, false)]);
             });
@@ -379,14 +408,14 @@ fn fake_short_click_without_callback_runs_the_blocks_own_use() {
                         &mut lv,
                         player,
                         pos,
-                        state,
+                        (state, DATA_KEY),
                         false,
                         &mut |_host, used| {
                             called = used == state;
                         },
                     );
                     // The public path reaches the same dispatch without a callback.
-                    fake_short_interact(&mut lv, player, pos, state, false, &click);
+                    fake_short_interact(&mut lv, player, pos, (state, DATA_KEY), false, &click);
                 }
                 assert!(called);
             });
@@ -659,9 +688,10 @@ fn client_box_helpers_respect_side_activity_wrench_and_scale() {
                     client_box_under(&client, pos, Dir::East.offset(), [3.0, 64.5, 2.5], true)
                         .is_none()
                 );
-                assert!(client_box_on_side(&client, pos, Dir::North, true).is_none());
+                assert!(client_boxes_on_side(&client, pos, Dir::North, true).is_empty());
                 // Scale 0.4: hit within 0.2, not at 0.25.
-                let box_ = client_box_on_side(&client, pos, Dir::South, true).unwrap();
+                let boxes = client_boxes_on_side(&client, pos, Dir::South, true);
+                let [box_] = &boxes[..] else { panic!() };
                 assert_eq!((box_.side, box_.scale), (Dir::South, 0.4));
                 assert!(
                     client_box_under(&client, pos, Dir::South.offset(), [2.68, 64.5, 3.0], true)
@@ -754,10 +784,10 @@ fn client_predicates_see_the_value_the_server_sent() {
                     target: None,
                 };
                 let point = [2.5, 64.5, 3.0];
-                let entry = board_entry(&client, pos).unwrap();
+                let (entry, _) = board_entry(&client, pos, DATA_KEY).unwrap();
                 assert_eq!(entry.title(&client), "Threshold");
                 // Knowing only the default 4, the client's predicate keeps the box off.
-                assert_eq!(client_value(&client, pos, &entry), 4);
+                assert_eq!(client_value(&client, pos), 4);
                 assert!(
                     client_box_under(&client, pos, Dir::South.offset(), point, false).is_none()
                 );
@@ -771,15 +801,15 @@ fn client_predicates_see_the_value_the_server_sent() {
                 let pastes = |client: &TestClient| {
                     let host: &dyn Host = client;
                     let level = host.level(host.dimension()).unwrap();
-                    let told = super::super::board::seen(client, pos);
-                    clipboard_pastes_at(client, level, pos, told, &copied)
+                    let told = |key: &str| super::super::board::seen_of(client, pos, key);
+                    clipboard_pastes_at(client, level, pos, &told, &copied)
                 };
                 assert!(!pastes(&client));
                 super::super::board::values_from_server(&client, &packet(12));
-                assert_eq!(client_value(&client, pos, &entry), 12);
+                assert_eq!(client_value(&client, pos), 12);
                 assert!(pastes(&client));
                 assert_eq!(
-                    entry.pick(client_value(&client, pos, &entry)),
+                    entry.pick(client_value(&client, pos)),
                     Settings { row: 0, value: 6 }
                 );
                 assert!(
@@ -787,7 +817,7 @@ fn client_predicates_see_the_value_the_server_sent() {
                 );
                 // A value off the spec's grid is clamped and snapped as the server would.
                 super::super::board::values_from_server(&client, &packet(13));
-                assert_eq!(client_value(&client, pos, &entry), 12);
+                assert_eq!(client_value(&client, pos), 12);
                 super::super::board::values_from_server(&client, &packet(8));
                 assert!(
                     client_box_under(&client, pos, Dir::South.offset(), point, false).is_none()
@@ -797,17 +827,15 @@ fn client_predicates_see_the_value_the_server_sent() {
                 let mut client = client;
                 super::super::board::values_from_server(&client, &packet(12));
                 client.server.with_entity(pos, OTHER, kind, Compound::new());
-                let entry = board_entry(&client, pos).unwrap();
-                assert_eq!(client_value(&client, pos, &entry), 6);
+                assert_eq!(client_value(&client, pos), 6);
                 client.server.with_entity(pos, STATE, kind, Compound::new());
                 super::super::board::forget(pos);
-                let entry = board_entry(&client, pos).unwrap();
-                assert_eq!(client_value(&client, pos, &entry), 4);
+                assert_eq!(client_value(&client, pos), 4);
                 super::super::board::values_from_server(&client, &packet(12));
                 super::super::board::retain(&|_| true);
-                assert_eq!(client_value(&client, pos, &entry), 12);
+                assert_eq!(client_value(&client, pos), 12);
                 client.server.set_entity_kind(pos, *STRANGE.get().unwrap());
-                assert!(board_entry(&client, pos).is_none());
+                assert!(board_entry(&client, pos, DATA_KEY).is_none());
                 assert!(
                     client_box_under(&client, pos, Dir::South.offset(), point, false).is_none()
                 );
@@ -865,7 +893,7 @@ fn registration_checks_ids_and_spec_and_replaces_spec_type_and_label() {
                 assert_eq!(register_scroll_value(r, VENDOR, &first, spec()), Ok(()));
                 assert_eq!(spec_of(VENDOR), Some(spec()));
                 assert!(has_type(&first));
-                assert_eq!(entry_of(VENDOR).unwrap().spec.label, "Price");
+                assert_eq!(entry_of(VENDOR).spec.label, "Price");
 
                 // Re-registering replaces the spec, the label and the type, keeping one entry.
                 let replacement = ScrollValueSpec::new("Cost", 1, 9, 5, 2)
@@ -877,9 +905,9 @@ fn registration_checks_ids_and_spec_and_replaces_spec_type_and_label() {
                     Ok(())
                 );
                 assert_eq!(spec_of(VENDOR), Some(replacement));
-                let entry = entry_of(VENDOR).unwrap();
+                let entry = entry_of(VENDOR);
                 assert_eq!(entry.spec.label, "Cost");
-                assert_eq!(entry.kind, second);
+                assert_eq!(on_block(VENDOR).unwrap().kind, second);
                 assert_eq!(entry.board().title, Label::Literal(""));
                 assert_eq!((entry.board().max, entry.board().milestone), (4, 2));
                 assert!(has_type(&second));
@@ -889,7 +917,7 @@ fn registration_checks_ids_and_spec_and_replaces_spec_type_and_label() {
                         .read()
                         .unwrap()
                         .iter()
-                        .filter(|(id, _)| id == VENDOR)
+                        .filter(|on| on.block == VENDOR)
                         .count(),
                     1
                 );
@@ -953,16 +981,19 @@ fn a_panicking_setting_keeps_its_value_and_is_gone() {
                 };
                 // The value a pick wrote stays; the setting is then as if it were not registered.
                 let pick = Some(Settings { row: 0, value: 4 });
-                let picked = settings_at(&mut lv, player, [0, 65, 2], pick, false);
+                let picked = settings_at(&mut lv, player, [0, 65, 2], DATA_KEY, pick, false);
                 assert_eq!(picked, Some(20));
                 assert_eq!(stored(&lv, 0), Some(Tag::Int(20)));
-                assert_eq!(settings_at(&mut lv, player, [1, 65, 2], pick, false), None);
+                assert_eq!(
+                    settings_at(&mut lv, player, [1, 65, 2], DATA_KEY, pick, false),
+                    None
+                );
                 assert_eq!(stored(&lv, 1), None);
                 let hit = |lv: &ServerLevel<'_>, x| {
-                    server_box_hit(&*lv.host, level, [x, 65, 2], Dir::Up, false, None)
+                    box_hit(&*lv.host, level, [x, 65, 2], Dir::Up, false, None)
                 };
                 assert!(!hit(&lv, 2));
-                let short = settings_at(&mut lv, player, [3, 65, 2], None, true);
+                let short = settings_at(&mut lv, player, [3, 65, 2], DATA_KEY, None, true);
                 assert_eq!(short, Some(10));
                 for x in 0..4 {
                     let pos = [x, 65, 2];
@@ -1000,7 +1031,7 @@ fn a_panicking_formatter_leaves_creates_number() {
                 )
                 .unwrap();
             });
-            let entry = entry_of("setprobe:format").unwrap();
+            let entry = entry_of("setprobe:format");
             for _ in 0..2 {
                 assert_eq!(entry.text(Settings { row: 0, value: 3 }), "3,000");
             }
@@ -1069,7 +1100,7 @@ fn a_kinetic_part_turns_at_the_speed_its_setting_gives() {
                     assert_eq!(speed(), Some(16.0), "its default");
                     let mut pick = |row, value| {
                         let pick = Some(Settings { row, value });
-                        let set = settings_at(&mut lv, player, pos, pick, false);
+                        let set = settings_at(&mut lv, player, pos, DATA_KEY, pick, false);
                         (set, speed())
                     };
                     assert_eq!(pick(0, 64), (Some(-64), Some(-64.0)));
@@ -1100,7 +1131,10 @@ fn a_kinetic_part_turns_at_the_speed_its_setting_gives() {
                     let heard = [256, 200, 128].map(|value| {
                         let mut lv = TestServer::level(&mut s);
                         let pick = Some(Settings { row: 1, value });
-                        assert_eq!(settings_at(&mut lv, player, pos, pick, false), Some(128));
+                        assert_eq!(
+                            settings_at(&mut lv, player, pos, DATA_KEY, pick, false),
+                            Some(128)
+                        );
                         !std::mem::take(&mut s.sounds).is_empty()
                     });
                     assert_eq!(heard, [true, true, false]);
@@ -1146,7 +1180,7 @@ fn a_kinetic_board_and_box_are_the_creative_motors() {
                 let spec = ScrollValueSpec::kinetic("Speed", -64, 64, 16).with_placement(placement);
                 register_scroll_value(r, "setprobe:motor", &kind, spec).unwrap();
             });
-            let entry = entry_of("setprobe:motor").unwrap();
+            let entry = entry_of("setprobe:motor");
             let motor = create_engine::board::MOTOR;
             assert_eq!(
                 entry.board(),
@@ -1230,7 +1264,10 @@ fn an_option_out_of_the_list_is_its_nearest() {
                     for (row, value) in [(0, i32::MAX), (9, i32::MIN), (-1, 1), (0, 3)] {
                         let pick = Some(Settings { row, value });
                         let next = value.clamp(0, 2);
-                        assert_eq!(settings_at(&mut lv, player, pos, pick, false), Some(next));
+                        assert_eq!(
+                            settings_at(&mut lv, player, pos, DATA_KEY, pick, false),
+                            Some(next)
+                        );
                         let heard = CHANGES.lock().unwrap().pop();
                         assert_eq!(heard, (now != next).then_some((now, next)));
                         now = next;
@@ -1248,6 +1285,481 @@ fn an_option_out_of_the_list_is_its_nearest() {
                     }
                     s.remove_entity(pos);
                 }
+            });
+        },
+    );
+}
+
+const SERVO: &str = "setprobe:servo";
+const SERVO_LOCKED: &str = "setprobe:servo[locked=true]";
+const SERVO_FREE: &str = "setprobe:servo[locked=false]";
+static SERVO_KIND: OnceLock<BlockEntityTypeKey> = OnceLock::new();
+static SERVO_CHANGES: Mutex<Vec<(&str, i32, i32)>> = Mutex::new(Vec::new());
+
+/// A block with four settings, as a servo's: its speed on the south side, its mode on the east and
+/// west ones, and the ends of its swing on the top and bottom ones, both under one clipboard key.
+/// The bottom end is shown with the mode at 1 only, and the top one not on a locked servo.
+fn register_servo(r: &mut dyn Registrar) {
+    fn on(sides: &[Direction], side: Direction) -> bool {
+        sides.contains(&side)
+    }
+    fn changed(key: &'static str, change: &ValueChange<'_>) {
+        let new = change.new_value();
+        let (host, level, pos) = (change.host(), change.level(), change.pos());
+        assert_eq!(get_value_of(host, level, pos, key), Some(new));
+        SERVO_CHANGES
+            .lock()
+            .unwrap()
+            .push((key, change.old_value(), new));
+    }
+    let centred = ValueBoxPlacement::centred();
+    let icons = ["Place", "Back", "Never"].map(|name| SettingOption::new(name, 6, 1));
+    let mode = ScrollValueSpec::options("Mode", "RotationMode", icons.to_vec())
+        .with_data_key("RotationMode")
+        .with_on_change(|c| changed("RotationMode", c))
+        .with_placement(
+            centred.with_side_active(|s, _| on(&[Direction::East, Direction::West], s)),
+        );
+    let speed = ScrollValueSpec::kinetic("Speed", -64, 64, 32)
+        .with_on_change(|c| changed(DATA_KEY, c))
+        .with_placement(centred.with_side_active(|s, _| s == Direction::South));
+    let end = |label: &str, key: &str| {
+        ScrollValueSpec::new(label, 0, 180, 90, 1)
+            .with_milestone(5)
+            .with_row("\u{b0}")
+            .with_data_key(key)
+    };
+    let max = end("Max Angle", "MaxAngle")
+        .with_board_formatter(|v| format!("{v}\u{b0}"))
+        .with_active(|q| q.property("locked") != Some("true"))
+        .with_on_change(|c| changed("MaxAngle", c))
+        .with_placement(
+            centred
+                .with_side_active(|s, _| s == Direction::Up)
+                .with_turn(|_, _| 90.0),
+        );
+    let min = end("Min Angle", "MinAngle")
+        .with_board_formatter(|v| format!("{}\u{b0}", -v))
+        .with_active(|q| {
+            let mode = spec_of_key(SERVO, "RotationMode").unwrap();
+            mode.value_in(q.data) == 1
+        })
+        .with_on_change(|c| changed("MinAngle", c))
+        .with_placement(centred.with_side_active(|s, _| s == Direction::Down));
+    r.block_key(SERVO);
+    let kind = r.block_entity_type(SERVO).blocks(&[SERVO]).build();
+    let _ = SERVO_KIND.set(kind);
+    for spec in [mode, speed, max, min] {
+        register_scroll_value(r, SERVO, &kind, spec).unwrap();
+    }
+}
+
+fn servo(test: &str, run: impl FnOnce(&mut TestServer, [i32; 3])) {
+    isolated_assembly(
+        &format!("glue::interaction::addon_settings::tests::{test}"),
+        || {
+            let states = [(SERVO_FREE, 0), (SERVO_LOCKED, 1)];
+            let (mut s, world) = TestServer::with_extra_states(&[], &states, register_servo);
+            let pos = [2, 65, 2];
+            with_test_world(world, || {
+                let kind = *SERVO_KIND.get().unwrap();
+                s.with_entity(pos, SERVO_FREE, kind, Compound::new());
+                s.join(PLAYER);
+                s.standing.push((PLAYER, [2.5, 65.0, 4.5]));
+                s.set_game_mode(PLAYER, crate::platform::GameMode::Survival);
+                run(&mut s, pos);
+            });
+        },
+    );
+}
+
+/// What the four settings at `pos` are: mode, speed, max and min.
+fn servo_values(s: &mut TestServer, pos: [i32; 3]) -> [Option<i32>; 4] {
+    let lv = TestServer::level(s);
+    ["RotationMode", DATA_KEY, "MaxAngle", "MinAngle"]
+        .map(|key| get_value_of(&*lv.host, lv.level, pos, key))
+}
+
+/// `SmartBlockEntity`'s behaviours each keep, change and check their own value.
+#[test]
+fn several_settings_keep_their_own_values() {
+    servo("several_settings_keep_their_own_values", |s, pos| {
+        assert_eq!(
+            servo_values(s, pos),
+            [Some(0), Some(32), Some(90), Some(90)]
+        );
+        SERVO_CHANGES.lock().unwrap().clear();
+        {
+            let lv = TestServer::level(s);
+            let (host, level) = (&mut *lv.host, lv.level);
+            assert_eq!(set_value_of(host, level, pos, "MaxAngle", 400), Ok(180));
+            assert_eq!(set_value_of(host, level, pos, "MinAngle", 45), Ok(45));
+            assert_eq!(set_value(host, level, pos, -16), Ok(-16));
+            assert_eq!(set_value_of(host, level, pos, "RotationMode", 2), Ok(2));
+            assert_eq!(set_value_of(host, level, pos, "RotationMode", 2), Ok(2));
+            assert_eq!(get_value(host, level, pos), Some(-16));
+            assert_eq!(get_value_of(host, level, pos, "Speed"), None);
+            assert_eq!(
+                set_value_of(host, level, pos, "Speed", 1),
+                Err(SettingsError::NotRegistered)
+            );
+        }
+        assert_eq!(
+            servo_values(s, pos),
+            [Some(2), Some(-16), Some(180), Some(45)]
+        );
+        assert_eq!(
+            *SERVO_CHANGES.lock().unwrap(),
+            [
+                ("MaxAngle", 90, 180),
+                ("MinAngle", 90, 45),
+                (DATA_KEY, 32, -16),
+                ("RotationMode", 0, 2),
+            ]
+        );
+        let data = &s.entity_data[&pos];
+        for (key, value) in [("MaxAngle", 180), ("MinAngle", 45), ("RotationMode", 2)] {
+            assert_eq!(data.get(&key.into()), Some(&Tag::Int(value)));
+        }
+        s.remove_entity(pos);
+        let level = s.fake.level.level();
+        assert_eq!(
+            set_value_of(s, level, pos, "MaxAngle", 5),
+            Err(SettingsError::Unavailable)
+        );
+    });
+}
+
+/// `onBlockActivated` on the server: each side's box is its own setting's, active or not by the
+/// block's state and by the other settings.
+#[test]
+fn a_click_lands_on_the_setting_of_its_side() {
+    servo("a_click_lands_on_the_setting_of_its_side", |s, pos| {
+        let hits = |s: &mut TestServer| {
+            let lv = TestServer::level(s);
+            [Dir::South, Dir::East, Dir::Up, Dir::Down, Dir::North]
+                .map(|side| server_box_hit(&*lv.host, lv.level, pos, side, false, None))
+        };
+        let (speed, mode, max) = (Some(DATA_KEY), Some("RotationMode"), Some("MaxAngle"));
+        assert_eq!(hits(s), [speed, mode, max, None, None]);
+        let level = s.fake.level.level();
+        set_value_of(s, level, pos, "RotationMode", 1).unwrap();
+        assert_eq!(hits(s), [speed, mode, max, Some("MinAngle"), None]);
+        s.place(pos, SERVO_LOCKED);
+        assert_eq!(hits(s), [speed, mode, None, Some("MinAngle"), None]);
+    });
+}
+
+/// `ValueSettingsPacket`: a pick goes to the behaviour it names, and a client looking at the block
+/// is told every value.
+#[test]
+fn a_pick_goes_to_the_setting_it_names() {
+    use super::super::values::{
+        self, VALUE, VALUE_OF, VALUE_SETTINGS_OF, encode, keyed, split_keyed,
+    };
+    servo("a_pick_goes_to_the_setting_it_names", |s, pos| {
+        let [x, y, z] = pos;
+        let told = |mode, speed, max, min| {
+            let of = |key, value| (VALUE_OF.to_owned(), keyed(key, &[x, y, z, value]));
+            vec![
+                of("RotationMode", mode),
+                (VALUE.to_owned(), encode(&[x, y, z, speed])),
+                of("MaxAngle", max),
+                of("MinAngle", min),
+            ]
+        };
+        let sends = |s: &mut TestServer, key: Option<&str>, words: &[i32]| {
+            let player = TestServer::level(s).host.player(PLAYER).unwrap();
+            s.sent.clear();
+            match key {
+                Some(key) => {
+                    values::value_settings_of_from_client(s, player, &keyed(key, words));
+                }
+                None => values::value_settings_from_client(s, player, &encode(words)),
+            }
+            let sent = std::mem::take(&mut s.sent);
+            sent.into_iter()
+                .map(|(_, channel, data)| (channel, data))
+                .collect::<Vec<_>>()
+        };
+        // Looking at it.
+        assert_eq!(sends(s, None, &pos), told(0, 32, 90, 90));
+        // `row`, `value` and Ctrl.
+        let pick = |row, value| [x, y, z, row, value, 0];
+        assert_eq!(
+            sends(s, Some("MaxAngle"), &pick(0, 120)),
+            told(0, 32, 120, 90)
+        );
+        assert_eq!(sends(s, None, &pick(0, 48)), told(0, -48, 120, 90));
+        // The bottom one's box is not active, there is no such key, or the message is cut short.
+        assert_eq!(sends(s, Some("MinAngle"), &pick(0, 10)), []);
+        assert_eq!(sends(s, Some("Speed"), &pick(0, 10)), []);
+        assert_eq!(sends(s, Some("MaxAngle"), &[x, y, z, 0, 10]), []);
+        assert_eq!(
+            sends(s, Some("RotationMode"), &pick(0, 1)),
+            told(1, -48, 120, 90)
+        );
+        assert_eq!(
+            sends(s, Some("MinAngle"), &pick(0, 10)),
+            told(1, -48, 120, 10)
+        );
+        // A short click changes nothing without a callback.
+        assert_eq!(
+            sends(s, Some("MinAngle"), &[x, y, z, 1]),
+            told(1, -48, 120, 10)
+        );
+
+        assert_eq!(VALUE_SETTINGS_OF, "create:value_settings_of");
+        let data = keyed("MaxAngle", &[7]);
+        assert_eq!(split_keyed(&data), Some(("MaxAngle", &encode(&[7])[..])));
+        for cut in [0, 3, 4, 11] {
+            assert_eq!(split_keyed(&data[..cut]), None, "{cut}");
+        }
+        for bad in [
+            encode(&[-1, 0]),
+            encode(&[i32::MAX]),
+            vec![1, 0, 0, 0, 0xff],
+        ] {
+            assert_eq!(split_keyed(&bad), None, "{bad:?}");
+        }
+    });
+}
+
+/// `ClipboardValueSettingsHandler`: every behaviour writes and reads under its clipboard key, the
+/// last of two sharing one leaving its value there for both.
+#[test]
+fn a_clipboard_copies_every_setting() {
+    servo("a_clipboard_copies_every_setting", |s, pos| {
+        let level = s.fake.level.level();
+        let all = |s: &mut TestServer, values: [i32; 4]| {
+            let keys = ["RotationMode", DATA_KEY, "MaxAngle", "MinAngle"];
+            for (key, value) in keys.into_iter().zip(values) {
+                set_value_of(s, level, pos, key, value).unwrap();
+            }
+        };
+        all(s, [1, -16, 120, 30]);
+        let mut lv = TestServer::level(s);
+        let player = lv.host.player(PLAYER).unwrap();
+        let copied = clipboard_write(&mut lv, pos).unwrap();
+        let entry = |row, value| {
+            Tag::Compound(Compound::from([
+                ("Value".into(), Tag::Int(value)),
+                ("Row".into(), Tag::Int(row)),
+            ]))
+        };
+        assert_eq!(
+            copied,
+            Compound::from([
+                ("RotationMode".into(), entry(0, 1)),
+                ("Speed".into(), entry(0, 16)),
+                ("Settings".into(), entry(0, 30)),
+            ])
+        );
+        all(s, [0, 64, 90, 90]);
+        let mut lv = TestServer::level(s);
+        let pastes =
+            |lv: &ServerLevel<'_>, tag| clipboard_pastes_at(&*lv.host, level, pos, &|_| None, tag);
+        assert!(pastes(&lv, &copied));
+        // The mode is pasted first, which shows the bottom end's box: it takes its value too.
+        assert!(clipboard_read(&mut lv, player, pos, &copied));
+        assert_eq!(
+            servo_values(s, pos),
+            [Some(1), Some(-16), Some(30), Some(30)]
+        );
+        // Only what the clipboard holds, and nothing where no box takes it.
+        let ends = Compound::from([("Settings".into(), entry(0, 60))]);
+        all(s, [0, 64, 90, 90]);
+        assert!(clipboard_read(
+            &mut TestServer::level(s),
+            player,
+            pos,
+            &ends
+        ));
+        assert_eq!(
+            servo_values(s, pos),
+            [Some(0), Some(64), Some(60), Some(90)]
+        );
+        s.place(pos, SERVO_LOCKED);
+        let mut lv = TestServer::level(s);
+        assert!(!pastes(&lv, &ends));
+        assert!(!clipboard_read(&mut lv, player, pos, &ends));
+        // The client knows the mode the server told it.
+        assert!(clipboard_pastes_at(
+            &*lv.host,
+            level,
+            pos,
+            &|key| (key == "RotationMode").then_some(1),
+            &ends
+        ));
+    });
+}
+
+/// `ScrollValueRenderer` and `ValueSettingsClient` on a client that has only what it was sent.
+#[test]
+fn a_client_shows_each_setting_s_box_and_board() {
+    use super::super::board::{seen_of, values_from_server, values_of_from_server};
+    use super::super::values::{encode, keyed};
+    use crate::glue::interaction::hud::tests::TestClient;
+    isolated_assembly(
+        "glue::interaction::addon_settings::tests::a_client_shows_each_setting_s_box_and_board",
+        || {
+            let states = [(SERVO_FREE, 0), (SERVO_LOCKED, 1)];
+            let (mut s, world) = TestServer::with_extra_states(&[], &states, register_servo);
+            let pos = [2, 64, 2];
+            with_test_world(world, || {
+                super::super::board::reset();
+                let kind = *SERVO_KIND.get().unwrap();
+                s.with_entity(pos, SERVO_FREE, kind, Compound::new());
+                s.fake.join(3, 3);
+                let player = TestServer::level(&mut s).host.player(3).unwrap();
+                let client = TestClient {
+                    server: s,
+                    player,
+                    head: None,
+                    main_hand: None,
+                    target: None,
+                };
+                let [x, y, z] = pos;
+                let keys = |side| {
+                    client_boxes_on_side(&client, pos, side, false)
+                        .iter()
+                        .map(|b| (b.entry.key, b.turn))
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(keys(Dir::South), [(DATA_KEY, 0.0)]);
+                assert_eq!(keys(Dir::West), [("RotationMode", 0.0)]);
+                assert_eq!(keys(Dir::Up), [("MaxAngle", 90.0)]);
+                // The bottom end's box goes by the mode, which the server tells.
+                assert_eq!(keys(Dir::Down), []);
+                let tell = |key: &str, value| {
+                    values_of_from_server(&client, &keyed(key, &[x, y, z, value]));
+                };
+                tell("RotationMode", 1);
+                assert_eq!(keys(Dir::Down), [("MinAngle", 0.0)]);
+                tell("MinAngle", 45);
+                values_from_server(&client, &encode(&[x, y, z, -8]));
+                let known = |key| seen_of(&client, pos, key);
+                assert_eq!(
+                    ["RotationMode", DATA_KEY, "MaxAngle", "MinAngle"].map(known),
+                    [Some(1), Some(-8), None, Some(45)]
+                );
+                tell("MinAngle", 50);
+                assert_eq!(known("MinAngle"), Some(50));
+                assert_eq!(known("RotationMode"), Some(1));
+
+                // Each board is its own setting's.
+                let board = |key| board_entry(&client, pos, key).unwrap();
+                let (min, value) = board("MinAngle");
+                assert_eq!((min.title(&client), value), ("Min Angle".into(), 50));
+                assert_eq!((min.board().max, min.board().milestone), (180, 5));
+                assert_eq!(min.row(&client), Some("\u{b0}".into()));
+                // Its board reads -50°, its box 50.
+                assert_eq!(min.shown(&client, min.pick(value)), "-50\u{b0}");
+                assert_eq!(min.format(value), "50");
+                assert_eq!(board("MaxAngle").1, 90);
+                assert_eq!(board("RotationMode").1, 1);
+                assert_eq!(board("RotationMode").0.row(&client), None);
+                assert_eq!(board(DATA_KEY).0.row(&client), None);
+                assert!(board_entry(&client, pos, "Speed").is_none());
+
+                // A press goes on while it is on the box it began on.
+                let bottom = [2.5, 64.0, 2.5];
+                let on = |key| {
+                    let face = Dir::Down.offset();
+                    client_hits_key(&client, pos, face, bottom, false, key)
+                };
+                assert!(on("MinAngle") && !on("MaxAngle"));
+                let off = [2.1, 64.0, 2.1];
+                let face = Dir::Down.offset();
+                assert!(!client_hits_key(&client, pos, face, off, false, "MinAngle"));
+
+                // Another block's values are not this one's.
+                let mut client = client;
+                client.server.place(pos, "minecraft:air");
+                assert_eq!(seen_of(&client, pos, "MinAngle"), None);
+                super::super::board::reset();
+            });
+        },
+    );
+}
+
+/// Where two boxes lie over each other the first registered takes the click, a press stays with the
+/// box it began on, registering a key again keeps its place, and the type is every setting's.
+#[test]
+fn settings_are_replaced_by_key_in_their_order() {
+    isolated_assembly(
+        "glue::interaction::addon_settings::tests::settings_are_replaced_by_key_in_their_order",
+        || {
+            fn setup(r: &mut dyn Registrar) {
+                r.block_key("setprobe:two");
+                let kinds = ["setprobe:two", "setprobe:two_b"]
+                    .map(|id| r.block_entity_type(id).blocks(&["setprobe:two"]).build());
+                let spec = |label: &str, key: &str| {
+                    ScrollValueSpec::new(label, 0, 10, 0, 1).with_data_key(key)
+                };
+                for (kind, label, key) in [(0, "First", "A"), (0, "Second", "B"), (1, "Again", "A")]
+                {
+                    let spec = spec(label, key);
+                    register_scroll_value(r, "setprobe:two", &kinds[kind], spec).unwrap();
+                }
+                let label = |key| spec_of_key("setprobe:two", key).map(|s| s.label);
+                assert_eq!(label("A"), Some("Again".into()));
+                assert_eq!(label("B"), Some("Second".into()));
+                assert_eq!(spec_of("setprobe:two"), None);
+                assert_eq!(data_keys("setprobe:two"), ["A", "B"]);
+                assert_eq!(type_keys(&kinds[1]), ["A", "B"]);
+                assert!(type_keys(&kinds[0]).is_empty() && !has_type(&kinds[0]));
+                let refused = spec("C", "Speeds");
+                assert_eq!(
+                    register_scroll_value(r, "setprobe:two", &kinds[1], refused),
+                    Err(SettingsError::InvalidDataKey {
+                        key: "Speeds".into()
+                    })
+                );
+                let _ = SERVO_KIND.set(kinds[1]);
+            }
+            let (mut s, world) = TestServer::with_extra_states(&[], &[("setprobe:two", 0)], setup);
+            let pos = [2, 65, 2];
+            with_test_world(world, || {
+                let kind = *SERVO_KIND.get().unwrap();
+                s.with_entity(pos, "setprobe:two", kind, Compound::new());
+                let lv = TestServer::level(&mut s);
+                let hit = server_box_hit(&*lv.host, lv.level, pos, Dir::Up, false, None);
+                assert_eq!(hit, Some("A"));
+                assert_eq!(get_value(&*lv.host, lv.level, pos), None);
+            });
+        },
+    );
+}
+
+/// A panic drops the setting it is in, and leaves the block its others.
+#[test]
+fn a_panicking_setting_leaves_the_block_its_others() {
+    isolated_assembly(
+        "glue::interaction::addon_settings::tests::a_panicking_setting_leaves_the_block_its_others",
+        || {
+            fn setup(r: &mut dyn Registrar) {
+                r.block_key("setprobe:two");
+                let kind = (r.block_entity_type("setprobe:two"))
+                    .blocks(&["setprobe:two"])
+                    .build();
+                let _ = SERVO_KIND.set(kind);
+                let spec = |key: &str| ScrollValueSpec::new("A", 0, 10, 0, 1).with_data_key(key);
+                let bad = spec("A").with_active(|_| panic!("boom"));
+                for spec in [bad, spec("B"), spec(DATA_KEY)] {
+                    register_scroll_value(r, "setprobe:two", &kind, spec).unwrap();
+                }
+            }
+            let (mut s, world) = TestServer::with_extra_states(&[], &[("setprobe:two", 0)], setup);
+            let pos = [2, 65, 2];
+            with_test_world(world, || {
+                let kind = *SERVO_KIND.get().unwrap();
+                s.with_entity(pos, "setprobe:two", kind, Compound::new());
+                let lv = TestServer::level(&mut s);
+                let hit = server_box_hit(&*lv.host, lv.level, pos, Dir::Up, false, None);
+                assert_eq!(hit, Some("B"));
+                let get = |key| get_value_of(&*lv.host, lv.level, pos, key);
+                assert_eq!(["A", "B", DATA_KEY].map(get), [None, Some(0), Some(0)]);
             });
         },
     );

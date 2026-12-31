@@ -317,6 +317,27 @@ pub fn synced_keys(data: &Compound) -> Compound {
     crate::glue::contraptions::hinge::synced_keys(data)
 }
 
+/// What a hinge's own drawing needs on clients.
+pub mod client {
+    use crate::platform::{BlockEntityDrawContext, Compound};
+
+    /// `IBearingBlockEntity.getInterpolatedAngle`: the angle in degrees, in `(-180, 180]`, at
+    /// which Create draws the hinge's structure in the frame `draw` is of, about the axis of the
+    /// facing it was assembled with, as [`HingeState::angle`](super::HingeState::angle) measures
+    /// it. For a part that turns with the structure, as a bearing's top.
+    ///
+    /// Call it from the block entity's own `block_entity_submit` with the `data` it is given
+    /// (`event.entity.nbt()`). `None` when that data tells of no structure: nothing is
+    /// assembled, or the block entity sends an update tag of its own without
+    /// [`synced_keys`](super::synced_keys).
+    ///
+    /// The angle is of this frame only: what is drawn by it must not be kept
+    /// ([`crate::api::kinetics::client::keep`]) while there is one.
+    pub fn angle(data: &Compound, draw: &dyn BlockEntityDrawContext) -> Option<f32> {
+        crate::glue::contraptions::hinge::drawn_angle(data, draw)
+    }
+}
+
 /// Forgets the hinges registered, as a fresh game registration does.
 pub(crate) fn reset() {
     crate::glue::contraptions::hinge::reset_api();

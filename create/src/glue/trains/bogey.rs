@@ -20,6 +20,9 @@ pub(super) fn register(r: &mut dyn Registrar) {
         .build();
     super::bogeys::create_kind(kind);
     super::super::entity_data::attach(r, &kind);
+    for block in ["create:small_bogey", "create:large_bogey"] {
+        super::bogey_placed::attach(r, block);
+    }
     if let Err(e) = r.block_entity_part(&kind, Bogey) {
         crate::create_log!("[create] the bogey block entity's part was refused: {e:?}");
     }
@@ -38,6 +41,9 @@ pub(super) fn size(block: Block) -> Option<BogeySize> {
     }
 }
 
+/// `AbstractBogeyBlockEntity.createRenderBoundingBox`.
+pub(super) const BOUNDS: [f32; 6] = [-2.0, -2.0, -2.0, 3.0, 3.0, 3.0];
+
 struct Bogey;
 
 #[crate::platform::sunrise_part]
@@ -45,13 +51,12 @@ impl BlockPart for Bogey {}
 
 #[crate::platform::sunrise_part]
 impl BlockEntityPart for Bogey {
-    /// `AbstractBogeyBlockEntity.createRenderBoundingBox`.
     fn block_entity_render_bounding_box(
         &self,
         _host: &dyn ClientHost,
         event: &mut BlockEntityRenderBoundingBoxEvent<'_>,
     ) {
-        *event.bounds = [-2.0, -2.0, -2.0, 3.0, 3.0, 3.0];
+        *event.bounds = BOUNDS;
     }
 
     fn block_entity_submit(&self, host: &dyn ClientHost, event: &mut BlockEntitySubmitEvent<'_>) {
@@ -78,13 +83,18 @@ pub(super) fn draw(host: &dyn ClientHost, event: &mut crate::glue::Submit<'_>) {
 /// `BogeyStyle.render`): turned to its track, its anchor on the track below, its wheels at rest.
 fn placed(p: &mut dyn Parts, size: BogeySize, axis: Axis) {
     p.push();
+    to_anchor(p, axis);
+    parts(p, size, 0.0);
+    p.pop();
+}
+
+/// From a placed bogey's corner to its anchor on the track below, turned to its track.
+pub(super) fn to_anchor(p: &mut dyn Parts, axis: Axis) {
     p.translate([0.5; 3]);
     if axis == Axis::X {
         p.rotate_about([0.0, 1.0, 0.0], 90.0, [0.0; 3]);
     }
     p.translate([0.0, -1.5 - 1.0 / 128.0, 0.0]);
-    parts(p, size, 0.0);
-    p.pop();
 }
 
 /// How far along its scrolling sprite a large bogey's belt is with its wheels turned `angle`
