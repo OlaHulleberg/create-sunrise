@@ -447,6 +447,84 @@ fn a_hinge_assembles_its_storage_turns_smoothly_and_lands_quarter_turned() {
     );
 }
 
+/// What the hinge's part draws at its client `partial` of a tick on (its rotations), and the
+/// angle an addon is told for the same frame.
+fn drawn_turn(s: &TestServer, pos: [i32; 3], partial: f32) -> (Vec<String>, Option<f32>) {
+    let nbt = s.entity_data[&pos].clone();
+    let data = crate::platform::DetachedBlockEntityData::new("hgtest:hinge", &nbt);
+    let now = s.game_time as f64 + f64::from(partial);
+    let mut r = super::recorded::Recorder::new(s, 0, s.game_time, now).past(partial);
+    let told = hinge::client::angle(data.view().nbt(), &r);
+    let mut event = crate::glue::Submit {
+        pos,
+        block: HINGE,
+        state: s.state(HINGE_UP),
+        entity: data.view(),
+        draw: &mut r,
+        riding: None,
+    };
+    draw::submit_hinge(s, &mut event);
+    let lines = r.finish().lines();
+    let turns = lines.into_iter().filter(|l| l.starts_with("rotate"));
+    (turns.collect(), told)
+}
+
+/// `getInterpolatedAngle`: a hinge's own top turns with its structure, on its way, held at its
+/// target, stalled and landed.
+#[test]
+fn clients_are_told_the_angle_the_structure_is_drawn_at() {
+    run(
+        "clients_are_told_the_angle_the_structure_is_drawn_at",
+        0,
+        |s| {
+            let anchor = [8, 64, 8];
+            place_hinge(s, anchor, HINGE_UP, Compound::new());
+            s.place([8, 65, 8], STONE);
+            assert_eq!(drawn_turn(s, anchor, 0.0), (Vec::new(), None));
+            assert_eq!(assemble(s, anchor, Direction::Up), Ok(()));
+            assert_eq!(drawn_turn(s, anchor, 0.5).1, Some(0.0));
+            // 3 degrees a tick, then 6 the other way through half a turn.
+            for (target, rpm, ticks, there) in [(90.0, 10.0, 7, 21.0), (-170.0, 20.0, 40, -170.0)] {
+                assert_eq!(turn(s, anchor, target, rpm), Ok(()));
+                for _ in 0..ticks {
+                    tick(s);
+                    for partial in [0.0, 0.25, 0.75] {
+                        let (turns, told) = drawn_turn(s, anchor, partial);
+                        let told = told.expect("assembled");
+                        let [turned] = &turns[..] else {
+                            panic!("one turn: {turns:?}");
+                        };
+                        let at: f32 = turned.split(' ').nth(4).unwrap().parse().unwrap();
+                        let off = (at - told).rem_euclid(360.0);
+                        assert!(off.min(360.0 - off) < 1e-3, "{turned}: {told}");
+                        assert!(told > -180.0 && told <= 180.0, "{told}");
+                    }
+                    let now = drawn_turn(s, anchor, 0.0).1.unwrap();
+                    assert!((now - angle(s, anchor)).abs() < 1e-3);
+                }
+                assert!((angle(s, anchor) - there).abs() < 1e-3);
+            }
+            // Between two ticks it is between their angles.
+            assert_eq!(turn(s, anchor, 100.0, 10.0), Ok(()));
+            tick(s);
+            let at = |partial| drawn_turn(s, anchor, partial).1.unwrap();
+            assert!((at(0.5) - at(0.0) + 1.5).abs() < 1e-3);
+            // A key taken away, as clients read it, and a structure of no turning kind.
+            let mut data = s.entity_data[&anchor].clone();
+            let r = super::recorded::Recorder::new(s, 0, 0, 0.0);
+            assert!(hinge::client::angle(&data, &r).is_some());
+            if let Some(Tag::Compound(c)) = data.get_mut(&draw::KEY.into()) {
+                c.insert("Kind".into(), Tag::Int(1));
+            }
+            assert_eq!(hinge::client::angle(&data, &r), None);
+            data.insert(draw::KEY.into(), crate::glue::kinetics::absent());
+            assert_eq!(hinge::client::angle(&data, &r), None);
+            assert!(disassemble(s, anchor));
+            assert_eq!(drawn_turn(s, anchor, 0.0), (Vec::new(), None));
+        },
+    );
+}
+
 #[test]
 fn turns_go_the_short_way_retarget_from_where_they_stand_and_tell_clients_once() {
     run(

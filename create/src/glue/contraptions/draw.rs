@@ -833,19 +833,19 @@ fn axis_vector(i: i32) -> [f32; 3] {
 }
 
 fn parse(host: &dyn Host, c: &Compound) -> Option<Shape> {
-    let since = match c.get(&"Since".into()) {
-        Some(Tag::Long(t)) => *t as f64,
-        _ => 0.0,
-    };
+    let since = told_since(c);
     Some(match int(c, "Kind")? {
-        TURN => Shape::Turn {
-            blocks: drawn_blocks(host, c, ""),
-            axis: axis_vector(int(c, "Axis")?),
-            angle: get_float(c, "Angle").unwrap_or(0.0),
-            since,
-            rpm: get_float(c, "Rpm").unwrap_or(0.0),
-            limit: get_float(c, "Limit"),
-        },
+        TURN => {
+            let (angle, since, rpm, limit) = turn_told(c);
+            Shape::Turn {
+                blocks: drawn_blocks(host, c, ""),
+                axis: axis_vector(int(c, "Axis")?),
+                angle,
+                since,
+                rpm,
+                limit,
+            }
+        }
         GLIDE => Shape::Glide {
             blocks: drawn_blocks(host, c, ""),
             origin: vec3(ints(c, "Origin")).map(|v| v as f32),
@@ -2299,6 +2299,38 @@ fn turn_at(
     let turned = rate * (now - since) as f32;
     let held = limit.map(|l| turned.clamp(-l, l));
     (turned, held, (angle + held.unwrap_or(turned)) % 360.0)
+}
+
+/// The angle in degrees at which [`submit`] draws the turning structure that a block entity's
+/// `data` tells of at `now`. None when it tells of none.
+pub(super) fn told_angle(data: &Compound, now: f64) -> Option<f32> {
+    let Some(Tag::Compound(c)) = super::super::kinetics::synced(data, KEY) else {
+        return None;
+    };
+    if int(c, "Kind")? != TURN {
+        return None;
+    }
+    let (angle, since, rpm, limit) = turn_told(c);
+    Some(turn_at(angle, since, rpm * 0.3, limit, now).2)
+}
+
+/// How a turning structure stands by what is told of it, `c`: its angle, the game time it was at
+/// it, its speed in RPM and the degrees left to turn, if it stops.
+fn turn_told(c: &Compound) -> (f32, f64, f32, Option<f32>) {
+    (
+        get_float(c, "Angle").unwrap_or(0.0),
+        told_since(c),
+        get_float(c, "Rpm").unwrap_or(0.0),
+        get_float(c, "Limit"),
+    )
+}
+
+/// The game time what is told in `c` is from.
+fn told_since(c: &Compound) -> f64 {
+    match c.get(&"Since".into()) {
+        Some(Tag::Long(t)) => *t as f64,
+        _ => 0.0,
+    }
 }
 
 /// Where the structure `key` (a clock's minute hand as `hand` 1) is drawn at
