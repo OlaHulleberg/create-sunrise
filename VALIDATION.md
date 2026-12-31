@@ -27,11 +27,16 @@ styles, three of them in `create:standard`. "Server" is a dedicated server with 
 | A deployer holding the wrench | changes the style on every turn | not played |
 
 - **Found while playing:** clients were never sent a placed bogey's data, so two styles sharing a block looked the same. Fixed here, with a test.
-- **Differs from Create:** a deployer changes the style on each use, as its wait runs out; in Java its fake player's never does, so it would
-  do so once. The order is that of registration; Java's is a hash map's. A train of Create's own bogey drops data an addon's style left on it.
+- **Differs from Create:** a deployer changes the style on each use, as the wait doesn't hold it; in Java its fake player's never runs
+  out, so it would do so once. The order is that of registration; Java's is a hash map's. A train of Create's own bogey drops data an addon's style left on it.
 - **Tests:** twenty-one deliberate breaks each fail a test.
 
-Not played: a bogey changed while another player looks on, another dimension, upside-down bogeys (not ported).
+**After review** (branch `fix/bogey-wrench-left`): a click by a station's assembly track keeps the name of a style whose mod is gone; it wrote the block's default
+style over it, as Java does. Played in survival in single player and on a server with a joined client. In the same review, both modes: survival, adventure, the off
+hand, the Nether, deployers, trains, an addon written for 0.2.13 with its world; server only: a second player looking on, spawn protection. Create's own bogeys
+without an addon's style are as on main (single player), but that a station's click writes their style into their data, as in Java.
+
+Not played: a deployer on Create's own bogeys, claims by another mod, schematics, upside-down bogeys (not ported).
 
 ## Large ghosts, engines, many belts (branch `fix/speed-f2`), in game on Dev `814d486`
 

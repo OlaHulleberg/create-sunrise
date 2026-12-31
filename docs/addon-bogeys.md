@@ -131,6 +131,8 @@ nothing for it but register the styles:
 - **Waiting:** the wrench then waits a second. As in Java it does so whenever any mod registered a style, also when the
   group has no other: such a bogey ignores the wrench. That goes for Create's own bogeys too, which the wrench otherwise
   changes in size: with only styles of other groups registered, it no longer does.
+- **A deployer** with the wrench changes the style on every use, without that wait. (In Java it does so once: its
+  player's wait never runs out.)
 
 ```rust
 use create::api::trains::bogeys::{Size, Style, register_style};
@@ -266,7 +268,8 @@ From the release after `6.0.11-0.2.12`:
 - **Particles:** each bogey throws its own style's, by Create's rules: `contact` off the track, `smoke` as it lets off
   steam. `with_particles` names particles without options; they must exist, as the game refuses to load a mod that names
   an unknown one. From the release after `6.0.11-0.2.13`, `with_particle_options` takes ones with options:
-  `ParticleOptions::dust(r.particle_key("minecraft:dust"), [0.7, 0.2, 0.1], 1.0)`.
+  `let dust = ParticleOptions::dust(r.particle_key("minecraft:dust"), [0.7, 0.2, 0.1], 1.0);`, made before the call of
+  `register_style`, which borrows `r` too.
 - An unregistered style sounds and throws as the block's default style does.
 - **Coupling:** `with_coupling(up, out)` places the coupling's end `up` over the anchor and `out` toward the next
   carriage, tilting with the bogey. Create's bogeys have 7/32 and 1. Neither may be over `MAX_SPACING`.

@@ -211,7 +211,10 @@ pub(super) fn resize(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3])
         let line = Text::translate("create.bogey.style.no_other_sizes", Vec::new());
         super::action_bar(lv.host, player, line.with_style(red));
     }
-    let id = was.style.clone();
+    // The name of a style no mod registered stays, for when its mod is back.
+    let id = (was.data.as_ref())
+        .and_then(bogeys::style_in)
+        .unwrap_or_else(|| was.style.clone());
     give(lv, pos, was, (&id, block), &Compound::new());
     crate::glue::items::wrench::rotate_sound(lv, pos);
     true
@@ -677,6 +680,11 @@ mod tests {
                 red.color = Some("red".into());
                 let line = Text::translate("create.bogey.style.no_other_sizes", Vec::new());
                 assert_eq!(s.action_bars, [(PLAYER, line.with_style(red))]);
+                // One whose mod is gone has its block's default style's sizes, and keeps its name.
+                stand(s, WIDE, holding(data("mymod:gone", paint(5))));
+                assert!(resize(&mut s.level(), player, POS));
+                assert_eq!(standing_at(s), NARROW);
+                assert_eq!(s.entity_data[&POS], holding(data("mymod:gone", paint(5))));
                 // Create's own keeps what it holds.
                 stand(s, SMALL, holding(data(STANDARD_STYLE, paint(5))));
                 assert!(resize(&mut s.level(), player, POS));
