@@ -128,6 +128,7 @@ impl Hooks for Create {
         event: &mut crate::platform::AddSectionGeometryEvent<'_>,
     ) {
         (event.renderers).register(std::sync::Arc::new(glue::decor::GirderFinder));
+        (event.renderers).register(std::sync::Arc::new(glue::trains::curve_sections::Curves));
     }
 
     /// `AllBlocks.CONTROLLER_RAIL.color(..)`: the controller rail's middle in the redstone
