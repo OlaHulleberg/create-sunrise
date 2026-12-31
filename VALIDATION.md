@@ -62,7 +62,9 @@ A schematic's ghost shows a curve's end tracks but not the curve, on main too.
 
 Not played: thick fog. Create has no monorail, and a track can't be on a moving structure. An addon's track can't keep
 a renderer of its own (`acts_as_with` refuses `create:track`), so there was nothing to play. The speed was measured
-before curves outside the level and the packs above were cured; the rest was played before main's #1653 came in.
+before curves outside the level and the packs above were cured. With main's #1653 merged in, played once more: laying
+and breaking, two players, the packs and the train on a server; floor and top, material changes and breaking in single
+player.
 
 ## Worlds of Create for Java: what was still lost (branch `fix/java-contents-3`), in game on Dev `814d486`
 
