@@ -47,12 +47,23 @@ fn side(shape: &[Corner], axis: usize, at: f64, sign: f64) -> Vec<Corner> {
     out
 }
 
+/// Whether the texture coordinate `v` lies on its sprite, 0 to 1 but for a rounding.
+pub fn on_sprite(v: f64) -> bool {
+    (-1e-3..=1.001).contains(&v)
+}
+
+/// Whether a sprite whose texels have these `alphas` has to be blended: more than one in 64 is
+/// neither whole nor cut out. Create's track has a stray one, and many that are all but gone.
+pub fn see_through(alphas: impl ExactSizeIterator<Item = u8>) -> bool {
+    let all = alphas.len();
+    64 * alphas.filter(|a| (8..=247).contains(a)).count() > all
+}
+
 /// Hands `out` the parts of `quad` in each section it lies in. A quad with a corner that is no
 /// number, or further out than a world goes, has none.
 pub fn cut(quad: [Corner; 4], out: &mut impl FnMut(Part)) {
-    let fits = |c: &Corner| {
-        c.0.iter().all(|v| v.abs() < 3.2e7) && c.1.iter().all(|v| (-1e-3..=1.001).contains(v))
-    };
+    let fits =
+        |c: &Corner| c.0.iter().all(|v| v.abs() < 3.2e7) && c.1.iter().all(|&v| on_sprite(v));
     if !quad.iter().all(fits) {
         return;
     }
@@ -289,6 +300,21 @@ mod tests {
         let side = shade(&east, Lamps::Above);
         assert!((side - (0.4 + 0.6 * 0.2 * one)).abs() < 1e-9, "{side}");
         assert_eq!(shade(&[up[0]; 4], Lamps::Above), 1.0);
+    }
+
+    #[test]
+    fn a_stray_texel_makes_no_sprite_see_through() {
+        let with = |some: usize, alpha: u8| {
+            see_through((0..1024).map(|i| if i < some { alpha } else { 255 }))
+        };
+        assert!(!with(1, 127) && !with(712, 1) && !with(10, 254) && !with(512, 0));
+        assert!(with(17, 127) && with(1024, 40));
+    }
+
+    #[test]
+    fn a_texture_coordinate_past_the_sprite_isn_t_on_it() {
+        assert!(on_sprite(0.0) && on_sprite(1.0) && on_sprite(1.0005));
+        assert!(!on_sprite(1.5) && !on_sprite(-0.1) && !on_sprite(f64::NAN));
     }
 
     #[test]

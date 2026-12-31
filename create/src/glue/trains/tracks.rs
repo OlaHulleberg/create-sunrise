@@ -2916,7 +2916,8 @@ impl BlockEntityPart for TrackEntity {
             return;
         }
         let in_sections = event.riding.is_none() && super::curve_sections::holds(event.pos);
-        if in_sections && event.draw.crumbling_stage().is_none() {
+        let rests = in_sections && !super::curve_sections::handing_over(event.pos);
+        if rests && event.draw.crumbling_stage().is_none() {
             return;
         }
         let curves = saved::curves_of(event.entity.nbt().get(&CURVES.into()));

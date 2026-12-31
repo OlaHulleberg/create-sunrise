@@ -517,6 +517,10 @@ pub(in crate::glue) struct TestServer {
     pub(in crate::glue) closed: HashSet<[i32; 3]>,
     /// Cells whose block entity the host doesn't show ([`Self::pot`]).
     hidden_entities: HashSet<[i32; 3]>,
+    /// The sections its client was asked to build anew.
+    pub(in crate::glue) dirtied: Vec<[i32; 3]>,
+    /// The one face of every block's model.
+    pub(in crate::glue) face: TestFace,
     /// The block entities marked for their chunk's next save.
     pub(in crate::glue) set_changed: Vec<[i32; 3]>,
     /// The columns sent whole again.
@@ -797,6 +801,8 @@ impl TestServer {
             containers: HashSet::new(),
             closed: HashSet::new(),
             hidden_entities: HashSet::new(),
+            dirtied: Vec::new(),
+            face: TestFace::default(),
             set_changed: Vec::new(),
             resent: Vec::new(),
             keyed_names: false,
@@ -4061,6 +4067,10 @@ impl crate::platform::prelude::ClientViewClientHost for TestServer {
         false
     }
 
+    fn crosshair_target(&self) -> Option<crate::platform::CrosshairTarget> {
+        None
+    }
+
     fn camera(&self) -> Option<crate::platform::Camera> {
         Some(crate::platform::Camera {
             position: [0.0; 3],
@@ -4119,6 +4129,97 @@ impl crate::platform::prelude::PayloadsClientHost for TestServer {
         self.asked_to_send
             .extend(crate::glue::net::decode(&bytes.0));
         Err(crate::platform::PayloadSendError::Disconnected)
+    }
+}
+
+/// Its client's models all have this one face, on a sprite of the one alpha.
+pub(in crate::glue) struct TestFace {
+    pub(in crate::glue) uvs: [[f32; 2]; 4],
+    pub(in crate::glue) tint: i32,
+    pub(in crate::glue) alpha: u8,
+}
+
+impl Default for TestFace {
+    fn default() -> Self {
+        TestFace {
+            uvs: [[0.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0]],
+            tint: -1,
+            alpha: 255,
+        }
+    }
+}
+
+impl crate::platform::__private::game::BakedQuadSource for TestFace {
+    fn quad(&self, index: usize) -> Option<crate::platform::BakedQuad<'_>> {
+        const CORNERS: [[f32; 3]; 4] = [[0., 1., 0.], [0., 1., 1.], [1., 1., 1.], [1., 1., 0.]];
+        (index == 0).then(|| {
+            crate::platform::__private::built::baked_quad(
+                &CORNERS,
+                &self.uvs,
+                STONE,
+                crate::platform::Direction::Up,
+                None,
+                self.tint,
+                None,
+                true,
+                0,
+            )
+        })
+    }
+
+    fn len(&self) -> usize {
+        1
+    }
+}
+
+impl crate::platform::RenderAssets for TestServer {
+    fn block_state_models(
+        &self,
+        _: BlockState,
+    ) -> Result<crate::platform::BakedModelKeys<'_>, crate::platform::ModelError> {
+        Ok(crate::platform::__private::built::baked_model_keys(1, &[0]))
+    }
+
+    fn baked_model(
+        &self,
+        _: crate::platform::BakedModelKey,
+    ) -> Result<crate::platform::BakedModelView<'_>, crate::platform::ModelError> {
+        Ok(crate::platform::__private::built::baked_model_view(
+            true, None, &self.face,
+        ))
+    }
+
+    fn atlas_sprite_pixels(
+        &self,
+        _: crate::platform::SpriteRef,
+    ) -> Result<crate::platform::AtlasSpritePixels, crate::platform::AtlasSpriteError> {
+        let texels = [255, 255, 255, self.face.alpha].repeat(256);
+        Ok(crate::platform::__private::built::atlas_sprite_pixels(
+            16, 16, texels,
+        ))
+    }
+}
+
+impl crate::platform::prelude::ServicesClientHost for TestServer {
+    fn render_assets(&self) -> &dyn crate::platform::RenderAssets {
+        self
+    }
+}
+
+impl crate::platform::prelude::ClientRenderClientHost for TestServer {
+    fn set_section_dirty(&mut self, section: [i32; 3], _: bool) -> bool {
+        self.dirtied.push(section);
+        true
+    }
+
+    fn texture_sprites(&self, textures: &[&str]) -> Vec<Option<crate::platform::SpriteRef>> {
+        let sprite = crate::platform::SpriteRef {
+            array: 0,
+            layer: 0,
+            animated: false,
+            cutout: false,
+        };
+        vec![Some(sprite); textures.len()]
     }
 }
 

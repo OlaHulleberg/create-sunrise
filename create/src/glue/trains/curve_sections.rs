@@ -17,7 +17,6 @@ use create_engine::track_curves::Saved;
 use create_engine::track_render::Mat4;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
-use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 
@@ -71,16 +70,20 @@ struct Track {
     tag: Tag,
     /// None when its block entity draws them.
     held: Option<Vec<Held>>,
+    /// The ticks its block entity, which drew them till now, does so yet: the sections aren't
+    /// built at once.
+    handed: u8,
 }
+
+/// See [`Track::handed`].
+const HANDED: u8 = 20;
 
 thread_local! {
     static TRACKS: RefCell<HashMap<Pos, Track>> = RefCell::default();
     /// The sections to be built anew.
     static STALE: RefCell<HashSet<Pos>> = RefCell::default();
     static NEXT: Cell<u64> = const { Cell::new(0) };
-    /// The lowest section of the level and the one above its highest.
-    static HEIGHT: RefCell<Option<Range<i32>>> = const { RefCell::new(None) };
-    /// Whether each sprite has see-through texels.
+    /// Whether each sprite is see-through.
     static SEE_THROUGH: RefCell<HashMap<Arc<str>, bool>> = RefCell::default();
     /// The next track to be looked at ([`client_tick`]).
     static TURN: Cell<usize> = const { Cell::new(0) };
@@ -141,6 +144,7 @@ fn update(pos: Pos, tag: &Tag, bake: &mut dyn FnMut(&Saved) -> Result<Baked, Unf
         return;
     }
     let old = TRACKS.with_borrow_mut(|t| t.remove(&pos));
+    let handed = (old.as_ref()).map_or(0, |t| if t.held.is_none() { HANDED } else { t.handed });
     let mut old = old.and_then(|t| t.held).unwrap_or_default();
     let mut held = Some(Vec::new());
     let mut came = Vec::new();
@@ -180,7 +184,8 @@ fn update(pos: Pos, tag: &Tag, bake: &mut dyn FnMut(&Saved) -> Result<Baked, Unf
         });
     }
     let tag = tag.clone();
-    TRACKS.with_borrow_mut(|t| t.insert(pos, Track { tag, held }));
+    let track = Track { tag, held, handed };
+    TRACKS.with_borrow_mut(|t| t.insert(pos, track));
 }
 
 fn take_out(gone: Vec<Held>) {
@@ -214,6 +219,11 @@ pub(in crate::glue) fn holds(pos: Pos) -> bool {
     TRACKS.with_borrow(|t| t.get(&pos).is_some_and(|t| t.held.is_some()))
 }
 
+/// Whether the block entity at `pos` draws its curves yet, though the sections have them.
+pub(super) fn handing_over(pos: Pos) -> bool {
+    TRACKS.with_borrow(|t| t.get(&pos).is_some_and(|t| t.handed > 0))
+}
+
 /// Gives `each` the far ends of the curves of the track at `pos`, if the sections have them.
 pub(super) fn far_ends(pos: Pos, each: &mut dyn FnMut(Pos)) -> bool {
     TRACKS.with_borrow(|t| {
@@ -227,6 +237,8 @@ pub(super) fn far_ends(pos: Pos, each: &mut dyn FnMut(Pos)) -> bool {
 /// curves changed.
 pub(super) fn client_tick(host: &mut dyn ClientHost) {
     compare(&*host);
+    TRACKS
+        .with_borrow_mut(|t| (t.values_mut()).for_each(|t| t.handed = t.handed.saturating_sub(1)));
     for at in STALE.take() {
         host.set_section_dirty(at, false);
     }
@@ -283,7 +295,6 @@ pub(super) fn models_baked(host: &dyn ClientHost) {
 pub(super) fn reset() {
     TRACKS.take();
     STALE.take();
-    HEIGHT.take();
     change(HashMap::clear);
 }
 
@@ -308,8 +319,7 @@ fn bake(
             return;
         }
         if !models.iter().any(|(s, _)| *s == state) {
-            let own = track.iter().chain(&girders).any(|b| *b == Some(state));
-            let Some(faces) = model(host, state, own) else {
+            let Some(faces) = model(host, state) else {
                 fits = false;
                 return;
             };
@@ -319,7 +329,7 @@ fn bake(
             lay(origin, faces, m, &mut out);
         }
     });
-    if fits && out.keys().all(|at| in_level(host, origin, at[1])) {
+    if fits && out.keys().all(|at| in_level(host, at[1])) {
         Ok(out)
     } else {
         Err(Unfit)
@@ -334,9 +344,9 @@ struct ModelFace {
     emission: u8,
 }
 
-/// The faces of `state`'s model, unless they are not all solid ones without a tint, or there are
-/// several models to pick from. Create's `own` are solid, but for a stray texel.
-fn model(host: &dyn ClientHost, state: BlockState, own: bool) -> Option<Vec<ModelFace>> {
+/// The faces of `state`'s model, unless they are not all solid ones without a tint and within their
+/// sprite, or there are several models to pick from.
+fn model(host: &dyn ClientHost, state: BlockState) -> Option<Vec<ModelFace>> {
     let assets = host.render_assets();
     let keys = assets.block_state_models(state).ok()?;
     let mut keys = keys.iter();
@@ -350,7 +360,9 @@ fn model(host: &dyn ClientHost, state: BlockState, own: bool) -> Option<Vec<Mode
         .map(|q| {
             let sprite: Arc<str> = q.sprite.into();
             let argb = q.baked_argb.unwrap_or(u32::MAX);
-            if q.tint_index >= 0 || argb >> 24 != 0xFF || (!own && see_through(host, &sprite)) {
+            let past = |&v: &f32| !section_cut::on_sprite(v.into());
+            let blended = argb >> 24 != 0xFF || see_through(host, &sprite);
+            if q.tint_index >= 0 || blended || q.uvs.iter().flatten().any(past) {
                 return None;
             }
             Some(ModelFace {
@@ -367,7 +379,7 @@ fn model(host: &dyn ClientHost, state: BlockState, own: bool) -> Option<Vec<Mode
     faces.filter(|f| !f.is_empty())
 }
 
-/// Whether `sprite` has texels neither whole nor cut out; one the atlas lacks counts as such.
+/// [`section_cut::see_through`] of `sprite`; one the atlas lacks counts as such.
 fn see_through(host: &dyn ClientHost, sprite: &Arc<str>) -> bool {
     if let Some(known) = SEE_THROUGH.with_borrow(|s| s.get(sprite).copied()) {
         return known;
@@ -380,24 +392,16 @@ fn see_through(host: &dyn ClientHost, sprite: &Arc<str>) -> bool {
     let pixels = at.and_then(|at| host.render_assets().atlas_sprite_pixels(at).ok());
     let found = pixels.is_none_or(|p| {
         let (texels, _) = p.rgba.as_chunks::<4>();
-        texels.iter().any(|t| !matches!(t[3], 0 | 255))
+        section_cut::see_through(texels.iter().map(|t| t[3]))
     });
     SEE_THROUGH.with_borrow_mut(|s| s.insert(sprite.clone(), found));
     found
 }
 
-fn in_level(host: &dyn ClientHost, origin: Pos, section: i32) -> bool {
-    let known = HEIGHT.with_borrow_mut(|h| {
-        if h.is_none() {
-            *h = host
-                .level(host.dimension())
-                .and_then(|l| l.chunk_ref(host, [origin[0] >> 4, origin[2] >> 4]))
-                .and_then(|c| c.snapshot(host))
-                .map(|s| s.min_y() >> 4..(s.min_y() + s.height()) >> 4);
-        }
-        h.clone()
-    });
-    known.is_none_or(|h| h.contains(&section))
+fn in_level(host: &dyn ClientHost, section: i32) -> bool {
+    let level = host.level(host.dimension());
+    (level.and_then(|l| l.height(host)))
+        .is_none_or(|(low, height)| (low >> 4..(low + height) >> 4).contains(&section))
 }
 
 /// Adds a model's `faces`, put where `m` has them from `origin`, to the sections they lie in.
@@ -446,6 +450,7 @@ pub(in crate::glue) fn hold(pos: Pos) {
     let track = Track {
         tag: Tag::Byte(0),
         held: Some(Vec::new()),
+        handed: 0,
     };
     TRACKS.with_borrow_mut(|t| t.insert(pos, track));
 }
@@ -453,7 +458,23 @@ pub(in crate::glue) fn hold(pos: Pos) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::glue::kinetics::TYPE;
+    use crate::glue::subsystem::Subsystem as _;
+    use crate::glue::trains::railway::Trains;
     use crate::glue::trains::saved::curves_to_nbt;
+    use crate::glue::trains::test_server::{
+        AIR, MIN_Y, STONE, TOP_Y, TRACK_XO_TURN, TestFace, TestServer, isolated_assembly,
+    };
+    use crate::glue::world::with_test_world;
+    use crate::platform::__private::game::RegistrationContextNew as _;
+    use crate::platform::__private::{block_entity_type_key, resolve_block_entity_types};
+    use crate::platform::{
+        BlockAndTintGetter, BlockEntityClientReadAccess, BlockEntityClientReadScope,
+        BlockEntityDataSource, BlockEntityDrawContext, BlockEntityReadView, BlockEntityTypeKey,
+        Compound, DetachedBlockEntityData, LevelHost as _, RegistrationContext,
+        SectionGeometryRegistry, dispatch_add_section_geometry,
+        dispatch_block_entity_data_received, dispatch_block_entity_submit,
+    };
 
     const POS: Pos = [15, 64, 0];
 
@@ -550,6 +571,344 @@ mod tests {
         assert_eq!(ends(), None);
         // It isn't tried again and again.
         assert_eq!(came(&[[30, 64, 5], [5, 64, 30]], false), 0);
+        // Until the sections are built, the track draws what it drew.
+        assert!(!handing_over(POS));
+        came(&[[30, 64, 5]], true);
+        assert!(holds(POS) && handing_over(POS));
+        came(&[[30, 64, 5], [5, 64, 30]], true);
+        assert!(handing_over(POS));
+    }
+
+    /// Runs `run` with a client that has Create's track.
+    fn client(test: &str, run: impl FnOnce(&mut TestServer)) {
+        let test = format!("glue::trains::curve_sections::tests::{test}");
+        isolated_assembly(&test, || {
+            let pieces = [
+                ("create:part_track_tie[facing=south]", 0),
+                ("create:part_track_segment_left[facing=south]", 0),
+                ("create:part_track_segment_right[facing=south]", 0),
+            ];
+            let (mut s, world) = TestServer::with_create(&pieces, &[]);
+            resolve_block_entity_types([TYPE], |_| Some(())).unwrap();
+            with_test_world(world, || run(&mut s));
+        });
+    }
+
+    /// The data of a track at `from` with a level turn of `by` blocks.
+    fn turn(from: Pos, by: i32) -> Compound {
+        let [x, y, z] = from.map(f64::from);
+        let d = f64::from(by);
+        let ends = [
+            from[0],
+            from[1],
+            from[2],
+            from[0] + by,
+            from[1],
+            from[2] + by,
+        ];
+        #[rustfmt::skip]
+        let numbers = [
+            x + 1.0, y, z + 0.5, x + d + 0.5, y, z + d,
+            1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0,
+        ];
+        let curves = curves_to_nbt(&[Saved::from_numbers(ends, numbers)]);
+        Compound::from([(tracks::CURVES.into(), curves)])
+    }
+
+    /// The track at a place, whose data the server sent.
+    struct Sent<'a>(&'a TestServer, Pos, &'a Compound);
+
+    impl BlockEntityClientReadAccess for Sent<'_> {
+        fn route_kind(&self) -> Option<&str> {
+            Some(TYPE)
+        }
+
+        fn route_kind_key(&self) -> Option<BlockEntityTypeKey> {
+            block_entity_type_key(TYPE)
+        }
+
+        fn with_view(&self, f: &mut dyn FnMut(BlockEntityReadView<'_>)) {
+            let entity = self.0.level_view().block_entity(self.1).unwrap();
+            let data = DetachedBlockEntityData::new(TYPE, self.2);
+            f(BlockEntityReadView::new(
+                entity,
+                self.0.blocks[&self.1],
+                &data,
+            ));
+        }
+
+        fn host(&self) -> &dyn ClientHost {
+            self.0
+        }
+    }
+
+    /// The track at `pos` comes with `data`.
+    fn send(s: &mut TestServer, pos: Pos, data: &Compound) {
+        s.place(pos, TRACK_XO_TURN);
+        s.stand_entity(pos);
+        s.set_entity_data(pos, data.clone());
+        let sent = Sent(s, pos, data);
+        let subject = BlockEntityClientReadScope::new(&sent);
+        let source = BlockEntityDataSource::UpdatePacket;
+        dispatch_block_entity_data_received(subject, source, data);
+    }
+
+    #[test]
+    fn a_curve_that_comes_changes_or_goes_has_its_sections_built() {
+        client(
+            "a_curve_that_comes_changes_or_goes_has_its_sections_built",
+            |s| {
+                let tick = |s: &mut TestServer| {
+                    s.dirtied.clear();
+                    client_tick(s);
+                    s.dirtied.sort_unstable();
+                    (
+                        drawn().iter().map(|(at, _)| *at).collect::<Vec<_>>(),
+                        ends(),
+                    )
+                };
+                send(s, POS, &turn(POS, 8));
+                let (near, to) = tick(s);
+                assert!(near.contains(&EAST));
+                assert_eq!((to, &s.dirtied), (Some(vec![[23, 64, 8]]), &near));
+                tick(s);
+                assert!(s.dirtied.is_empty());
+
+                // No word of these reaches it.
+                s.set_entity_data(POS, turn(POS, 20));
+                let (_, to) = tick(s);
+                assert_eq!(to, Some(vec![[35, 64, 20]]));
+                assert!(near.iter().all(|at| s.dirtied.contains(at)));
+                s.set_entity_data(POS, Compound::new());
+                assert_eq!(tick(s), (vec![], None));
+                send(s, POS, &turn(POS, 8));
+                s.place(POS, STONE);
+                assert_eq!(tick(s), (vec![], None));
+            },
+        );
+    }
+
+    #[test]
+    fn a_curve_that_sections_would_show_wrongly_is_left_to_its_track() {
+        client(
+            "a_curve_that_sections_would_show_wrongly_is_left_to_its_track",
+            |s| {
+                send(s, POS, &turn(POS, 8));
+                assert!(holds(POS));
+                let shown = |s: &mut TestServer, face| {
+                    s.face = face;
+                    models_baked(s);
+                    holds(POS)
+                };
+                let whole = TestFace::default;
+                assert!(!shown(s, TestFace { tint: 0, ..whole() }));
+                assert!(shown(s, whole()));
+                assert!(!shown(
+                    s,
+                    TestFace {
+                        alpha: 110,
+                        ..whole()
+                    }
+                ));
+                assert!(shown(
+                    s,
+                    TestFace {
+                        alpha: 0,
+                        ..whole()
+                    }
+                ));
+                let past = whole().uvs.map(|uv| uv.map(|v| v * 1.5));
+                assert!(!shown(
+                    s,
+                    TestFace {
+                        uvs: past,
+                        ..whole()
+                    }
+                ));
+                assert!(shown(s, whole()));
+
+                for (y, inside) in [
+                    (MIN_Y - 2, false),
+                    (MIN_Y, true),
+                    (TOP_Y - 1, true),
+                    (TOP_Y + 1, false),
+                ] {
+                    let at = [0, y, 0];
+                    send(s, at, &turn(at, 8));
+                    assert_eq!(holds(at), inside, "at {y}");
+                }
+            },
+        );
+    }
+
+    /// Counts what a block entity draws; its block has the crack `.2`.
+    #[derive(Default)]
+    struct Draws(usize, usize, Option<u8>);
+
+    impl BlockEntityDrawContext for Draws {
+        fn push(&mut self) {}
+        fn pop(&mut self) {}
+        fn translate(&mut self, _: [f32; 3]) {}
+        fn rotate_about(&mut self, _: [f32; 3], _: f32, _: [f32; 3]) {}
+        fn scale(&mut self, _: [f32; 3]) {}
+        fn level_light(&mut self) {}
+        fn crumbling(&mut self, _: bool) {}
+        fn crumbling_stage(&self) -> Option<u8> {
+            self.2
+        }
+        fn block(&mut self, _: BlockState) -> bool {
+            self.0 += 1;
+            true
+        }
+        fn keep(&mut self) {
+            self.1 += 1;
+        }
+    }
+
+    #[test]
+    fn a_track_draws_only_what_the_sections_don_t_show() {
+        client("a_track_draws_only_what_the_sections_don_t_show", |s| {
+            let data = turn(POS, 8);
+            // Whether the track draws its curve, and whether that is kept.
+            let submit = |s: &TestServer, crack| {
+                let mut draws = Draws(0, 0, crack);
+                let entity = DetachedBlockEntityData::new(TYPE, &data);
+                let state = s.blocks[&POS];
+                dispatch_block_entity_submit(
+                    s,
+                    POS,
+                    "create:track",
+                    state,
+                    entity.view(),
+                    &mut draws,
+                );
+                (draws.0 > 0, draws.1 > 0)
+            };
+            send(s, POS, &data);
+            assert_eq!(submit(s, None), (false, false));
+            assert_eq!(submit(s, Some(3)), (true, false));
+
+            let other = turn(POS, 9);
+            s.face.tint = 0;
+            send(s, POS, &other);
+            assert_eq!(submit(s, None), (true, true));
+            // The sections have it again, but aren't built yet.
+            s.face.tint = -1;
+            send(s, POS, &data);
+            for _ in 0..HANDED {
+                assert_eq!(submit(s, None), (true, false));
+                client_tick(s);
+            }
+            assert_eq!(submit(s, None), (false, false));
+        });
+    }
+
+    /// A section being built in a level lit by `sky`, whose lower faces have the brightness `down`.
+    struct Building {
+        air: BlockState,
+        sky: i32,
+        down: f32,
+        quads: Vec<SectionQuad>,
+    }
+
+    impl BlockAndTintGetter for Building {
+        fn block_state(&self, _: Pos) -> BlockState {
+            self.air
+        }
+        fn fluid_state(&self, _: Pos) -> Option<crate::platform::FluidState> {
+            None
+        }
+        fn brightness(&self, layer: LightLayer, pos: Pos) -> i32 {
+            assert_eq!(pos, POS);
+            if layer == LightLayer::Sky {
+                self.sky
+            } else {
+                0
+            }
+        }
+        fn raw_brightness(&self, _: Pos, _: i32) -> i32 {
+            self.sky
+        }
+        fn can_see_sky(&self, _: Pos) -> bool {
+            true
+        }
+        fn shade(&self, _: Direction) -> f32 {
+            self.down
+        }
+        fn block_tint(&self, _: Pos, _: crate::platform::ColorResolver) -> u32 {
+            u32::MAX
+        }
+        fn min_y(&self) -> i32 {
+            MIN_Y
+        }
+        fn height(&self) -> i32 {
+            TOP_Y + 1 - MIN_Y
+        }
+    }
+
+    impl SectionGeometryContext for Building {
+        fn level(&self) -> &dyn BlockAndTintGetter {
+            self
+        }
+        fn add(&mut self, _: &str, quad: SectionQuad) -> bool {
+            self.quads.push(quad);
+            true
+        }
+        fn remaining(&self) -> u32 {
+            1
+        }
+    }
+
+    #[test]
+    fn a_section_is_built_with_its_curves_in_the_light_of_the_moment() {
+        client(
+            "a_section_is_built_with_its_curves_in_the_light_of_the_moment",
+            |s| {
+                let tag = curves_to_nbt(&[curve([30, 64, 5])]);
+                update(POS, &tag, &mut |_| {
+                    let face = Face {
+                        sprite: STONE.into(),
+                        quad: SectionQuad {
+                            positions: [[0.0; 3]; 4],
+                            uvs: [[0.0; 2]; 4],
+                            color: 1,
+                            light: [3; 2],
+                            translucent: false,
+                        },
+                        nether: 2,
+                    };
+                    let piece = Piece {
+                        lit_at: POS,
+                        faces: vec![face],
+                    };
+                    Ok([(NEAR, vec![piece])].into())
+                });
+                let mut all = SectionGeometryRegistry::default();
+                dispatch_add_section_geometry(&RegistrationContext::new(), |l| {
+                    all.register_listener(l)
+                });
+                let all = all.into_renderers();
+                let build = |section: Pos, sky, down| {
+                    let quads = Vec::new();
+                    let air = s.state(AIR);
+                    let mut context = Building {
+                        air,
+                        sky,
+                        down,
+                        quads,
+                    };
+                    for renderer in &all {
+                        renderer.add(section.map(|v| v << 4), &mut context);
+                    }
+                    (context.quads.iter())
+                        .map(|q| (q.color, q.light))
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(build(NEAR, 15, 0.5), [(1, [15, 3])]);
+                assert_eq!(build(NEAR, 2, 0.9), [(2, [3, 3])]);
+                assert_eq!(build(EAST, 15, 0.5), []);
+            },
+        );
     }
 
     #[test]
@@ -558,13 +917,13 @@ mod tests {
         reset();
         came(&[[30, 64, 5]], true);
         stale();
-        chunk_unloaded([1, 0]);
+        Trains.client_chunk_unload([1, 0]);
         assert_eq!(drawn(), [(NEAR, 1), (EAST, 1)]);
-        chunk_unloaded([0, 0]);
+        Trains.client_chunk_unload([0, 0]);
         assert_eq!((stale(), drawn()), (vec![NEAR, EAST], vec![]));
 
         came(&[[30, 64, 5]], true);
-        reset();
+        Trains.client_reset();
         assert_eq!((stale(), drawn()), (vec![], vec![]));
     }
 
