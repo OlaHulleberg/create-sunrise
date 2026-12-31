@@ -113,7 +113,7 @@ as in Create.
 | --- | --- | --- |
 | A station broken by hand (survival and creative), taken with the wrench or replaced by a command, and put back beside a standing train | has the train at once and takes it apart | idle: no train, flag down, comparator off |
 | The same by `/clone` away and back | still has it | no train |
-| A station broken 70 blocks before its train gets there | the train gives up at once and rolls out | it drives on to where the station was, creeps on, gives up 10 blocks past it and asks its schedule again |
+| A station broken 70 blocks before its train gets there | the train gives up at once and rolls out | it drives on to where the station was, creeps on, gives up 10 blocks past it and asks its schedule again. Further off (288 blocks played) it looks for its way again first, and arrives if a station of that name is back |
 | The same with a new station at that place | no arrival | no arrival, the train passes it |
 | The track under a station taken out and laid again | the train is there again | the same |
 | A structure moving the block a station is glued to | the station stays | the same (`BlockMovementChecks`: stations don't move) |
@@ -123,6 +123,8 @@ as in Create.
   the screen and comes apart. Played for a standing train, one that arrived by schedule, one that drove past and one stopped at the end of the track 3 blocks
   on, each in both modes. The new station has to face the way the train comes, as in Create. A train past the
   place comes by itself when a station with the name its schedule asks for is on its way.
+- **Signals and trains past the place:** on those 10 blocks the train looks at no signal, as in Create (`Navigation.tick` clamps its scan to the distance left). A signal held
+  red 5 blocks past it is passed, and a train standing behind one is run into at 1/32 blocks a tick: both derail and the standing one no longer comes apart (single player and server). Main stops short of it.
 - **A display board** still names the station while its train drives on (picture). A station's failed assembly goes with it (test only).
 - **A world of 0.2.13**, single player and server: a train standing at its station, one at a station put back, one whose station is gone and two under way open here
   and go on, open in 0.2.13 again and here once more. One without its station stands at none; one put back in 0.2.13 keeps its train.
@@ -139,7 +141,7 @@ as in Create.
   plays where the structure is at that moment. No sound device here: nobody listened.
 - **Tests:** six new and one extended fail without their part of the change; another new one keeps the train when only the track goes.
 
-Not played: another dimension, several players, computers on stations, signals and junctions past a station that went, and the message to the
+Not played: another dimension, several players, computers on stations, junctions past a station that went, and the message to the
 train's owner that no station has the name (test only).
 
 ## Trains on very close wheels (branch `fix/close-wheels`, #1266), in game on Dev `814d486`

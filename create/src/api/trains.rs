@@ -144,7 +144,7 @@ pub struct Train {
     /// The station it stands at (`getCurrentStation`), `None` when off the track or crashed.
     pub station: Option<Station>,
     /// The station it is driving to (`navigation.destination`), `None` when off the track or
-    /// crashed.
+    /// crashed, and once that station is gone, though the train drives on to where it was.
     pub destination: Option<Station>,
 }
 
@@ -2747,6 +2747,16 @@ mod tests {
 
             assert_eq!(missing.station, None);
             assert_eq!(missing.destination, None);
+
+            // Its station went and another was put there: it drives on, bound for neither.
+            let bound_for_beta = || trains().unwrap()[2].destination.is_some();
+            with_world(|w| w.railway.trains[2].train.bound = true);
+            assert!(bound_for_beta());
+            with_world(|w| {
+                let nav = w.railway.trains[2].train.nav.as_mut().unwrap();
+                nav.gone = Some("Beta".into());
+            });
+            assert!(!bound_for_beta());
         });
     }
 
