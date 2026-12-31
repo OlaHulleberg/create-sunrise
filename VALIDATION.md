@@ -19,23 +19,27 @@ beside it with the same scripts.
 | --- | --- | --- | --- |
 | Two curves, one with girders, in the ghost | only the tracks at their ends | all there | all there |
 | The ghost turned three ways, mirrored two, turned and mirrored two | no curves | each lies where it should | the same |
-| Turned and mirrored, then printed by a schematicannon | as main | the print lies on the ghost; same curves, girders and material | the same |
+| Turned and mirrored, then printed by a schematicannon | the print is right, its ghost had no curves | the print lies on the ghost; same curves, girders and material | the same |
 | Tracks and girders laid by hand | 14 a curve, 24 girders | the same | the same |
-| A schematic that cuts a curve off, one whose curve ends far away, one with bad data, one of 2000 curves, one of Create's own | game goes on | the same, curves drawn whole where the schematic has their start | the same |
+| Printed in part (2 and 4 blocks stand, the cannon taken away), then the rest by another | no curves in the ghost | the ghost's curves stay whole; the finished print has the same 37 blocks and curves as the build | the same |
+| A schematic that cuts a curve off; one of Create's own, with places as before 1.20.5 | no curves | drawn whole past the edge; all there | the same |
+| One that has only a curve's far end; one of 2000 curves on a track, over the limit for data | the tracks alone | the tracks alone | the same |
+| One with bad data | game goes on | what can be read of its curves is drawn, the game goes on | the same |
 | Brackets of a girder at a wall or a block, in the ghost and on a moving structure | none | as in the world: standing, moving and set down | as single player |
-| A station's flag, the marks of observers and signals, for one on a straight track | none in the ghost | as in the world | - |
+| A station's flag, the marks of observers and signals, for one on a straight track | none in the ghost | as in the world | the same |
 | 99 kinds of blocks in the ghost, beside those in the world | an encased cog's casing stretched, no shaft on a flywheel, a smouldering burner lit | as in the world but for what is left out below | the same |
 | The same 99 lifted by a piston (those Create lets move) | no shaft on a flywheel | as in the world | the same |
 | Belts laid in all four directions, printed, three diamonds put on each | off the same end | off the same end | off the same end |
 
-- **Cost** (single player, machine not idle, load about 5): 0.6 to 0.7 ms a frame with 0, 40 or 256 curves in the ghost.
-  With 50,000 blocks around them the first build takes 155, 147 and 200 ms, once; new light every half second 0.5, 0.5
-  and 0.7 ms, 3.7 ms at worst.
+- **Cost** (single player, machine not idle, load 6 to 7): 0.6 to 1.0 ms a frame with 0, 40 or 256 curves in the ghost,
+  0.5 without a ghost. With 50,000 blocks around them the first build takes 148, 158 and 184 ms, once; new light every
+  half second 0.5, 0.8 and 0.8 ms, 4.0 ms at worst.
 - **Belts:** a belt laid to the east is printed as `facing=west` with its ends the other way round. Create's
   `LaunchedItem.ForBelt` does the same, and it runs the same way. Nothing was changed; a test holds it now.
 - **Tests:** the curve's place and turn, the brackets, the marks and their turn, the flywheel's shaft, the burner and the
   old curve entries each have a test that fails without the change. The encased cog's casing is checked in game only, and
   the belt's test passes on main too.
+- **On main too:** a full block of the ghost turns black once the same block stands in its place. Not changed here.
 - **Left:** a ghost shows no items, fluids and texts, no controller on a lectern, and the marks of a pick on a curve
   only as the station's flag. A structure can't carry tracks or stations, as in Create.
 - **From #1561's list of what wasn't played:** a steam engine with a stressometer and goggles, a cannon printing over a
