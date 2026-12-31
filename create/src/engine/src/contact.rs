@@ -1435,9 +1435,8 @@ pub fn take_over(
     };
     let beside = [x - GAP, y, z - GAP, to_x + GAP, y, to_z + GAP];
     let on = s.keeps(beside)
-        && (train.iter().any(|next| floor(next, GAP, GAP))
-            || body.walks
-                && (floor(s, 0.0, STEP) || s.climbs_at(add(body.position, ahead))));
+        && (train.iter().any(|next| floor(next, CREST, GAP))
+            || body.walks && (floor(s, 0.0, STEP) || s.climbs_at(add(body.position, ahead))));
     if on && !took {
         body.shift(sweep(body.bounds, way));
         if rise > 0.0 {
@@ -1665,6 +1664,10 @@ const STILL: f64 = 1.0e-5;
 /// The widest gap a walker is taken along over: a block, as far as they get before they are deeper
 /// than a step.
 const GAP: f64 = 1.0;
+
+/// How far off the next carriage's end is at most over the crest of a slope, where the tops of the two
+/// lean apart.
+const CREST: f64 = 1.5;
 
 /// How far down a step on their own carriage is at most.
 const STEP: f64 = 2.0;
@@ -4462,7 +4465,10 @@ mod tests {
             }
             if let Some(car) = was {
                 let (s, took) = (carriage(t, car), takes.is_some());
-                let others: Vec<_> = (0..3).filter(|c| *c != car).map(|c| carriage(t, c)).collect();
+                let others: Vec<_> = (0..3)
+                    .filter(|c| *c != car)
+                    .map(|c| carriage(t, c))
+                    .collect();
                 let left = at(t, car);
                 if took && s.keeps(b.bounds)
                     || held.is_none()
@@ -4486,6 +4492,30 @@ mod tests {
         let near = |car: &usize| (place(*car) - 3.0).abs();
         let car = (0..3).min_by(|a, c| near(a).total_cmp(&near(c))).unwrap();
         place(car) + 9.0 * car as f64 - (x + walked + 9.0 * on as f64)
+    }
+
+    #[test]
+    fn a_carriage_takes_who_is_over_the_gap_on_the_crest_of_a_slope() {
+        let boxes = [[-1.5, 0.5, -1.5, 6.5, 1.5, 1.5]];
+        let stands = |at: V, turn: f64| {
+            let (sin, cos) = (turn.to_radians() / 2.0).sin_cos();
+            (at, [0.0, 0.0, sin, cos])
+        };
+        let carriage = |(at, rotation)| Structure {
+            boxes: &boxes,
+            at,
+            rotation,
+            before: (at, rotation),
+            shift: [0.0; 3],
+            surface: &plain,
+        };
+        let from = stands([10.13, -0.21, 0.0], -23.53);
+        let s = carriage(stands([9.43, -0.12, 0.0], -20.04));
+        let ahead = carriage(stands([0.0, 0.0, 0.0], 0.0));
+        let mut b = Walker::at([8.655, 1.958, 0.0]).body;
+        b.moved = [-0.1, 0.2, 0.0];
+        let took = take_over(&s, &mut b, from, false, 0.2, Some(&[ahead]), &mut |_, d| d);
+        assert!(took && b.position[0] < 8.0, "{:?}", b.position);
     }
 
     #[test]
@@ -4547,7 +4577,8 @@ mod tests {
         assert!(!taken(-7.0, -0.6, true, -0.08, goes), "is under it");
         assert!(!taken(-7.9, 0.4, true, -0.08, goes), "is too far");
         assert!(!taken(-7.0, 0.4, true, -0.08, [0.0, 0.7, 0.0]), "a lift");
-        let met = rising(-7.0, 0.7, true, 0.3, 0.3, goes).expect("the next one gave them its speed");
+        let met =
+            rising(-7.0, 0.7, true, 0.3, 0.3, goes).expect("the next one gave them its speed");
         assert!((met.position[1] - 0.4).abs() < 1.0e-9 && met.velocity[1] < 0.0);
     }
 
