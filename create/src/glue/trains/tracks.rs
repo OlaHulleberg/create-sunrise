@@ -2829,6 +2829,9 @@ impl BlockEntityPart for TrackEntity {
             return;
         };
         super::curve_pick::received(pos, event.tag);
+        if let Some(curves) = event.tag.get(&CURVES.into()) {
+            super::curve_sections::received(event.subject.host(), pos, curves);
+        }
     }
 
     fn block_entity_update_tag(
@@ -2872,9 +2875,13 @@ impl BlockEntityPart for TrackEntity {
         if shape_of(host, event.state).is_none() {
             return;
         }
-        let curves = saved::curves_of(event.entity.nbt().get(&CURVES.into()));
         let origin = event.pos;
-        for s in curves {
+        if super::curve_sections::far_ends(origin, &mut |to| {
+            expand_curve_bounds(event.bounds, origin, [origin, to]);
+        }) {
+            return;
+        }
+        for s in saved::curves_of(event.entity.nbt().get(&CURVES.into())) {
             expand_curve_bounds(event.bounds, origin, [s.from, s.to]);
         }
     }
@@ -2908,28 +2915,43 @@ impl BlockEntityPart for TrackEntity {
         if draw_light(host, event) {
             return;
         }
+        let in_sections = event.riding.is_none() && super::curve_sections::holds(event.pos);
+        if in_sections && event.draw.crumbling_stage().is_none() {
+            return;
+        }
         let curves = saved::curves_of(event.entity.nbt().get(&CURVES.into()));
         if curves.is_empty() {
             return;
         }
-        let part = |name: &str| partial_state(host, name, "south");
-        let track = [
-            "part_track_tie",
-            "part_track_segment_left",
-            "part_track_segment_right",
-        ]
-        .map(part);
-        let girders = [
-            "part_girder_segment_middle",
-            "part_girder_segment_top",
-            "part_girder_segment_bottom",
-        ]
-        .map(part);
+        let (track, girders) = curve_models(host);
         // `TrackVisual.collectCrumblingInstances`.
         event.draw.crumbling(true);
         draw_curves(event.draw, event.pos, &curves, track, girders);
-        event.draw.keep();
+        // Kept, it would stay as the crack goes (`curve_sections::holds`).
+        if !in_sections {
+            event.draw.keep();
+        }
     }
+}
+
+pub(super) type Models = [Option<BlockState>; 3];
+
+/// Create's own pieces of a curve: the tie and both rails, and a girder's middle, top and bottom.
+pub(super) fn curve_models(host: &dyn ClientHost) -> (Models, Models) {
+    let part = |name: &str| partial_state(host, name, "south");
+    let track = [
+        "part_track_tie",
+        "part_track_segment_left",
+        "part_track_segment_right",
+    ]
+    .map(part);
+    let girders = [
+        "part_girder_segment_middle",
+        "part_girder_segment_top",
+        "part_girder_segment_bottom",
+    ]
+    .map(part);
+    (track, girders)
 }
 
 /// `renderBezierTurn` of each of `curves`, drawn from the track at `origin`: a girder curve's
@@ -2948,6 +2970,21 @@ pub(super) fn draw_curves(
     // `ShaderLightVisual`: each piece by the light where it lies, read as the track is drawn anew.
     // Under a spin that stands still it would be read each frame: 30 curves took 1 to 2 ms.
     draw.level_light();
+    each_piece(origin, curves, track, girders, |state, m| {
+        draw_posed(draw, m, |d| {
+            d.block(state);
+        });
+    });
+}
+
+/// Each model of `curves`, as the track at `origin` draws them, and where it lies from there.
+pub(super) fn each_piece(
+    origin: [i32; 3],
+    curves: &[Saved],
+    track: Models,
+    girders: Models,
+    mut each: impl FnMut(BlockState, &Mat4),
+) {
     for s in curves {
         let curve = s.curve();
         let mut pieces = if s.girder {
@@ -2966,12 +3003,9 @@ pub(super) fn draw_curves(
                 Piece::GirderTop => girders[1],
                 Piece::GirderBottom => girders[2],
             };
-            let Some(key) = key else {
-                continue;
-            };
-            draw_posed(draw, &m, |d| {
-                d.block(key);
-            });
+            if let Some(key) = key {
+                each(key, &m);
+            }
         }
     }
 }

@@ -2130,6 +2130,10 @@ impl KineticEntity {
     }
 
     fn submit(&self, host: &dyn ClientHost, event: &mut crate::glue::Submit<'_>) {
+        // Nothing here to draw, and kept it wouldn't be asked for its crack any more.
+        if event.riding.is_none() && super::trains::curve_sections::holds(event.pos) {
+            return;
+        }
         let Some((block, info)) = super::client_state(host, event.state) else {
             return;
         };
@@ -3944,6 +3948,20 @@ mod saved_state_tests {
                     KineticEntity.submit(&client, &mut event);
                     assert_eq!(cap.blocks, vec![default]);
                     assert_eq!(cap.kept, 1);
+
+                    // What the sections show of a track isn't kept, so it is asked for its crack.
+                    crate::glue::trains::curve_sections::hold([1, 64, 0]);
+                    let mut cap = Capture::default();
+                    let mut event = crate::glue::Submit::standing(
+                        [1, 64, 0],
+                        "mymod:default_shaft",
+                        default,
+                        detached.view(),
+                        &mut cap,
+                    )
+                    .unwrap();
+                    KineticEntity.submit(&client, &mut event);
+                    assert_eq!((cap.blocks.len(), cap.kept), (0, 0));
 
                     // Update-tag sync still emits what `own` holds, and no word of the keys it never had.
                     let synced = KineticEntity::update_tag([0, 64, 0], &nbt).expect("update tag");
