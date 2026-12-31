@@ -1,14 +1,15 @@
 //! Scroll-value settings widgets of addon blocks (`ScrollValueBehaviour`,
 //! `ValueBoxTransform`, `ValueBox`, `ValueSettingsBoard`).
 //!
-//! A block registered with [`register_scroll_value`] carries a single integer value stored in its
-//! block entity's data under [`DATA_KEY`] (`"ScrollValue"`), clamped and snapped to its step. Its
-//! value box is drawn, hit-tested and edited through Create's value-box interaction: hovering
+//! A block registered with [`register_scroll_value`] carries an integer value stored in its block
+//! entity's data under [`DATA_KEY`] (`"ScrollValue"`), clamped and snapped to its step, and one more
+//! for each further setting registered under a key of its own
+//! ([`ScrollValueSpec::with_data_key`]). Its value box is drawn, hit-tested and edited through Create's value-box interaction: hovering
 //! shows its label and the hold-to-edit tip, holding use opens a one-row board of columns, and a
 //! pick or a short click runs the registered callbacks. The value box is a centred side box like
 //! `CenteredSideValueBoxTransform`, with a configurable south offset, scale and side predicate.
 
-use super::super::addon_calls::Role;
+use super::super::addon_calls::{Id, Role};
 use super::super::items;
 use super::super::server::ServerLevel;
 use super::super::states;
@@ -21,7 +22,8 @@ use create_engine::kinetics::Dir;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 
-/// Key stored in the addon block entity's compound data by [`set_value`].
+/// Key stored in the addon block entity's compound data by [`set_value`], and the one a setting is
+/// kept under unless [`ScrollValueSpec::with_data_key`] gives it another.
 pub const DATA_KEY: &str = "ScrollValue";
 
 /// The most columns a board can have (`(max - min) / step`), as Create's widest board (the
@@ -44,7 +46,7 @@ pub enum SettingsError {
     /// turns by itself (`AliasOptions::with_own_speed`) may have a setting.
     ActsAsCreate { id: String },
     /// The block, or its block entity type, already has another addon role (a kinetic forwarder,
-    /// a hinge, a belt processing machine, a Redstone Link, a spouting target, a railway edge
+    /// a belt processing machine, a Redstone Link, a spouting target, a railway edge
     /// point, a track material, a bogey, a rope pulley part, a pole, a bracket or a girder).
     ConflictingRole { id: String },
     /// `min` is greater than `max`.
@@ -63,6 +65,9 @@ pub enum SettingsError {
     /// An option's icon is outside Create's sheet of 16 by 16 icons, or the range isn't one
     /// value for each option.
     InvalidOptions,
+    /// The data key is empty, one the game keeps in every block entity (`id`, `x`, `y`, `z`,
+    /// `components`) or one Create keeps in a kinetic part's or a hinge's.
+    InvalidDataKey { key: String },
     /// The block has no registered scroll value setting.
     NotRegistered,
     /// The block or its block entity is unavailable.
@@ -103,6 +108,9 @@ impl std::fmt::Display for SettingsError {
                 f,
                 "a setting's options need an icon on Create's sheet and one value each"
             ),
+            Self::InvalidDataKey { key } => {
+                write!(f, "a setting's value can't be kept under `{key}`")
+            }
             Self::NotRegistered => write!(f, "block has no registered scroll value setting"),
             Self::Unavailable => write!(f, "block entity is unavailable"),
         }
@@ -120,7 +128,8 @@ impl std::error::Error for SettingsError {}
 /// while the block is looked at or its box is held, whether or not the box is active), else the
 /// one in its copy of the data, else the spec's default; `data` is the client's copy, holding only
 /// what the block entity's update tag carries. Any other data an [`ActiveFn`] or [`SideFn`] reads
-/// must be synced by the addon (`BlockEntityPart::block_entity_update_tag`).
+/// must be synced by the addon (`BlockEntityPart::block_entity_update_tag`). The values of a block's
+/// several settings are in `data` on both sides, as far as each side knows them.
 #[non_exhaustive]
 pub struct ValueQuery<'a> {
     pub state: BlockState,
@@ -161,6 +170,11 @@ impl<'a> ValueQuery<'a> {
 /// as each side knows them ([`ValueQuery`]); the server refuses picks, short clicks and pastes
 /// on an inactive box.
 pub type ActiveFn = fn(&ValueQuery<'_>) -> bool;
+
+/// How many degrees a side's box is turned about the vertical axis, beyond facing its side
+/// (`ValueBoxTransform.rotate` overridden, as a mechanical bearing's box, which reads along the
+/// bearing's facing on the block's top and bottom).
+pub type TurnFn = fn(Direction, &ValueQuery<'_>) -> f32;
 
 /// Which sides show the value box (`ValueBoxTransform.Sided.isSideActive`).
 pub type SideFn = fn(Direction, &ValueQuery<'_>) -> bool;
@@ -292,6 +306,9 @@ pub struct ValueBoxPlacement {
     /// Moves a side's box (`ValueBoxTransform.getLocalOffset`); `None` leaves it in place. A
     /// shift that isn't finite counts as none.
     pub shift: Option<ShiftFn>,
+    /// Turns a side's box (`ValueBoxTransform.rotate`); `None` leaves it upright. A turn that
+    /// isn't finite counts as none.
+    pub turn: Option<TurnFn>,
 }
 
 impl Default for ValueBoxPlacement {
@@ -314,6 +331,11 @@ impl PartialEq for ValueBoxPlacement {
                 (Some(a), Some(b)) => std::ptr::fn_addr_eq(a, b),
                 _ => false,
             }
+            && match (self.turn, other.turn) {
+                (None, None) => true,
+                (Some(a), Some(b)) => std::ptr::fn_addr_eq(a, b),
+                _ => false,
+            }
     }
 }
 
@@ -326,6 +348,7 @@ impl ValueBoxPlacement {
             scale: 0.5,
             side_active: None,
             shift: None,
+            turn: None,
         }
     }
 
@@ -354,6 +377,13 @@ impl ValueBoxPlacement {
         self
     }
 
+    /// Turns a side's box about the vertical axis (`ValueBoxTransform.rotate`): only its drawing,
+    /// as its hit test is round. Meant for the top and bottom, where Create's boxes turn.
+    pub fn with_turn(mut self, turn: TurnFn) -> Self {
+        self.turn = Some(turn);
+        self
+    }
+
     pub(super) fn placement(&self) -> Result<(), SettingsError> {
         if self.south_offset.iter().any(|v| !v.is_finite())
             || !self.scale.is_finite()
@@ -374,6 +404,13 @@ impl ValueBoxPlacement {
             Some(by) => std::array::from_fn(|i| slot[i] + by[i]),
             None => slot,
         }
+    }
+
+    fn turned(&self, side: Dir, query: &ValueQuery<'_>) -> f32 {
+        self.turn
+            .map(|f| f(Direction::ALL[side as usize], query))
+            .filter(|by| by.is_finite())
+            .unwrap_or(0.0)
     }
 
     pub(super) fn side_ok(&self, side: Dir, query: &ValueQuery<'_>) -> bool {
@@ -439,6 +476,14 @@ pub struct ScrollValueSpec {
     pub clipboard_key: String,
     /// The options the value picks from, as [`Self::options`] sets them; empty for a number.
     pub options: Vec<SettingOption>,
+    /// Key the value is kept under in the block entity's data (the behaviour's own `write` and
+    /// `read`); default [`DATA_KEY`]. A block has one setting for each key.
+    pub data_key: String,
+    /// The board's text for a value where it isn't the value box's (`createBoard`'s
+    /// `ValueSettingsFormatter`); `None` takes [`Self::formatter`]'s.
+    pub board_formatter: Option<FormatFn>,
+    /// The name of a number board's row (`createBoard`'s `rows`); default `"Value"`.
+    pub row: String,
 }
 
 impl std::fmt::Debug for ScrollValueSpec {
@@ -462,6 +507,9 @@ impl std::fmt::Debug for ScrollValueSpec {
             )
             .field("clipboard_key", &self.clipboard_key)
             .field("options", &self.options)
+            .field("data_key", &self.data_key)
+            .field("board_formatter", &self.board_formatter.map(|f| f as usize))
+            .field("row", &self.row)
             .finish()
     }
 }
@@ -484,6 +532,9 @@ impl Clone for ScrollValueSpec {
             on_short_interact: self.on_short_interact,
             clipboard_key: self.clipboard_key.clone(),
             options: self.options.clone(),
+            data_key: self.data_key.clone(),
+            board_formatter: self.board_formatter,
+            row: self.row.clone(),
         }
     }
 }
@@ -514,6 +565,9 @@ impl PartialEq for ScrollValueSpec {
             && same!(self.on_short_interact, other.on_short_interact)
             && self.clipboard_key == other.clipboard_key
             && self.options == other.options
+            && self.data_key == other.data_key
+            && same!(self.board_formatter, other.board_formatter)
+            && self.row == other.row
     }
 }
 
@@ -536,6 +590,9 @@ impl ScrollValueSpec {
             on_short_interact: None,
             clipboard_key: "Settings".to_owned(),
             options: Vec::new(),
+            data_key: DATA_KEY.to_owned(),
+            board_formatter: None,
+            row: "Value".to_owned(),
         }
     }
 
@@ -624,7 +681,29 @@ impl ScrollValueSpec {
         self
     }
 
-    /// Validates range, step, default bounds, milestone and placement.
+    /// Keeps the value under `key` in the block entity's data, so that a block may have this
+    /// setting beside others ([`register_scroll_value`]). In Java, the key the behaviour's own
+    /// `write` and `read` name.
+    pub fn with_data_key(mut self, key: impl Into<String>) -> Self {
+        self.data_key = key.into();
+        self
+    }
+
+    /// Sets the board's own text for a value (`createBoard`'s `ValueSettingsFormatter`), leaving
+    /// the value box its formatter's. A kinetic board and one of options keep Create's.
+    pub fn with_board_formatter(mut self, formatter: FormatFn) -> Self {
+        self.board_formatter = Some(formatter);
+        self
+    }
+
+    /// Names a number board's row (`createBoard`'s `rows`), `"\u{b0}"` for an angle: a translation
+    /// key of the client's, or the text itself.
+    pub fn with_row(mut self, row: impl Into<String>) -> Self {
+        self.row = row.into();
+        self
+    }
+
+    /// Validates range, step, default bounds, milestone, placement and data key.
     pub fn validate(&self) -> Result<(), SettingsError> {
         if self.min > self.max {
             return Err(SettingsError::InvalidRange);
@@ -643,6 +722,11 @@ impl ScrollValueSpec {
             return Err(SettingsError::InvalidMilestone);
         }
         self.placement.placement()?;
+        if !is_data_key(&self.data_key) {
+            return Err(SettingsError::InvalidDataKey {
+                key: self.data_key.clone(),
+            });
+        }
         if !self.options.is_empty()
             && (self.kinetic
                 || (self.min, self.step) != (0, 1)
@@ -775,9 +859,57 @@ impl ScrollValueSpec {
 pub(crate) struct Registered {
     block: String,
     pub(crate) spec: ScrollValueSpec,
-    /// The block entity type the block was registered with.
-    pub(crate) kind: BlockEntityTypeKey,
+    /// The spec's data key.
+    pub(crate) key: &'static str,
     pub(crate) columns: i32,
+}
+
+/// A block's settings, in the order they were registered (`SmartBlockEntity.getAllBehaviours`).
+struct OnBlock {
+    block: String,
+    /// The block entity type the block was registered with last.
+    kind: BlockEntityTypeKey,
+    list: Vec<Arc<Registered>>,
+}
+
+impl OnBlock {
+    /// The settings no panic has dropped.
+    fn live(&self) -> impl Iterator<Item = &Arc<Registered>> {
+        self.list
+            .iter()
+            .filter(|e| !Role::ScrollValue.dropped(e.id()))
+    }
+
+    fn of_key(&self, key: &str) -> Option<&Arc<Registered>> {
+        self.live().find(|e| e.key == key)
+    }
+}
+
+/// Whether a setting's value may be kept under `key`: not where the game or Create keeps something
+/// else in the same block entity.
+fn is_data_key(key: &str) -> bool {
+    use crate::glue::{contraptions::hinge, kinetics};
+    !(key.is_empty()
+        || ["id", "x", "y", "z", "components"].contains(&key)
+        || key.starts_with("create:")
+        || kinetics::network_key(key)
+        || kinetics::SPEED_KEYS.contains(&key)
+        || hinge::own_key(key))
+}
+
+/// `key` for as long as the game runs: each is kept once, however often it is registered.
+fn kept(key: &str) -> &'static str {
+    static KEYS: RwLock<Vec<&'static str>> = RwLock::new(Vec::new());
+    if key == DATA_KEY {
+        return DATA_KEY;
+    }
+    let mut keys = KEYS.write().unwrap_or_else(|e| e.into_inner());
+    if let Some(known) = keys.iter().find(|k| **k == key) {
+        return known;
+    }
+    let new: &'static str = Box::leak(key.to_owned().into_boxed_str());
+    keys.push(new);
+    new
 }
 
 impl Registered {
@@ -833,13 +965,34 @@ impl Registered {
         if self.spec.kinetic {
             return create_engine::board::kinetic_text(settings);
         }
-        self.format(self.spec.value_at_column(settings.value))
+        let value = self.spec.value_at_column(settings.value);
+        match self.spec.board_formatter {
+            Some(f) if self.spec.options.is_empty() => self
+                .call("board_formatter", || f(value))
+                .unwrap_or_else(|| create_engine::board::number(value)),
+            _ => self.format(value),
+        }
+    }
+
+    /// A number board's row name, translated as the title is; None for a board with Create's rows.
+    pub(crate) fn row(&self, host: &dyn ClientHost) -> Option<String> {
+        let number = !self.spec.kinetic && self.spec.options.is_empty();
+        number.then(|| translated(host, self.spec.row.clone()))
+    }
+
+    /// What a panic drops: the setting under its key, and none of the block's others.
+    fn id(&self) -> Id<'_> {
+        if self.key == DATA_KEY {
+            Id::from(&*self.block)
+        } else {
+            Id::on(self.key, &self.block)
+        }
     }
 
     /// Calls one of the spec's callbacks. The setting is one registration: a panic in any of them
     /// drops it whole.
     fn call<R>(&self, name: &str, callback: impl FnOnce() -> R) -> Option<R> {
-        Role::ScrollValue.call(&*self.block, name, callback)
+        Role::ScrollValue.call(self.id(), name, callback)
     }
 
     /// [`ScrollValueSpec::format_value`], Create's own number once the setting is dropped.
@@ -859,6 +1012,22 @@ impl Registered {
     fn side_ok(&self, side: Dir, query: &ValueQuery<'_>) -> bool {
         self.call("side_active", || self.spec.placement.side_ok(side, query)) == Some(true)
     }
+
+    fn turn(&self, side: Dir, query: &ValueQuery<'_>) -> Option<f32> {
+        self.call("turn", || self.spec.placement.turned(side, query))
+    }
+
+    /// Where the box on `side` is while it takes clicks: active, on one of its sides, and with a
+    /// wrench where it asks for one.
+    fn shown_at(&self, side: Dir, wrench: bool, query: &ValueQuery<'_>) -> Option<[f64; 3]> {
+        if !self.is_active(query)
+            || (self.spec.requires_wrench && !wrench)
+            || !self.side_ok(side, query)
+        {
+            return None;
+        }
+        self.slot(side, query)
+    }
 }
 
 /// What `text` reads in the client's language, or itself when it is no translation key
@@ -867,10 +1036,10 @@ fn translated(host: &dyn ClientHost, text: String) -> String {
     host.translate(&text).unwrap_or(text)
 }
 
-static SETTINGS: RwLock<Vec<(String, Arc<Registered>)>> = RwLock::new(Vec::new());
+static SETTINGS: RwLock<Vec<Arc<OnBlock>>> = RwLock::new(Vec::new());
 static ANY: AtomicBool = AtomicBool::new(false);
 
-fn entry_of(block: &str) -> Option<Arc<Registered>> {
+fn on_block(block: &str) -> Option<Arc<OnBlock>> {
     if !ANY.load(Ordering::Acquire) {
         return None;
     }
@@ -878,13 +1047,13 @@ fn entry_of(block: &str) -> Option<Arc<Registered>> {
         .read()
         .unwrap_or_else(|e| e.into_inner())
         .iter()
-        .find(|(id, _)| id == block)
-        .map(|(_, entry)| Arc::clone(entry))
+        .find(|on| on.block == block)
+        .map(Arc::clone)
 }
 
 /// Whether `block` is registered with a scroll value setting.
 pub(crate) fn is_registered_id(block: &str) -> bool {
-    entry_of(block).is_some()
+    on_block(block).is_some()
 }
 
 /// Whether a block registered with a scroll value setting has block entity type `kind`.
@@ -894,7 +1063,31 @@ pub(crate) fn has_type(kind: &BlockEntityTypeKey) -> bool {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .iter()
-            .any(|(_, entry)| entry.kind == *kind)
+            .any(|on| on.kind == *kind)
+}
+
+/// The keys the settings of `block` are kept under.
+pub(crate) fn data_keys(block: &str) -> Vec<&'static str> {
+    on_block(block).map_or_else(Vec::new, |on| on.list.iter().map(|e| e.key).collect())
+}
+
+/// The keys the settings of all blocks with block entity type `kind` are kept under, each once.
+pub(crate) fn type_keys(kind: &BlockEntityTypeKey) -> Vec<&'static str> {
+    let mut keys = Vec::new();
+    if !ANY.load(Ordering::Acquire) {
+        return keys;
+    }
+    let list = SETTINGS.read().unwrap_or_else(|e| e.into_inner());
+    for entry in list
+        .iter()
+        .filter(|on| on.kind == *kind)
+        .flat_map(|on| &on.list)
+    {
+        if !keys.contains(&entry.key) {
+            keys.push(entry.key);
+        }
+    }
+    keys
 }
 
 fn has_other_role(block: &str, kind: &BlockEntityTypeKey) -> bool {
@@ -909,13 +1102,13 @@ fn has_other_role(block: &str, kind: &BlockEntityTypeKey) -> bool {
 pub(super) fn has_entity_role(block: &str, kind: &BlockEntityTypeKey) -> bool {
     crate::glue::addon_parts::is_registered_id(block)
         || crate::glue::addon_parts::has_type(kind)
+        || crate::glue::contraptions::hinge::is_registered_id(block)
+        || crate::glue::contraptions::hinge::has_type(kind)
         || has_shared_role(block, kind)
 }
 
 fn has_shared_role(block: &str, kind: &BlockEntityTypeKey) -> bool {
-    crate::glue::contraptions::hinge::is_registered_id(block)
-        || crate::glue::contraptions::hinge::has_type(kind)
-        || crate::glue::redstone::addon_links::is_registered_id(block)
+    crate::glue::redstone::addon_links::is_registered_id(block)
         || crate::glue::redstone::addon_links::has_type(kind)
         || crate::glue::contraptions::ropes::is_rope_part(block)
         || crate::glue::contraptions::ropes::is_pulley_kind(kind)
@@ -941,9 +1134,14 @@ fn has_shared_role(block: &str, kind: &BlockEntityTypeKey) -> bool {
 /// The block may be a kinetic part too, registered before or after
 /// ([`register_part`](crate::api::kinetics::register_part)), as a `KineticBlockEntity` with a
 /// scroll value: its part reads the value with [`ScrollValueSpec::value_in`], and its change
-/// callback calls [`refresh`](crate::api::kinetics::refresh) (`updateGeneratedRotation`).
+/// callback calls [`refresh`](crate::api::kinetics::refresh) (`updateGeneratedRotation`). It may be
+/// a hinge as well ([`hinge::register`](crate::api::contraptions::hinge::register)), before or
+/// after.
 ///
-/// Re-registering `block` replaces its spec and type. Ids in `create:` or `minecraft:`, malformed
+/// A block may have several settings, as a `SmartBlockEntity` with several behaviours: call this
+/// once for each, every spec with a data key of its own ([`ScrollValueSpec::with_data_key`]). Where
+/// two boxes lie over each other, the one registered first takes the click. Registering a key of
+/// `block` again replaces that spec, and the type is the last call's for all of them. Ids in `create:` or `minecraft:`, malformed
 /// ids, blocks acting as one of Create's or whose type is Create's kinetic type, and blocks or
 /// types with another addon role are refused. A pump that turns by itself
 /// ([`with_own_speed`](crate::api::blocks::AliasOptions::with_own_speed)) may have a setting.
@@ -987,20 +1185,41 @@ pub fn register_scroll_value(
     let entry = Arc::new(Registered {
         block: block.to_owned(),
         columns: spec.columns(),
+        key: kept(&spec.data_key),
         spec,
-        kind: *kind,
     });
-    let mut list = SETTINGS.write().unwrap_or_else(|e| e.into_inner());
-    list.retain(|(id, _)| id != block);
-    list.push((block.to_owned(), entry));
-    Role::ScrollValue.registered(block);
+    let mut blocks = SETTINGS.write().unwrap_or_else(|e| e.into_inner());
+    let at = blocks.iter().position(|on| on.block == block);
+    let mut list = at.map_or_else(Vec::new, |i| blocks[i].list.clone());
+    match list.iter_mut().find(|e| e.key == entry.key) {
+        Some(old) => *old = Arc::clone(&entry),
+        None => list.push(Arc::clone(&entry)),
+    }
+    let on = Arc::new(OnBlock {
+        block: block.to_owned(),
+        kind: *kind,
+        list,
+    });
+    match at {
+        Some(i) => blocks[i] = on,
+        None => blocks.push(on),
+    }
+    Role::ScrollValue.registered(entry.id());
     ANY.store(true, Ordering::Release);
     Ok(())
 }
 
-/// Returns the registered [`ScrollValueSpec`] for `block`, if any.
+/// Returns the registered [`ScrollValueSpec`] for `block`, if any: that of its setting under
+/// [`DATA_KEY`].
 pub fn spec_of(block: &str) -> Option<ScrollValueSpec> {
-    entry_of(block).map(|entry| entry.spec.clone())
+    spec_of_key(block, DATA_KEY)
+}
+
+/// [`spec_of`] for the setting `block` keeps under `key` ([`ScrollValueSpec::with_data_key`]).
+pub fn spec_of_key(block: &str, key: &str) -> Option<ScrollValueSpec> {
+    let on = on_block(block)?;
+    let entry = on.list.iter().find(|e| e.key == key)?;
+    Some(entry.spec.clone())
 }
 
 pub(in crate::glue) fn numeric_int(tag: &Tag) -> Option<i32> {
@@ -1017,54 +1236,125 @@ pub(in crate::glue) fn numeric_int(tag: &Tag) -> Option<i32> {
 
 fn stored_value(data: &Compound, spec: &ScrollValueSpec) -> i32 {
     // A client told of a value the block entity here no longer has is told it is gone.
-    match crate::glue::kinetics::synced(data, DATA_KEY) {
+    match crate::glue::kinetics::synced(data, &spec.data_key) {
         Some(tag) => spec.clamp(numeric_int(tag).unwrap_or(0)),
         None => spec.default,
     }
 }
 
-fn entry_for_state(host: &dyn Host, state: BlockState) -> Option<(Arc<Registered>, String)> {
+/// The settings of the block `state` is of, and the state's text; None once a panic has dropped
+/// them all.
+fn settings_for_state(host: &dyn Host, state: BlockState) -> Option<(Arc<OnBlock>, String)> {
     if !ANY.load(Ordering::Acquire) {
         return None;
     }
     let text = host.block_state_string(state)?;
-    let block = states::split(&text).0;
-    let entry = entry_of(block).filter(|_| !Role::ScrollValue.dropped(block))?;
-    Some((entry, text))
+    let on = on_block(states::split(&text).0).filter(|on| on.live().next().is_some())?;
+    Some((on, text))
 }
 
-/// The block entity at `pos` that keeps `entry`'s value: one of the type it was registered with.
+/// The block entity at `pos` that keeps the values of `on`: one of the type it was registered with.
 fn entity_of(
     host: &dyn Host,
     level: LevelRef,
     pos: [i32; 3],
-    entry: &Registered,
+    on: &OnBlock,
 ) -> Option<crate::platform::BlockEntityRef> {
     let entity = host.block_entity(level, pos)?;
-    (entity.kind(host) == Some(entry.kind)).then_some(entity)
+    (entity.kind(host) == Some(on.kind)).then_some(entity)
+}
+
+/// A placed block with settings, as one side knows it.
+struct Placed {
+    on: Arc<OnBlock>,
+    state: BlockState,
+    text: String,
+    data: Compound,
+}
+
+impl Placed {
+    /// The block with settings at `pos`, when its block entity is there.
+    fn at(host: &dyn Host, level: LevelRef, pos: [i32; 3]) -> Option<Self> {
+        if !ANY.load(Ordering::Acquire) {
+            return None;
+        }
+        let state = level.block_state(host, pos)?;
+        let (on, text) = settings_for_state(host, state)?;
+        let data = entity_of(host, level, pos, &on)?
+            .data(host)
+            .unwrap_or_default();
+        Some(Self {
+            on,
+            state,
+            text,
+            data,
+        })
+    }
+
+    /// With the values `told` says the server sent this client, ahead of its copy of the data. Each
+    /// setting's predicates find the block's other values in the data, as on the server.
+    fn told(mut self, told: &dyn Fn(&str) -> Option<i32>) -> Self {
+        for entry in &self.on.list {
+            if let Some(value) = told(entry.key) {
+                let value = Tag::Int(entry.spec.clamp(value));
+                self.data.insert(entry.key.into(), value);
+            }
+        }
+        self
+    }
+
+    /// [`Self::at`] as this client knows it.
+    fn on_client(host: &dyn ClientHost, pos: [i32; 3]) -> Option<Self> {
+        let level = host.level(host.dimension())?;
+        let told = |key: &str| super::board::seen_of(host, pos, key);
+        Some(Self::at(host, level, pos)?.told(&told))
+    }
+
+    fn value(&self, entry: &Registered) -> i32 {
+        stored_value(&self.data, &entry.spec)
+    }
+
+    /// What `ask` answers of `entry`, asked with the block's state, data and value.
+    fn query<R>(&self, entry: &Registered, ask: impl FnOnce(&ValueQuery<'_>) -> R) -> R {
+        let (_, properties) = states::split(&self.text);
+        let value = self.value(entry);
+        ask(&ValueQuery::new(self.state, &properties, &self.data, value))
+    }
+
+    fn is_active(&self, entry: &Registered) -> bool {
+        self.query(entry, |query| entry.is_active(query))
+    }
 }
 
 /// Whether the block state `state` is of a block registered with a scroll value setting.
 pub(crate) fn is_registered_state(host: &dyn Host, state: BlockState) -> bool {
-    entry_for_state(host, state).is_some()
+    settings_for_state(host, state).is_some()
 }
 
 /// Reads the clamped integer value for the registered block at `pos` in `level`
 /// (returning the spec's `default` when no value has been saved yet). Requires the block entity
-/// to exist.
+/// to exist. Of several settings, the one under [`DATA_KEY`].
 pub fn get_value(host: &dyn ServerHost, level: LevelRef, pos: [i32; 3]) -> Option<i32> {
-    let state = level.block_state(host, pos)?;
-    let (entry, _) = entry_for_state(host, state)?;
-    let entity = entity_of(host, level, pos, &entry)?;
-    let data = entity.data(host).unwrap_or_default();
-    Some(stored_value(&data, &entry.spec))
+    get_value_of(host, level, pos, DATA_KEY)
+}
+
+/// [`get_value`] of the setting the block keeps under `key` ([`ScrollValueSpec::with_data_key`]).
+pub fn get_value_of(
+    host: &dyn ServerHost,
+    level: LevelRef,
+    pos: [i32; 3],
+    key: &str,
+) -> Option<i32> {
+    let here = Placed::at(host, level, pos)?;
+    let entry = here.on.of_key(key)?;
+    Some(here.value(entry))
 }
 
 fn write_value(
     host: &mut dyn ServerHost,
     level: LevelRef,
     pos: [i32; 3],
-    entry: &Registered,
+    (on, entry): (&OnBlock, &Registered),
     old: i32,
     new: i32,
 ) -> Result<i32, SettingsError> {
@@ -1072,9 +1362,9 @@ fn write_value(
     if new == old {
         return Ok(new);
     }
-    let entity = entity_of(&*host, level, pos, entry).ok_or(SettingsError::Unavailable)?;
+    let entity = entity_of(&*host, level, pos, on).ok_or(SettingsError::Unavailable)?;
     let mut data = Compound::new();
-    data.insert(DATA_KEY.into(), Tag::Int(new));
+    data.insert(entry.key.into(), Tag::Int(new));
     entity
         .merge_data_quiet(host, data)
         .map_err(|_| SettingsError::Unavailable)?;
@@ -1093,25 +1383,46 @@ fn write_value(
 }
 
 /// Writes `value` (clamped and snapped to `step`) into the registered block entity at `pos`
-/// and returns the stored value. Runs the change callback when the value differs.
+/// and returns the stored value. Runs the change callback when the value differs. Of several
+/// settings, the one under [`DATA_KEY`].
 pub fn set_value(
     host: &mut dyn ServerHost,
     level: LevelRef,
     pos: [i32; 3],
     value: i32,
 ) -> Result<i32, SettingsError> {
+    set_value_of(host, level, pos, DATA_KEY, value)
+}
+
+/// [`set_value`] of the setting the block keeps under `key` ([`ScrollValueSpec::with_data_key`]).
+pub fn set_value_of(
+    host: &mut dyn ServerHost,
+    level: LevelRef,
+    pos: [i32; 3],
+    key: &str,
+    value: i32,
+) -> Result<i32, SettingsError> {
     let state = level
         .block_state(&*host, pos)
         .ok_or(SettingsError::Unavailable)?;
-    let (entry, _) = entry_for_state(&*host, state).ok_or(SettingsError::NotRegistered)?;
-    let entity = entity_of(&*host, level, pos, &entry).ok_or(SettingsError::Unavailable)?;
-    let data = entity.data(&*host).unwrap_or_default();
-    let old = stored_value(&data, &entry.spec);
-    write_value(host, level, pos, &entry, old, value)
+    settings_for_state(&*host, state)
+        .filter(|(on, _)| on.of_key(key).is_some())
+        .ok_or(SettingsError::NotRegistered)?;
+    let here = Placed::at(&*host, level, pos).ok_or(SettingsError::Unavailable)?;
+    let entry = here.on.of_key(key).ok_or(SettingsError::NotRegistered)?;
+    write_value(
+        host,
+        level,
+        pos,
+        (&here.on, entry),
+        here.value(entry),
+        value,
+    )
 }
 
-/// Whether the hit `local` (None for a fake player's click) lands on the active addon value box
-/// on `side` of the block at `pos`.
+/// The setting whose active value box on `side` of the block at `pos` the hit `local` lands on
+/// (None for a fake player's click, which takes the first there): `onBlockActivated` asks the
+/// behaviours in turn.
 pub(crate) fn server_box_hit(
     host: &dyn Host,
     level: LevelRef,
@@ -1119,72 +1430,61 @@ pub(crate) fn server_box_hit(
     side: Dir,
     wrench: bool,
     local: Option<[f64; 3]>,
-) -> bool {
-    let Some(state) = level.block_state(host, pos) else {
-        return false;
-    };
-    let Some((entry, text)) = entry_for_state(host, state) else {
-        return false;
-    };
-    let Some(entity) = entity_of(host, level, pos, &entry) else {
-        return false;
-    };
-    let data = entity.data(host).unwrap_or_default();
-    let value = stored_value(&data, &entry.spec);
-    let (_, properties) = states::split(&text);
-    let query = ValueQuery::new(state, &properties, &data, value);
-    if !entry.is_active(&query) {
-        return false;
-    }
-    if entry.spec.requires_wrench && !wrench {
-        return false;
-    }
-    if !entry.side_ok(side, &query) {
-        return false;
-    }
-    let Some(slot) = entry.slot(side, &query) else {
-        return false;
-    };
-    local.is_none_or(|local| {
-        create_engine::board::hits_box_scaled(slot, local, entry.spec.placement.scale)
-    })
+) -> Option<&'static str> {
+    let here = Placed::at(host, level, pos)?;
+    let hit = here.on.live().find(|entry| {
+        here.query(entry, |query| entry.shown_at(side, wrench, query))
+            .is_some_and(|slot| {
+                let scale = entry.spec.placement.scale;
+                local.is_none_or(|local| create_engine::board::hits_box_scaled(slot, local, scale))
+            })
+    })?;
+    Some(hit.key)
 }
 
-/// A value box on the client: its setting, face, slot and scale.
+/// A value box on the client: its setting, face, slot, scale and turn about the vertical axis.
 pub(crate) struct ClientBox {
     pub(crate) entry: Arc<Registered>,
     pub(crate) side: Dir,
     pub(crate) slot: [f64; 3],
     pub(crate) scale: f32,
+    pub(crate) turn: f32,
 }
 
-fn client_box(host: &dyn ClientHost, pos: [i32; 3], side: Dir, wrench: bool) -> Option<ClientBox> {
-    let level = host.level(host.dimension())?;
-    let state = level.block_state(host, pos)?;
-    let (entry, text) = entry_for_state(host, state)?;
-    let entity = entity_of(host, level, pos, &entry)?;
-    let data = entity.data(host).unwrap_or_default();
-    let value = known_value(host, pos, &data, &entry.spec);
-    let (_, properties) = states::split(&text);
-    let query = ValueQuery::new(state, &properties, &data, value);
-    if !entry.is_active(&query) {
-        return None;
+impl ClientBox {
+    fn hit(&self, pos: [i32; 3], point: [f64; 3]) -> bool {
+        let local = [0, 1, 2].map(|i| point[i] - f64::from(pos[i]));
+        create_engine::board::hits_box_scaled(self.slot, local, self.scale)
     }
-    if entry.spec.requires_wrench && !wrench {
-        return None;
-    }
-    if !entry.side_ok(side, &query) {
-        return None;
-    }
-    Some(ClientBox {
-        slot: entry.slot(side, &query)?,
-        scale: entry.spec.placement.scale,
-        entry,
-        side,
-    })
 }
 
-/// The active addon value box under a client's hit on `face` at `point`, if any.
+/// The active addon value boxes on `side` of the block at `pos`, whether or not the crosshair hits
+/// them (for drawing their values).
+pub(crate) fn client_boxes_on_side(
+    host: &dyn ClientHost,
+    pos: [i32; 3],
+    side: Dir,
+    wrench: bool,
+) -> Vec<ClientBox> {
+    let Some(here) = Placed::on_client(host, pos) else {
+        return Vec::new();
+    };
+    let shown = |entry: &Arc<Registered>| {
+        here.query(entry, |query| {
+            Some(ClientBox {
+                slot: entry.shown_at(side, wrench, query)?,
+                turn: entry.turn(side, query)?,
+                scale: entry.spec.placement.scale,
+                entry: Arc::clone(entry),
+                side,
+            })
+        })
+    };
+    here.on.live().filter_map(shown).collect()
+}
+
+/// The active addon value box under a client's hit on `face` at `point`, if any: the first of
+/// several (`ScrollValueRenderer.tick`, `onBlockActivated`).
 pub(crate) fn client_box_under(
     host: &dyn ClientHost,
     pos: [i32; 3],
@@ -1192,37 +1492,33 @@ pub(crate) fn client_box_under(
     point: [f64; 3],
     wrench: bool,
 ) -> Option<ClientBox> {
-    let side = Dir::from_offset(face)?;
-    let box_ = client_box(host, pos, side, wrench)?;
-    let local = [0, 1, 2].map(|i| point[i] - f64::from(pos[i]));
-    create_engine::board::hits_box_scaled(box_.slot, local, box_.scale).then_some(box_)
+    client_boxes_on_side(host, pos, Dir::from_offset(face)?, wrench)
+        .into_iter()
+        .find(|b| b.hit(pos, point))
 }
 
-/// The active addon value box on `side` of the block at `pos`, whether or not the crosshair hits
-/// it (for drawing its value text).
-pub(crate) fn client_box_on_side(
+/// Whether the hit is on the box of the setting kept under `key`, whichever others it is on too
+/// (`ValueSettingsClient.tick` asks the behaviour the press began on).
+pub(crate) fn client_hits_key(
     host: &dyn ClientHost,
     pos: [i32; 3],
-    side: Dir,
+    face: [i32; 3],
+    point: [f64; 3],
     wrench: bool,
-) -> Option<ClientBox> {
-    client_box(host, pos, side, wrench)
+    key: &str,
+) -> bool {
+    Dir::from_offset(face).is_some_and(|side| {
+        client_boxes_on_side(host, pos, side, wrench)
+            .iter()
+            .any(|b| b.entry.key == key && b.hit(pos, point))
+    })
 }
 
 /// Whether the block at `pos` is a registered addon block with a block entity (for asking the
 /// server for its value and for clipboard actions).
 pub(crate) fn is_client_value_block(host: &dyn ClientHost, pos: [i32; 3]) -> bool {
-    if !ANY.load(Ordering::Acquire) {
-        return false;
-    }
-    let Some(level) = host.level(host.dimension()) else {
-        return false;
-    };
-    let Some(state) = level.block_state(host, pos) else {
-        return false;
-    };
-    entry_for_state(host, state)
-        .is_some_and(|(entry, _)| entity_of(host, level, pos, &entry).is_some())
+    host.level(host.dimension())
+        .is_some_and(|level| is_server_value_block(host, level, pos))
 }
 
 /// Whether the block at `pos` on a server has a registered scroll value setting and a block
@@ -1234,11 +1530,27 @@ pub(crate) fn is_server_value_block(host: &dyn Host, level: LevelRef, pos: [i32;
     let Some(state) = level.block_state(host, pos) else {
         return false;
     };
-    entry_for_state(host, state)
-        .is_some_and(|(entry, _)| entity_of(host, level, pos, &entry).is_some())
+    settings_for_state(host, state)
+        .is_some_and(|(on, _)| entity_of(host, level, pos, &on).is_some())
 }
 
-/// `ValueSettingsBehaviour` handling of the addon block at `pos` (`setValueSettings` for `pick`,
+/// The value of each setting of the block at `pos`, by its key, and whether any of their boxes is
+/// active: what a client looking at the block is sent.
+pub(crate) fn values_at(
+    host: &dyn Host,
+    level: LevelRef,
+    pos: [i32; 3],
+) -> (Vec<(&'static str, i32)>, bool) {
+    let Some(here) = Placed::at(host, level, pos) else {
+        return (Vec::new(), false);
+    };
+    let values = here.on.live().map(|e| (e.key, here.value(e))).collect();
+    let active = here.on.live().any(|e| here.is_active(e));
+    (values, active)
+}
+
+/// `ValueSettingsBehaviour` handling of the setting the addon block at `pos` keeps under `key`
+/// (`ValueSettingsPacket` finds it by its `netId`; `setValueSettings` for `pick`,
 /// `onShortInteract` for a `short` click, otherwise the current value `getValueSettings`). None,
 /// with nothing written and no callback run, when the block has no setting here or its box is
 /// inactive (`ValueSettingsPacket` asks `acceptsValueSettings`). A short click's wrench is the
@@ -1247,24 +1559,29 @@ pub(crate) fn settings_at(
     lv: &mut ServerLevel<'_>,
     player: PlayerRef,
     pos: [i32; 3],
+    key: &str,
     pick: Option<Settings>,
     short: bool,
 ) -> Option<i32> {
-    let state = lv.block_state(pos)?;
-    let (entry, text) = entry_for_state(&*lv.host, state)?;
-    let entity = entity_of(&*lv.host, lv.level, pos, &entry)?;
-    let data = entity.data(&*lv.host).unwrap_or_default();
-    let current = stored_value(&data, &entry.spec);
-    let (_, properties) = states::split(&text);
-    let query = ValueQuery::new(state, &properties, &data, current);
-    if !entry.is_active(&query) {
+    let here = Placed::at(&*lv.host, lv.level, pos)?;
+    let entry = here.on.of_key(key)?;
+    if !here.is_active(entry) {
         return None;
     }
+    let current = here.value(entry);
     if let Some(pick) = pick {
         let target = entry.spec.picked(pick);
         // `KineticScrollValueBehaviour` answers any other pick than the one shown.
         let heard = entry.spec.kinetic && pick != entry.pick(current);
-        let new = write_value(&mut *lv.host, lv.level, pos, &entry, current, target).ok()?;
+        let new = write_value(
+            &mut *lv.host,
+            lv.level,
+            pos,
+            (&here.on, entry),
+            current,
+            target,
+        )
+        .ok()?;
         if new != current || heard {
             crate::glue::logistics::amount::feedback_sound(lv, pos);
         }
@@ -1297,18 +1614,18 @@ pub(crate) fn settings_at(
     Some(current)
 }
 
-/// A fake player's short click on an addon value box (`ScrollValueBehaviour.onShortInteract`): the
+/// A fake player's short click on the addon value box of the setting kept under `key` (`ScrollValueBehaviour.onShortInteract`): the
 /// registered callback when there is one, otherwise the block's own use (`useItemOn`, falling
 /// back to `useWithoutItem`).
 pub(crate) fn fake_short_interact(
     lv: &mut ServerLevel<'_>,
     player: PlayerRef,
     pos: [i32; 3],
-    state: BlockState,
+    (state, key): (BlockState, &str),
     wrench: bool,
     click: &BlockClick<'_>,
 ) {
-    fake_short_interact_with(lv, player, pos, state, wrench, &mut |host, state| {
+    fake_short_interact_with(lv, player, pos, (state, key), wrench, &mut |host, state| {
         let mut answer = None;
         crate::platform::dispatch_use_item_on(HostSide::Server(host), state, click, &mut answer);
         if (answer.is_none() && click.stack.is_none())
@@ -1329,18 +1646,17 @@ fn fake_short_interact_with(
     lv: &mut ServerLevel<'_>,
     player: PlayerRef,
     pos: [i32; 3],
-    state: BlockState,
+    (state, key): (BlockState, &str),
     wrench: bool,
     block_use: &mut dyn FnMut(&mut dyn ServerHost, BlockState),
 ) {
-    let Some((entry, _)) = entry_for_state(&*lv.host, state) else {
+    let Some(here) = Placed::at(&*lv.host, lv.level, pos) else {
         return;
     };
-    let Some(entity) = lv.host.block_entity(lv.level, pos) else {
+    let Some(entry) = here.on.of_key(key) else {
         return;
     };
-    let data = entity.data(&*lv.host).unwrap_or_default();
-    let current = stored_value(&data, &entry.spec);
+    let current = here.value(entry);
     if let Some(callback) = entry.spec.on_short_interact {
         let mut event = ShortInteract {
             host: &mut *lv.host,
@@ -1356,68 +1672,46 @@ fn fake_short_interact_with(
     block_use(&mut *lv.host, state);
 }
 
-/// The setting and board of the registered addon block at `pos` on the client, when its block
-/// entity is there.
-pub(crate) fn board_entry(host: &dyn ClientHost, pos: [i32; 3]) -> Option<Arc<Registered>> {
-    if !is_client_value_block(host, pos) {
-        return None;
-    }
-    let level = host.level(host.dimension())?;
-    let state = level.block_state(host, pos)?;
-    entry_for_state(host, state).map(|(entry, _)| entry)
-}
-
-/// The value a client knows for the addon block at `pos` whose synced data is `data`: the value
-/// Create last sent it for the block (`board::seen`), else the one in its data, else the spec's
-/// default. The server sends the value in answer to the client's question whether or not the box
-/// is active, so a predicate on [`ValueQuery::value`] sees the stored value once it arrives.
-fn known_value(
+/// The setting the addon block at `pos` keeps under `key`, when its block entity is there, and the
+/// value this client knows for it: the one Create last sent it (`board::seen_of`), else the one in
+/// its data, else the spec's default. The server sends the values in answer to the client's question
+/// whether or not a box is active, so a predicate on [`ValueQuery::value`] sees the stored value
+/// once it arrives.
+pub(crate) fn board_entry(
     host: &dyn ClientHost,
     pos: [i32; 3],
-    data: &Compound,
-    spec: &ScrollValueSpec,
-) -> i32 {
-    value_of(super::board::seen(host, pos), data, spec)
+    key: &str,
+) -> Option<(Arc<Registered>, i32)> {
+    let here = Placed::on_client(host, pos)?;
+    let entry = Arc::clone(here.on.of_key(key)?);
+    let value = here.value(&entry);
+    Some((entry, value))
 }
 
-fn value_of(told: Option<i32>, data: &Compound, spec: &ScrollValueSpec) -> i32 {
-    told.map_or_else(|| stored_value(data, spec), |v| spec.clamp(v))
-}
-
-/// The value the client has for the registered addon block at `pos` ([`known_value`]).
-pub(crate) fn client_value(host: &dyn ClientHost, pos: [i32; 3], entry: &Registered) -> i32 {
-    let data = host
-        .level(host.dimension())
-        .and_then(|l| host.block_entity(l, pos))
-        .and_then(|e| e.data(host))
-        .unwrap_or_default();
-    known_value(host, pos, &data, &entry.spec)
-}
-
-/// What the clipboard copies from the registered addon block at `pos`, under its key
-/// (`ScrollValueBehaviour.writeToClipboard`): `{Value: <the value>, Row: 0}`. The value itself,
-/// not its board column, so it pastes onto any block reading `Value` under the same key (a
-/// weighted ejector's stack size under `"Settings"`). A speed is copied as Create's motor copies
-/// its own: its magnitude and its direction's row.
+/// What the clipboard copies from the registered addon block at `pos`, each setting under its
+/// clipboard key (`ScrollValueBehaviour.writeToClipboard`): `{Value: <the value>, Row: 0}`. The
+/// value itself, not its board column, so it pastes onto any block reading `Value` under the same
+/// key (a weighted ejector's stack size under `"Settings"`). A speed is copied as Create's motor
+/// copies its own: its magnitude and its direction's row. Of settings sharing a clipboard key the
+/// last is copied (`tag.put`).
 pub(crate) fn clipboard_write(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> Option<Compound> {
-    let state = lv.block_state(pos)?;
-    let (entry, _) = entry_for_state(&*lv.host, state)?;
-    let entity = entity_of(&*lv.host, lv.level, pos, &entry)?;
-    let data = entity.data(&*lv.host).unwrap_or_default();
-    let value = stored_value(&data, &entry.spec);
-    let Settings { row, value } = if entry.spec.kinetic {
-        entry.pick(value)
-    } else {
-        Settings { row: 0, value }
-    };
+    let here = Placed::at(&*lv.host, lv.level, pos)?;
     let mut tag = Compound::new();
-    tag.insert(
-        entry.spec.clipboard_key.as_str().into(),
-        Tag::Compound(Compound::from([
-            ("Value".into(), Tag::Int(value)),
-            ("Row".into(), Tag::Int(row)),
-        ])),
-    );
+    for entry in here.on.live() {
+        let value = here.value(entry);
+        let Settings { row, value } = if entry.spec.kinetic {
+            entry.pick(value)
+        } else {
+            Settings { row: 0, value }
+        };
+        tag.insert(
+            entry.spec.clipboard_key.as_str().into(),
+            Tag::Compound(Compound::from([
+                ("Value".into(), Tag::Int(value)),
+                ("Row".into(), Tag::Int(row)),
+            ])),
+        );
+    }
     Some(tag)
 }
 
@@ -1428,64 +1722,60 @@ fn int(c: &Compound, key: &str) -> Option<i32> {
     }
 }
 
-/// Reads the clipboard's saved setting onto the registered addon block at `pos`
+/// The `Value` and `Row` the clipboard `tag` holds for `entry`, under its clipboard key.
+fn copied(tag: &Compound, entry: &Registered) -> Option<Settings> {
+    let Some(Tag::Compound(saved)) = tag.get(&entry.spec.clipboard_key.as_str().into()) else {
+        return None;
+    };
+    Some(Settings {
+        row: int(saved, "Row")?,
+        value: int(saved, "Value")?,
+    })
+}
+
+/// Reads the clipboard's saved settings onto the registered addon block at `pos`
 /// (`ScrollValueBehaviour.readFromClipboard`): `Value` is a value, clamped into the spec's range
-/// and snapped to its step, set as a pick is (callbacks, sync and feedback sound). Refused on an
-/// inactive box.
+/// and snapped to its step, set as a pick is (callbacks, sync and feedback sound). Each setting
+/// takes what is under its clipboard key; one with an inactive box refuses. Whether any took one.
 pub(crate) fn clipboard_read(
     lv: &mut ServerLevel<'_>,
     player: PlayerRef,
     pos: [i32; 3],
     tag: &Compound,
 ) -> bool {
-    let Some(state) = lv.block_state(pos) else {
+    let Some(here) = Placed::at(&*lv.host, lv.level, pos) else {
         return false;
     };
-    let Some((entry, _)) = entry_for_state(&*lv.host, state) else {
-        return false;
-    };
-    let Some(Tag::Compound(saved)) = tag.get(&entry.spec.clipboard_key.as_str().into()) else {
-        return false;
-    };
-    let (Some(value), Some(row)) = (int(saved, "Value"), int(saved, "Row")) else {
-        return false;
-    };
-    let pick = if entry.spec.kinetic {
-        Settings { row, value }
-    } else {
-        entry.pick(entry.spec.clamp(value))
-    };
-    settings_at(lv, player, pos, Some(pick), false).is_some()
+    let mut any = false;
+    for entry in here.on.live() {
+        let Some(saved) = copied(tag, entry) else {
+            continue;
+        };
+        let pick = if entry.spec.kinetic {
+            saved
+        } else {
+            entry.pick(entry.spec.clamp(saved.value))
+        };
+        any |= settings_at(lv, player, pos, entry.key, Some(pick), false).is_some();
+    }
+    any
 }
 
 /// Whether the clipboard `tag` holds a setting for the registered addon block at `pos` that its
 /// server takes ([`clipboard_read`]): none on an inactive box. `told` is the value the server last
-/// told the client.
+/// told the client of the setting under a key.
 pub(crate) fn clipboard_pastes_at(
     host: &dyn Host,
     level: LevelRef,
     pos: [i32; 3],
-    told: Option<i32>,
+    told: &dyn Fn(&str) -> Option<i32>,
     tag: &Compound,
 ) -> bool {
-    let entry = level
-        .block_state(host, pos)
-        .and_then(|state| Some((state, entry_for_state(host, state)?)));
-    let Some((state, (entry, text))) = entry else {
-        return false;
-    };
-    let holds = tag
-        .get(&entry.spec.clipboard_key.as_str().into())
-        .is_some_and(|tag| {
-            matches!(tag, Tag::Compound(c) if int(c, "Value").is_some() && int(c, "Row").is_some())
-        });
-    let Some(entity) = entity_of(host, level, pos, &entry).filter(|_| holds) else {
-        return false;
-    };
-    let data = entity.data(host).unwrap_or_default();
-    let (_, properties) = states::split(&text);
-    let value = value_of(told, &data, &entry.spec);
-    entry.is_active(&ValueQuery::new(state, &properties, &data, value))
+    Placed::at(host, level, pos).is_some_and(|here| {
+        let here = here.told(told);
+        let mut live = here.on.live();
+        live.any(|entry| copied(tag, entry).is_some() && here.is_active(entry))
+    })
 }
 
 #[cfg(test)]

@@ -283,7 +283,7 @@ Once a block is registered with `register_part` (on both sides):
 ### Syncing update tags (`synced_keys`)
 
 Create attaches an update-tag handler to your block entity type that sends `Speeds`, `Theory`, `Over`,
-`create:source_face`, `Gen`, and `Freezes`, and `ScrollValue` when the block has a
+`create:source_face`, `Gen`, and `Freezes`, and `ScrollValue` (or each setting's own data key) when the block has a
 [setting](addon-settings.md#a-setting-on-a-kinetic-part).
 
 The Sunrise SDK sends the **first** update tag returned by a block entity type's parts, in attachment order. If your
@@ -1266,14 +1266,16 @@ reads must be synced by the addon's own update tag ([§3](#syncing-update-tags-s
 the id, reserved namespace, roles of the block and its type both ways (`ActsAsCreate`, `ConflictingRole`), range,
 step, default grid, milestone, placement and board size (`MAX_BOARD_COLUMNS`, 256). See [Settings
 widgets](addon-settings.md) for the callback contexts, clamping and board rules, client/server interaction and
-limits (one integer setting per block, none on a Redstone Link, no arbitrary
+limits (none on a Redstone Link, no arbitrary
 `ValueBoxTransform` or custom value-box contents).
 A kinetic part may have a setting too: `ScrollValueSpec::kinetic` is the creative motor's speed setting, and
 `value_in` reads the value in the part's `PartFn` ([a setting on a kinetic
 part](addon-settings.md#a-setting-on-a-kinetic-part)). From the release after `6.0.11-0.2.11`,
 `ScrollValueSpec::options` is a pick from a list on a board of icons ([a pick from a
-list](addon-settings.md#a-pick-from-a-list)).
-A printed schematic keeps the value, as with Create's own blocks.
+list](addon-settings.md#a-pick-from-a-list)). From the release after `6.0.11-0.2.13`, a block may have [several
+settings](addon-settings.md#several-settings-on-one-block), each kept under its own `with_data_key`, and so may a
+[hinge](addon-settings.md#settings-on-a-hinge).
+A printed schematic keeps the values, as with Create's own blocks.
 
 ---
 

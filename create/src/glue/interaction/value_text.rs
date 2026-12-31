@@ -277,7 +277,7 @@ fn world_number(
     let _ = event.draw.text(origin, pose, text, options);
 }
 
-/// Draws the value text of the addon block looked at, on its active value box on the face looked
+/// Draws the value text of the addon block looked at, on each active value box on the face looked
 /// at (`ScrollValueRenderer` with `ValueBox.TextValueBox`), or the icon of the option picked
 /// (`IconValueBox`).
 pub(super) fn addon_values(
@@ -288,19 +288,20 @@ pub(super) fn addon_values(
         return;
     };
     let wrench = crate::glue::interaction::wrench_in_hand(host);
-    let Some(box_) = super::addon_settings::client_box_on_side(host, pos, side, wrench) else {
-        return;
-    };
-    let Some(value) = super::board::seen(host, pos) else {
-        return;
-    };
-    let Some(frame) = super::hud::BoxFrame::of(host, pos, side, box_.slot, box_.scale) else {
-        return;
-    };
-    if let Some(cell) = box_.entry.icon(value) {
-        super::hud::option_icon(host, event, &frame, cell);
-        return;
+    for box_ in super::addon_settings::client_boxes_on_side(host, pos, side, wrench) {
+        let entry = &box_.entry;
+        let Some(value) = super::board::seen_of(host, pos, entry.key) else {
+            continue;
+        };
+        let Some(frame) = super::hud::BoxFrame::of(host, pos, side, box_.slot, box_.scale) else {
+            return;
+        };
+        let frame = frame.turned(box_.turn);
+        if let Some(cell) = entry.icon(value) {
+            super::hud::option_icon(host, event, &frame, cell);
+            continue;
+        }
+        let text = entry.format(entry.spec.clamp(value));
+        world_number(event, &frame, &styled(text));
     }
-    let text = box_.entry.format(box_.entry.spec.clamp(value));
-    world_number(event, &frame, &styled(text));
 }

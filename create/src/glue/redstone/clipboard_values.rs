@@ -25,7 +25,7 @@ use super::block_at;
 use crate::glue::contraptions::chassis;
 use crate::glue::display::clipboard;
 use crate::glue::interaction::values;
-use crate::glue::interaction::{addon_filters, addon_settings, value_seen};
+use crate::glue::interaction::{addon_filters, addon_settings, value_seen_of};
 use crate::glue::items::{self, filters};
 use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedInventory as _;
@@ -1030,7 +1030,8 @@ pub(crate) fn hover_tip(host: &dyn ClientHost) -> Option<([i32; 3], Vec<String>)
             pastes(b, &t)
         } else if is_setting {
             host.level(host.dimension()).is_some_and(|l| {
-                addon_settings::clipboard_pastes_at(host, l, pos, value_seen(host, pos), &t)
+                let told = |key: &str| value_seen_of(host, pos, key);
+                addon_settings::clipboard_pastes_at(host, l, pos, &told, &t)
             })
         } else if is_filter {
             pastes_filtering(&t)
@@ -1203,11 +1204,19 @@ mod addon_settings_tests {
                     assert_eq!(saved.get(&"Value".into()), Some(&Tag::Int(20)));
                     assert_eq!(saved.get(&"Row".into()), Some(&Tag::Int(0)));
                     assert!(addon_settings::clipboard_pastes_at(
-                        &*lv.host, lv.level, to, None, &tag
+                        &*lv.host,
+                        lv.level,
+                        to,
+                        &|_| None,
+                        &tag
                     ));
                     let other_tag = Compound::from([("Other".into(), Tag::Int(1))]);
                     assert!(!addon_settings::clipboard_pastes_at(
-                        &*lv.host, lv.level, to, None, &other_tag
+                        &*lv.host,
+                        lv.level,
+                        to,
+                        &|_| None,
+                        &other_tag
                     ));
                     let held = clipboard::with_copied_values(&*lv.host, &clipboard_stack, tag);
                     assert!(paste(&mut lv, player, to, Dir::South, &held));
