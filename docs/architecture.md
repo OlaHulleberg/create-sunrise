@@ -213,7 +213,7 @@ ambience), packages, stock, schematics, decor, copycats, items and equipment, ad
    in a ring. This is where the port leaves Create: there each reloaded part keeps its saved speed and turns the stopped
    line again, and an unloaded part's stress is forgotten at the next count. What a column was
    driven by is known while the world is open. For after a restart, each part that an unloaded one turns is saved with what
-   turns that one in turn (`Through`), by way of all that are unloaded. Without it (version 0.2.12 and older, and columns
+   turns that one in turn (`Through`), by way of all that are unloaded. Without it (version 0.2.13 and older, and columns
    that didn't come together since) the saved sources and speeds alone decide.
    A speed over the limit isn't handed on: the part that would give it attaches again and breaks by Create's rule.
    A train takes its blocks out of columns that are written apart from the railway's file. That file is therefore also written as
