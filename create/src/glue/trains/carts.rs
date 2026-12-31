@@ -7360,6 +7360,9 @@ mod tests {
                     for (last, goes) in [(HERE, false), (there, true)] {
                         cart_log::is_at(nc.uuid, there);
                         cart_log::is_at(nc.uuid, last);
+                        let none = std::collections::BTreeSet::new;
+                        let now = Compound::new;
+                        cart_log::moved(0, nc.uuid, (0, now), 1, &none(), now());
                         crashed(&[]);
                         s.in_nether = None;
                         follow_rider(&nc, rider, nc.pos);
@@ -7367,6 +7370,15 @@ mod tests {
                         level_tick(&mut s.level());
                         assert!(s.removed.is_empty(), "the other may not have it");
                         assert_eq!(cart_log::unread(), [nc.uuid]);
+                        assert!(cart_log::is_unmet(nc.uuid), "it may be the older one");
+                        let mut connected = create_engine::psi::Stationary::default();
+                        connected.start_transferring_to(held_key(nc.uuid), 1.0);
+                        connected.on_content_transferred();
+                        with_world(|w| w.dims[0].psis.insert([9, 64, 9], connected));
+                        let on = payload(s, rider).unwrap();
+                        lend_to_interfaces(&mut s.level(), &[on]);
+                        assert!(CARTS.with_borrow(|c| c.lent.is_empty()));
+                        with_world(|w| w.dims[0].psis.clear());
                         s.in_nether = Some((nc.uuid, copy));
                         let own = vec![None, Some(s.stack(ITEM, 7))];
                         s.own_items = Some((nc.entity, own));
