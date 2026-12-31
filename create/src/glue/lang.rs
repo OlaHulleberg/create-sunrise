@@ -37,6 +37,9 @@ pub(crate) const PACKAGE_TOO_BIG: &str = "create.gui.package_too_big";
 /// A train that went back into the world, as the railway's file can't be written.
 pub(crate) const NOT_SAVED: &str = "create.train_assembly.not_saved";
 
+/// A minecart's structure of Create for Java, which its item keeps.
+pub(crate) const CART_OF_JAVA: &str = "create.contraption.minecart_contraption_of_java";
+
 /// A settings file that can't be written.
 pub(crate) const SETTINGS_NOT_SAVED: &str = "create.settings.not_saved";
 
@@ -123,6 +126,11 @@ pub(crate) fn install(host: &dyn ClientHost) {
             (
                 SETTINGS_NOT_SAVED.to_owned(),
                 "The settings can't be saved: %s".to_owned(),
+            ),
+            (
+                CART_OF_JAVA.to_owned(),
+                "Saved by Create for Java: it can't be placed yet"
+                    .to_owned(),
             ),
             (
                 NEEDS_FLIGHT.to_owned(),
@@ -228,6 +236,7 @@ mod tests {
             super::SCHEDULE_CANNOT_RUN_AUTO,
             super::SCHEDULE_NOT_CHANGED,
             super::NOT_SAVED,
+            super::CART_OF_JAVA,
             super::SETTINGS_NOT_SAVED,
         ] {
             assert!(key.starts_with("create."), "{key}");

@@ -128,6 +128,7 @@ impl Hooks for Create {
         event: &mut crate::platform::AddSectionGeometryEvent<'_>,
     ) {
         (event.renderers).register(std::sync::Arc::new(glue::decor::GirderFinder));
+        (event.renderers).register(std::sync::Arc::new(glue::trains::curve_sections::Curves));
     }
 
     /// `AllBlocks.CONTROLLER_RAIL.color(..)`: the controller rail's middle in the redstone
@@ -430,6 +431,14 @@ impl Hooks for Create {
         glue::told::level_tick(&mut lv);
         glue::nearby::level_tick(&mut lv, SUBSYSTEMS);
         glue::trains::send_coming(&mut lv);
+    }
+
+    fn player_inventory_changed(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut crate::platform::PlayerInventoryChangedEvent<'_>,
+    ) {
+        glue::items::inventory_changed(&*host, event.player, event.stacks);
     }
 
     fn player_logged_in(&self, host: &mut dyn ServerHost, event: &mut PlayerLoggedInEvent<'_>) {

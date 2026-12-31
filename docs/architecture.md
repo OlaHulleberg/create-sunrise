@@ -60,6 +60,7 @@ Core glue modules:
 | `glue/schematics/renderer.rs` | A deployed schematic's ghost: its blocks drawn once into a recording as a moving structure's are (`contraptions::draw::draw_blocks`), then as model copies, and as lit faces of any sprite (`pipelines::faces`) where no model is what shows. |
 | `glue/schematics/sheets.rs` | The textures those faces are drawn with: each block sprite's own copy, made on the client's tick, or the file of a joined sheet. |
 | `glue/schematics/shots.rs` | What a schematicannon has in the air: told to clients once a shot, and drawn from the game time (`create_engine::schematicannon::Shot`). |
+| `glue/trains/curve_sections.rs` | Curved track as part of the chunk sections it lies in (`add_section_geometry`): a curve's faces are cut at the sections' borders (`create_engine::section_cut`) when its track's data comes, and handed out as the sections are built. The track's block entity draws only a curve's crack, the curves sections can't show (partly outside the level's height, or with an addon's or a resource pack's models that are half see-through, tinted, varied or have texture coordinates past their sprite; plain holes are fine), and for a second those the sections just took over from it. A section takes 262,144 quads: past about 170 girder curves of 9 by 9 in one section, the rest isn't drawn. |
 | `glue/trains/section_view.rs` | The signal sections near a player with a signal in hand: worked out on the server (`create_engine::section_view`), sent when they change, drawn along the track by the client. |
 | `glue/decor/girder_brackets.rs` | The brackets of girders (`ConnectedGirderModel`): found as their section is meshed, set as the block's extra models. |
 | `glue/redstone/observables.rs` | Other mods' blocks registered with `create::api::threshold::register_observable`: read by a threshold switch before the items and fluids they show (`ThresholdSwitchObservable`). |
@@ -135,7 +136,8 @@ ambience), packages, stock, schematics, decor, copycats, items and equipment, ad
    (`create_engine::java_contents`), and the game brings each stack up to its own version. The port's own keys win. A
    cannon's print reads the filters alone. Data of the port's types with Java's ids (a toolbox) waits for the same tick
    (`kinetics::unmarked`), since a loading block entity has no server to bring stacks up with. A world of Create for Java
-   takes the same way.
+   takes the same way. Its logistics networks are read from its own file in the world's folder (`world_data::read_javas`), once, where the
+   port has none, and a stack's components as it comes into a player's inventory (`items::javas`).
    What a block entity holds as it comes is not written back to it: its speeds, its kinetic state and a belt segment's
    place in its chain are written only where they differ from what was read (`kinetics::CAME`,
    `CreateWorld::take_kinetic_changes`, `take_belt_records`). Data that a command gives it ends that knowledge

@@ -112,6 +112,45 @@ pub(super) fn read_file(host: &dyn ServerHost, file: &str) -> Option<io::Result<
     Some(read(&folder(host)?, file))
 }
 
+/// The most a file of Create for Java's may hold.
+const MOST_OF_JAVAS: usize = 1 << 26;
+
+/// What Create for Java saved for the world as `name` (`SavedData`): in the world's `data`, or in
+/// the overworld's folder of a world this game made.
+pub(super) fn read_javas(host: &dyn ServerHost, name: &str) -> Option<Compound> {
+    let world = host.world_dir()?;
+    let overworld = world.join("dimensions/minecraft/overworld");
+    let file = [world, overworld]
+        .map(|dir| dir.join("data").join(format!("{name}.dat")))
+        .into_iter()
+        .find(|file| file.is_file())?;
+    match read_named(&file) {
+        Ok(data) => Some(data),
+        Err(e) => {
+            log::warn!("create: {} can't be read: {e}", file.display());
+            None
+        }
+    }
+}
+
+fn read_named(file: &Path) -> io::Result<Compound> {
+    let mut raw = gzip::decode(&fs::read(file)?, MOST_OF_JAVAS).map_err(invalid)?;
+    // The root's name, which the network form leaves out.
+    let named = raw.get(1..3).map(|n| u16::from_be_bytes([n[0], n[1]]));
+    let name = 1..3 + usize::from(named.ok_or_else(|| invalid("cut short"))?);
+    if name.end > raw.len() {
+        return Err(invalid("cut short"));
+    }
+    raw.drain(name);
+    match Tag::from_network_bytes(&raw, Some(u64::MAX)).map_err(invalid)? {
+        (Tag::Compound(mut root), _) => match root.remove(&"data".into()) {
+            Some(Tag::Compound(data)) => Ok(data),
+            _ => Err(invalid("no data")),
+        },
+        _ => Err(invalid("not a compound")),
+    }
+}
+
 /// Writes `file` of the world's folder; whether it was written.
 pub(super) fn write_file(host: &dyn ServerHost, file: &str, data: Compound) -> bool {
     folder(host).is_some_and(|dir| put(&dir, file, data))
@@ -194,7 +233,7 @@ fn write(dir: &Path, file: &str, raw: &[u8]) -> io::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::glue::temp_dir::TempDir;
     use crate::glue::trains::test_server::{TestServer, isolated_assembly};
@@ -235,6 +274,45 @@ mod tests {
             assert!(encoded_inside(tag, 5).unwrap() == own);
         }
         assert!(encoded(&deep(508)).is_ok() && encoded_inside(deep(508), 5).is_err());
+    }
+
+    /// `root` as `NbtIo.writeCompressed` writes a file, its root named `name`.
+    pub(in crate::glue) fn javas(name: &str, root: Compound) -> Vec<u8> {
+        let mut raw = encoded(&Tag::Compound(root)).unwrap();
+        let named = [&(name.len() as u16).to_be_bytes()[..], name.as_bytes()].concat();
+        raw.splice(1..1, named);
+        gzip::encode(&raw).unwrap()
+    }
+
+    #[test]
+    fn a_file_of_java_s_is_read_and_a_damaged_one_is_not() {
+        let world = TempDir::new("create-world");
+        let file = world.path().join("a.dat");
+        let root = |data| {
+            Compound::from([
+                ("data".into(), data),
+                ("DataVersion".into(), Tag::Int(3955)),
+            ])
+        };
+        for name in ["", "root"] {
+            fs::write(&file, javas(name, root(Tag::Compound(data(4))))).unwrap();
+            assert!(read_named(&file).unwrap() == data(4));
+        }
+        let whole = fs::read(&file).unwrap();
+        let bad = [
+            whole[..whole.len() / 2].to_vec(),
+            Vec::new(),
+            b"no gzip".to_vec(),
+            gzip::encode(&[]).unwrap(),
+            gzip::encode(&[10, 0xff, 0xff, 1]).unwrap(),
+            gzip::encode(&vec![0; MOST_OF_JAVAS + 1]).unwrap(),
+            javas("", root(Tag::Int(1))),
+            javas("", Compound::new()),
+        ];
+        for bytes in bad {
+            fs::write(&file, bytes).unwrap();
+            assert!(read_named(&file).is_err());
+        }
     }
 
     #[test]

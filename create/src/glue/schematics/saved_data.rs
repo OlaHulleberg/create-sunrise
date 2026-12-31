@@ -523,9 +523,80 @@ pub(in crate::glue) fn from_java(
     tag: &Compound,
 ) -> Option<Compound> {
     let up = |item, old| java_item(host, item, old);
-    ported(block, tag, |data| {
+    let flying = (block == Block::Schematicannon).then(|| in_flight(host, tag));
+    ported(block, flying.as_ref().unwrap_or(tag), |data| {
         create_engine::java_contents::read(block, data, &up)
     })
+}
+
+/// A cannon's data with the blocks it has in flight as this game has them. One it doesn't have
+/// is left out, so that its item comes back.
+fn in_flight(host: &dyn Host, tag: &Compound) -> Compound {
+    let mut tag = tag.clone();
+    if let Some(Tag::List(flying)) = tag.get_mut(&"FlyingBlocks".into()) {
+        for shot in flying {
+            let Tag::Compound(shot) = shot else { continue };
+            let key = "BlockState".into();
+            let Some(Tag::Compound(state)) = shot.remove(&key) else {
+                continue;
+            };
+            let state = upgraded(host, NbtDataType::BlockState, Some(JAVA), &state);
+            let state = super::body::to_engine(&Tag::Compound(state));
+            if let Some(state) = PaletteState::saved(&state)
+                && host.block_state_id(state.name()).is_some()
+                && let Some(state) = super::resolve_state(host, state.name(), state.properties())
+                && let Some(text) = host.block_state_string(state)
+            {
+                shot.insert(key, Tag::String(text.as_str().into()));
+            }
+        }
+    }
+    tag
+}
+
+/// `stack` with what Create for Java kept in its components where the port keeps it. None where it
+/// kept nothing there that the port reads.
+pub(in crate::glue) fn carried(host: &dyn Host, stack: &ItemStack) -> Option<ItemStack> {
+    let components = stack.components()?.as_nbt();
+    if !holds_components(components) {
+        return None;
+    }
+    let up = |item, old| java_item(host, item, old);
+    let components = super::body::to_engine(&Tag::Compound(components.clone()));
+    let read = create_engine::java_contents::carried(&components, &up)?;
+    let Tag::Compound(read) = super::body::to_game(&read) else {
+        return None;
+    };
+    let mut stack = stack.clone();
+    stack.set_components(read).ok()?;
+    Some(stack)
+}
+
+fn holds_components(components: &Compound) -> bool {
+    let inside = |e: &Tag| {
+        let Tag::Compound(e) = e else { return false };
+        let stack = match e.get(&"item".into()) {
+            Some(Tag::Compound(stack)) => stack,
+            _ => e,
+        };
+        matches!(stack.get(&"components".into()), Some(Tag::Compound(c)) if holds_components(c))
+    };
+    components.iter().any(|(key, value)| {
+        let key = key.to_string_lossy();
+        let held = create_engine::java_contents::HOLDS.contains(&&*key);
+        key.starts_with("create:") && key != create_engine::mounted::DATA_KEY
+            || held && matches!(value, Tag::List(list) if list.iter().any(inside))
+    })
+}
+
+/// The logistics networks Create for Java saved for the world, as the port saves them.
+pub(in crate::glue) fn javas_networks(host: &dyn Host, data: &Compound) -> Option<Compound> {
+    let up = |item, old| java_item(host, item, old);
+    let data = super::body::to_engine(&Tag::Compound(data.clone()));
+    match super::body::to_game(&create_engine::java_contents::networks(&data, &up)) {
+        Tag::Compound(networks) => Some(networks),
+        _ => None,
+    }
 }
 
 /// Whether [`from_java`] reads more in `tag` than [`settings_from_java`], or stacks to bring up to
@@ -1044,7 +1115,10 @@ fn in_this_game(host: &dyn Host, item: &mut Compound) -> bool {
     if let Some(Tag::Compound(all)) = item.get_mut(&components) {
         all.retain(|key, _| {
             let key = key.to_string_lossy();
-            known(host, &key) || left_out("item component", &key)
+            // What a minecart's structure holds stays with its item, which isn't placed without it.
+            key == create_engine::mounted::DATA_KEY
+                || known(host, &key)
+                || left_out("item component", &key)
         });
         for key in create_engine::java_contents::HOLDS {
             if let Some(Tag::List(list)) = all.get_mut(&key.into()) {

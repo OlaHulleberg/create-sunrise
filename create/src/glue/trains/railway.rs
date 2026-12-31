@@ -513,6 +513,7 @@ impl Subsystem for Trains {
         super::client::tick(host);
         super::structure_renderer::client_tick(host);
         super::curve_pick::tick(host);
+        super::curve_sections::client_tick(host);
         super::section_view::client_tick(&*host);
         super::track_preview::tick(host);
     }
@@ -528,6 +529,7 @@ impl Subsystem for Trains {
     fn client_chunk_unload(&self, chunk: [i32; 2]) {
         super::station_draw::chunk_unloaded(chunk);
         super::curve_pick::chunk_unloaded(chunk);
+        super::curve_sections::chunk_unloaded(chunk);
     }
 
     fn interaction_key(
@@ -581,6 +583,7 @@ impl Subsystem for Trains {
 
     fn models_baked(&self, host: &mut dyn ClientHost) {
         super::carriage_draw::models_baked(&*host);
+        super::curve_sections::models_baked(&*host);
     }
 
     fn submit_custom_geometry(
@@ -627,6 +630,7 @@ impl Subsystem for Trains {
 
     fn client_reset(&self) {
         super::curve_pick::reset();
+        super::curve_sections::reset();
         super::track_preview::reset();
         super::station_draw::client_reset();
         super::station_map::client_reset();
