@@ -74,7 +74,8 @@ impl<R> Default for CargoLog<R> {
 impl<R: Contents> CargoLog<R> {
     /// Move `since` with the columns `with` left `now` on cart `cart`, which held `before` since
     /// move `was`. The columns that are to name it: those of the moves it covers too, as columns that
-    /// take turns would add a state with every move.
+    /// take turns would add a state with every move. The least it held during those is a state of its
+    /// own.
     pub fn moved(
         &mut self,
         cart: u128,
@@ -92,12 +93,22 @@ impl<R: Contents> CargoLog<R> {
         let named = cargo.states[1..].iter().rposition(|s| !open(s));
         let from = named.map_or(1, |i| i + 2);
         let again = |s: &State<R>| s.with == now.with || !s.with.is_disjoint(&now.with);
+        let mut least: Option<R> = None;
         if let Some(i) = cargo.states[from..].iter().position(again) {
             for covered in cargo.states.drain(from + i..) {
                 now.with.extend(covered.with);
+                least = Some(match least {
+                    Some(least) => least.least(&covered.held),
+                    None => covered.held,
+                });
             }
         }
         let with = now.with.clone();
+        // Of columns only some of which are on disk one may have what the cart gave it in between.
+        if let Some(held) = least.filter(|_| with.len() > 1) {
+            let held = held.least(&now.held);
+            cargo.states.push(State::new(now.since, with.clone(), held));
+        }
         cargo.states.push(now);
         with
     }
@@ -348,6 +359,67 @@ mod tests {
             log.carts().next().unwrap().1.len() <= 4,
             "A names the one before"
         );
+    }
+
+    /// Hoppers of three columns put items in a cart and take them out in random order, columns and
+    /// the cart are written at random moments, and the game dies. Moves told as one leave the cart
+    /// no more than each on its own would.
+    #[test]
+    fn moves_told_as_one_never_leave_more_in_the_cart() {
+        const ALL: [Column; 3] = [A, B, (0, [5, 5])];
+        let mut seed = 1_u64;
+        let mut pick = |n: u64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005);
+            seed = seed.wrapping_add(1);
+            (seed >> 33) % n
+        };
+        let mut same = 0;
+        for world in 0..20_000 {
+            let mut log = CargoLog::default();
+            let (mut names, mut on_disk, mut last) = ([0; 3], [0; 3], [0; 3]);
+            let mut has = [0; 3];
+            let mut moves = vec![(0, 0, 20)];
+            for id in 1..=2 + pick(12) as i64 {
+                let i = pick(3) as usize;
+                if pick(8) == 0 {
+                    log.column_written(ALL[i]);
+                    (on_disk[i], has[i]) = (names[i], last[i]);
+                    continue;
+                }
+                let (was, held) = (moves[moves.len() - 1], pick(40) as i64);
+                let now = State::new(id, BTreeSet::from([ALL[i]]), vec![held]);
+                let named = log.moved(CART, (was.0, || vec![was.2]), now);
+                for (c, name) in ALL.iter().zip(&mut names) {
+                    *name = if named.contains(c) { id } else { *name };
+                }
+                // Those with one column in a row are one, till that is written.
+                if moves.len() > 1 && was.1 == i && has[i] < was.0 {
+                    moves.pop();
+                }
+                last[i] = id;
+                moves.push((id, i, held));
+            }
+            // What the cart would hold, had the log each move and the columns only their own.
+            let (mut each, mut whole) = (20, true);
+            for (id, i, held) in &moves[1..] {
+                let there = has[*i] >= *id;
+                whole &= there;
+                each = match (whole, there) {
+                    (true, _) => *held,
+                    (false, true) => each.min(*held),
+                    (false, false) => each,
+                };
+            }
+            let (since, _, held) = moves[moves.len() - 1];
+            let names: Vec<_> = ALL.into_iter().zip(on_disk).collect();
+            let holds = opened(&log, &names, since, &[held])[0];
+            assert!(
+                holds <= each,
+                "world {world}: {holds} for {each}: {moves:?}"
+            );
+            same += i64::from(holds == each);
+        }
+        assert!(same > 10_000, "nor fewer in most: {same}");
     }
 
     #[test]
