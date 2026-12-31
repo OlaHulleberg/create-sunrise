@@ -32,7 +32,10 @@ beside it with the same scripts.
   With 50,000 blocks around them the first build takes 155, 147 and 200 ms, once; new light every half second 0.5, 0.5
   and 0.7 ms, 3.7 ms at worst.
 - **Belts:** a belt laid to the east is printed as `facing=west` with its ends the other way round. Create's
-  `Belt` launcher does the same, and it runs the same way. Nothing was changed; a test holds it now.
+  `LaunchedItem.ForBelt` does the same, and it runs the same way. Nothing was changed; a test holds it now.
+- **Tests:** the curve's place and turn, the brackets, the marks and their turn, the flywheel's shaft, the burner and the
+  old curve entries each have a test that fails without the change. The encased cog's casing is checked in game only, and
+  the belt's test passes on main too.
 - **Left:** a ghost shows no items, fluids and texts, no controller on a lectern, and the marks of a pick on a curve
   only as the station's flag. A structure can't carry tracks or stations, as in Create.
 - **From #1561's list of what wasn't played:** a steam engine with a stressometer and goggles, a cannon printing over a
