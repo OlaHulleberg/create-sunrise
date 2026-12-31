@@ -6,6 +6,7 @@ use super::super::items::{self, Item};
 use super::super::net;
 use super::super::server::{ServerLevel, update_all};
 use super::super::world::with_world;
+use super::addon_settings::DATA_KEY;
 use crate::glue::names::Named as _;
 use crate::platform::{
     Direction, Flow, GameMode, Hand, Host, InteractionResult, NeighbourUpdate, PlayerRef,
@@ -25,6 +26,12 @@ pub(crate) const VALUE: &str = "create:value";
 /// whether a wrench is in hand), from the client.
 pub(crate) const VALUE_SETTINGS: &str = "create:value_settings";
 
+/// [`VALUE`] and [`VALUE_SETTINGS`] of a setting an addon's block keeps under a key of its own
+/// (`ValueSettingsPacket.behaviourIndex`): the key ([`keyed`]), then the same words. A question asks
+/// for all of a block's settings, so it never comes here.
+pub(crate) const VALUE_OF: &str = "create:value_of";
+pub(crate) const VALUE_SETTINGS_OF: &str = "create:value_settings_of";
+
 /// The key in a kinetic block entity's client data counting the looks at its value box.
 pub(crate) const LOOKS: &str = "create:value_looks";
 
@@ -42,6 +49,31 @@ pub(crate) fn looks(pos: [i32; 3]) -> Option<i32> {
 /// `[i32]` as the channels carry them.
 pub(super) fn encode(words: &[i32]) -> Vec<u8> {
     words.iter().flat_map(|v| v.to_le_bytes()).collect()
+}
+
+/// `words` about the setting kept under `key`: the key's length, the key, the words.
+pub(super) fn keyed(key: &str, words: &[i32]) -> Vec<u8> {
+    let mut data = encode(&[key.len() as i32]);
+    data.extend_from_slice(key.as_bytes());
+    data.extend(encode(words));
+    data
+}
+
+/// The key and the words of a [`keyed`] message; None for one cut short.
+pub(super) fn split_keyed(data: &[u8]) -> Option<(&str, &[u8])> {
+    let (len, rest) = data.split_first_chunk::<4>()?;
+    let len = usize::try_from(i32::from_le_bytes(*len)).ok()?;
+    let (key, words) = rest.split_at_checked(len)?;
+    Some((std::str::from_utf8(key).ok()?, words))
+}
+
+/// Sends the client's pick on, or short click of, the setting kept under `key`.
+pub(super) fn send_settings(host: &mut dyn crate::platform::ClientHost, key: &str, words: &[i32]) {
+    if key == DATA_KEY {
+        net::send_to_server(host, VALUE_SETTINGS, &encode(words));
+    } else {
+        net::send_to_server(host, VALUE_SETTINGS_OF, &keyed(key, words));
+    }
 }
 
 /// A message's little-endian `i32` words (a trailing part of one left out).
@@ -375,8 +407,11 @@ pub(super) fn right_click(host: &mut dyn ServerHost, event: &mut RightClickBlock
         })
         .flatten()
     };
-    let addon_hit = hit.is_none()
-        && super::addon_settings::server_box_hit(&*lv.host, lv.level, pos, side, wrench, aim);
+    let addon_hit = if hit.is_none() {
+        super::addon_settings::server_box_hit(&*lv.host, lv.level, pos, side, wrench, aim)
+    } else {
+        None
+    };
     if let Some(block) = hit {
         if aim.is_none() {
             // The roller's filter comes before its mode (`actors::MountedPart`), and a valve
@@ -388,11 +423,12 @@ pub(super) fn right_click(host: &mut dyn ServerHost, event: &mut RightClickBlock
                 fake_interact(host, block, state, click);
             }
         }
-    } else if addon_hit {
+    } else if let Some(key) = addon_hit {
         if aim.is_none()
             && let Some(state) = lv.block_state(pos)
         {
-            super::addon_settings::fake_short_interact(&mut lv, player, pos, state, wrench, click);
+            let of = (state, key);
+            super::addon_settings::fake_short_interact(&mut lv, player, pos, of, wrench, click);
         }
     } else if let Some(hit) = super::addon_filters::server_hit(&*lv.host, lv.level, pos, side, aim)
     {
@@ -459,6 +495,21 @@ pub(super) fn value_settings_from_client(
     player: PlayerRef,
     data: &[u8],
 ) {
+    settings_from_client(host, player, DATA_KEY, data);
+}
+
+/// [`value_settings_from_client`] about a setting an addon's block keeps under its own key.
+pub(super) fn value_settings_of_from_client(
+    host: &mut dyn ServerHost,
+    player: PlayerRef,
+    data: &[u8],
+) {
+    if let Some((key, words)) = split_keyed(data) {
+        settings_from_client(host, player, key, words);
+    }
+}
+
+fn settings_from_client(host: &mut dyn ServerHost, player: PlayerRef, key: &str, data: &[u8]) {
     let w = words(data);
     // A short click's last word: whether the main hand holds a wrench (a guest's hand is the
     // client's to see; an addon's setting reads the hand here instead).
@@ -484,20 +535,18 @@ pub(super) fn value_settings_from_client(
     let Some(mut lv) = ServerLevel::new(host, &dimension) else {
         return;
     };
+    if lv
+        .block_state(pos)
+        .is_some_and(|s| super::addon_settings::is_registered_state(&*lv.host, s))
+    {
+        addon_settings_from_client(&mut lv, player, pos, key, pick, short.is_some());
+        return;
+    }
+    // Only an addon's settings have keys of their own.
+    if key != DATA_KEY {
+        return;
+    }
     let Some(value) = settings_at(&mut lv, player, pos, pick, short, ctrl) else {
-        // An inactive addon box takes nothing, but a question still gets its value: a client
-        // knows only the value it is sent, and the box's `ActiveFn` there may turn on it.
-        if pick.is_none()
-            && short.is_none()
-            && let Some(value) = super::addon_settings::get_value(&*lv.host, lv.level, pos)
-        {
-            net::send_to_player(
-                lv.host,
-                player,
-                VALUE,
-                &encode(&[pos[0], pos[1], pos[2], value]),
-            );
-        }
         return;
     };
     if pick.is_some() {
@@ -506,13 +555,7 @@ pub(super) fn value_settings_from_client(
     // A question alone (no pick, no click) is the client looking at the block: its block entity
     // is sent again, so the client draws it anew with the value (`value_text`).
     if pick.is_none() && short.is_none() {
-        LOOKED.with_borrow_mut(|m| {
-            let n = m.entry(pos).or_insert(0);
-            *n = n.wrapping_add(1);
-        });
-        if let Some(holder) = lv.host.block_entity(lv.level, pos) {
-            let _ = holder.sync(&mut *lv.host);
-        }
+        looked_at(&mut lv, pos);
     }
     net::send_to_player(
         lv.host,
@@ -520,6 +563,52 @@ pub(super) fn value_settings_from_client(
         VALUE,
         &encode(&[pos[0], pos[1], pos[2], value]),
     );
+}
+
+/// A client looks at the value box at `pos`: its block entity is sent again with one look more.
+fn looked_at(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
+    LOOKED.with_borrow_mut(|m| {
+        let n = m.entry(pos).or_insert(0);
+        *n = n.wrapping_add(1);
+    });
+    if let Some(holder) = lv.host.block_entity(lv.level, pos) {
+        let _ = holder.sync(&mut *lv.host);
+    }
+}
+
+/// A client's pick, short click (`short`) or question about the addon block with settings at `pos`.
+/// An inactive box takes neither of the first two, but a question still gets the values: a client
+/// knows only those it is sent, and a box's `ActiveFn` there may turn on them. Every value goes
+/// back, as `sendData` tells all of a block's behaviours: a change callback may have set another.
+fn addon_settings_from_client(
+    lv: &mut ServerLevel<'_>,
+    player: PlayerRef,
+    pos: [i32; 3],
+    key: &str,
+    pick: Option<board::Settings>,
+    short: bool,
+) {
+    use super::addon_settings;
+    if pick.is_some() || short {
+        // The click takes the wrench from the player's hand here, not from the message.
+        if addon_settings::settings_at(lv, player, pos, key, pick, short).is_none() {
+            return;
+        }
+        if pick.is_some() {
+            crate::glue::advancements::speed_controller(lv, pos);
+        }
+    } else if addon_settings::values_at(&*lv.host, lv.level, pos).1 {
+        looked_at(lv, pos);
+    }
+    let [x, y, z] = pos;
+    for (key, value) in addon_settings::values_at(&*lv.host, lv.level, pos).0 {
+        let words = [x, y, z, value];
+        if key == DATA_KEY {
+            net::send_to_player(lv.host, player, VALUE, &encode(&words));
+        } else {
+            net::send_to_player(lv.host, player, VALUE_OF, &keyed(key, &words));
+        }
+    }
 }
 
 /// `ScrollValueBehaviour.getClipboardKey` of a block whose value box `settings_at` serves: the
@@ -571,8 +660,8 @@ pub(crate) fn settings_at(
         .block_state(pos)
         .is_some_and(|s| super::addon_settings::is_registered_state(&*lv.host, s))
     {
-        // An addon's short click takes the wrench from the player's hand here, not `short`'s.
-        return super::addon_settings::settings_at(lv, player, pos, pick, short.is_some());
+        let short = short.is_some();
+        return super::addon_settings::settings_at(lv, player, pos, DATA_KEY, pick, short);
     }
     if lv
         .block_state(pos)
@@ -816,6 +905,21 @@ mod tests {
                         with_world(|w| w.dims[0].arms.running.clone()),
                         Some(vec![pos])
                     );
+
+                    // Create's own blocks have no settings with keys of their own.
+                    server.standing.push((1, [4.5, 64.0, 6.5]));
+                    server.set_game_mode(1, crate::platform::GameMode::Survival);
+                    let mode = |server: &mut TestServer| {
+                        let mut lv = server.level();
+                        settings_at(&mut lv, player, pos, None, None, false)
+                    };
+                    let pick = [4, 64, 4, 0, 1, 0];
+                    server.sent.clear();
+                    value_settings_of_from_client(&mut server, player, &keyed("Mode", &pick));
+                    assert_eq!(mode(&mut server), Some(2));
+                    assert!(server.sent.is_empty());
+                    value_settings_from_client(&mut server, player, &encode(&pick));
+                    assert_eq!(mode(&mut server), Some(1));
                 });
             },
         );

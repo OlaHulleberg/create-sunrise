@@ -183,6 +183,8 @@ pub(in crate::glue) mod tests {
     pub(in crate::glue) fn register(r: &mut dyn Registrar) {
         let kind = register_pump(r);
         register_scroll_value(r, "mymod:electric_pump", &kind, setting()).unwrap();
+        let limit = ScrollValueSpec::new("Limit", 0, 100, 0, 1).with_data_key("Limit");
+        register_scroll_value(r, "mymod:electric_pump", &kind, limit).unwrap();
     }
 
     fn register_pump(r: &mut dyn Registrar) -> BlockEntityTypeKey {

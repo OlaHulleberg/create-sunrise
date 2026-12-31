@@ -797,10 +797,10 @@ pub(super) fn prepare_render_buffers(
 /// (`wideOutline`), a filter slot's (`ItemValueBox.getOutline`), and a link's frequency slot's.
 fn frames(host: &dyn ClientHost) -> Vec<(BoxFrame, [f32; 2])> {
     let mut out = Vec::new();
-    if let Some((pos, side, slot, scale)) = super::board::hovered_slot(host)
-        && let Some(f) = BoxFrame::of(host, pos, side, slot, scale)
+    if let Some(slot) = super::board::hovered_slot(host)
+        && let Some(f) = BoxFrame::of(host, slot.pos, slot.side, slot.at, slot.scale)
     {
-        out.push((f, VALUE_BOX_HOVER_6PX));
+        out.push((f.turned(slot.turn), VALUE_BOX_HOVER_6PX));
     }
     if let Some(e) = crate::glue::processing::edge_looked_at(host)
         && let Some(f) = BoxFrame::of(host, e.pos, e.face, e.slot, 0.5)
@@ -994,6 +994,12 @@ impl BoxFrame {
             roll: 0.0,
             scale: f64::from(scale),
         })
+    }
+
+    /// The frame turned `degrees` more about the vertical axis.
+    pub(super) fn turned(mut self, degrees: f32) -> BoxFrame {
+        self.yaw += f64::from(degrees);
+        self
     }
 
     /// A point of the box's own space (before the transform's scale) in the world.

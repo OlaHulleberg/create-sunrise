@@ -9,6 +9,31 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Several settings on one block, also a hinge (branch `feat/api-several-settings`), in game on Dev `814d486`
+
+An addon block can have several value boxes, each with its own data key, and a hinge can have them too. Played with a throwaway addon (not
+committed): a hinge by the rules of Crafts & Additions' (MIT) servo with its four settings, and a block with two overlapping boxes, B hidden while
+A is 3, whose pick of A sets B. Both worlds were saved before the servo had settings. "Server" is a dedicated server with a separate client.
+
+| | Single player | Server |
+| --- | --- | --- |
+| A block saved before: every setting at its default | right | right |
+| Four boxes: own tip, value or icon, own board (row name, numbers as degrees, options) | right | right |
+| A pick of each changes that setting alone | right | right |
+| Max Angle picked while the arm turns past it | the arm turns back | the arm turns back |
+| Facing east, north and down: boxes on the right sides, the turned one turned | right | the tops only, right |
+| B hidden while A is 3 and back at 4; B as A's callback set it | right | right |
+| Moving off A onto B while holding | A's press is given up, B's opens | not played |
+| Clipboard copied from one servo to another | all four; the two angles share a key and end up equal, as in Java | the same |
+| World closed and opened, or server restarted and joined again | all values kept, a turning arm goes on | all values kept; a turning arm not looked at |
+| A deployer clicking a box | that setting's short click | not played |
+| A picked mode at landing; the servo broken while turning | lands by the mode; the planks land | not played |
+| The game frozen (`/tick freeze`) | not played | the box and its tip still show |
+
+- **Tests:** twenty-one deliberate breaks each fail a test.
+
+Not played: a second player looking on, a schematic printing several settings (unit tests only), another dimension.
+
 ## A hinge's top turning with its structure (branch `feat/api-hinge-client-angle`), in game on Dev `814d486`
 
 `hinge::client::angle` tells an addon's own drawing the angle a hinge's structure is drawn at. Played with a throwaway addon (not

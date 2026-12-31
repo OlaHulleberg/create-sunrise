@@ -107,8 +107,9 @@ pub(crate) fn has_type(kind: &BlockEntityTypeKey) -> bool {
 }
 
 /// Whether `block` or its type `kind` has an addon role a hinge's block entity can't share: a
-/// kinetic part can (Create's bearing is both), a forwarder has no block entity, and the rest
-/// keep block entity parts of their own that send their own update tag.
+/// kinetic part can (Create's bearing is both) and so can settings (its movement mode is one), a
+/// forwarder has no block entity, and the rest keep block entity parts of their own that send their
+/// own update tag.
 fn conflicting_role(block: &str, kind: &BlockEntityTypeKey) -> bool {
     crate::glue::addon_parts::is_forwarder(block)
         || crate::glue::redstone::addon_links::is_registered_id(block)
@@ -119,9 +120,7 @@ fn conflicting_role(block: &str, kind: &BlockEntityTypeKey) -> bool {
         || crate::glue::trains::bogeys::has_type(kind)
         || crate::glue::trains::track_materials::is_registered_id(block)
         || crate::glue::trains::track_materials::has_type(kind)
-        || crate::glue::interaction::addon_settings::is_registered_id(block)
         || crate::glue::interaction::addon_filters::is_registered_id(block)
-        || crate::glue::interaction::addon_settings::has_type(kind)
         || crate::glue::interaction::addon_filters::has_type(kind)
         || crate::glue::contraptions::ropes::is_rope_part(block)
         || crate::glue::contraptions::poles::is_registered(block)
@@ -171,17 +170,27 @@ pub(crate) fn register(
     Ok(())
 }
 
-/// The keys a hinge's update tag tells: its own, and a kinetic part's where its block entity
-/// type has one too. The game sends the first update tag of a type's parts, so whichever of the
-/// two parts was attached first tells both ([`crate::glue::addon_parts`] does the same).
+/// The keys a hinge's update tag tells: its own, its settings' where its block entity type has any,
+/// and a kinetic part's where it has one too. The game sends the first update tag of a type's parts,
+/// so whichever of the two parts was attached first tells both ([`crate::glue::addon_parts`] does
+/// the same).
 pub(crate) fn update_keys(kind: Option<BlockEntityTypeKey>) -> impl Iterator<Item = &'static str> {
     let kinetic = kind.is_some_and(|k| crate::glue::addon_parts::has_type(&k));
-    SYNCED_KEYS.into_iter().chain(
-        kinetic
-            .then_some(crate::glue::kinetics::SPEED_KEYS)
-            .into_iter()
-            .flatten(),
-    )
+    let settings = kind.map(|k| crate::glue::interaction::addon_settings::type_keys(&k));
+    SYNCED_KEYS
+        .into_iter()
+        .chain(settings.into_iter().flatten())
+        .chain(
+            kinetic
+                .then_some(crate::glue::kinetics::SPEED_KEYS)
+                .into_iter()
+                .flatten(),
+        )
+}
+
+/// Whether Create keeps something of a hinge's under `key` of its data.
+pub(crate) fn own_key(key: &str) -> bool {
+    key == HINGE_CONTRAPTION || SYNCED_KEYS.contains(&key)
 }
 
 /// `create::api::contraptions::hinge::synced_keys`: Create's hinge keys of `data`, a gone one as

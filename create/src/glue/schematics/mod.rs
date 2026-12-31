@@ -1724,14 +1724,19 @@ fn merge_block_data(lv: &mut ServerLevel<'_>, pos: [i32; 3], state: BlockState, 
         let tagged = crate::glue::block_in_tag(host.tags(), state.block(), "create:safe_nbt");
         let of = (tagged == Some(true), state.block() != states::key(block));
         let fluid = |id: &str| host.fluid_key(id).is_some();
-        // `ScrollValueBehaviour.isSafeNBT`: the setting of a pump that turns by itself.
-        let key = super::interaction::addon_settings::DATA_KEY;
-        let own = super::own_speed::is_registered(host, state);
-        let setting = data.get(&key.into()).filter(|_| own).cloned();
+        // `ScrollValueBehaviour.isSafeNBT`: the settings of a pump that turns by itself.
+        let settings: Vec<_> = if super::own_speed::is_registered(host, state) {
+            super::interaction::addon_settings::data_keys(&state.block().name(host))
+                .into_iter()
+                .filter_map(|key| Some((key.into(), data.get(&key.into())?.clone())))
+                .collect()
+        } else {
+            Vec::new()
+        };
         saved_data::keep_printed(block, of, &mut data, fluid);
         // Its Java keys were read with the file, and are not again.
         data.insert(super::entity_data::MARKER.into(), Tag::Byte(1));
-        data.extend(setting.map(|value| (key.into(), value)));
+        data.extend(settings);
         super::entity_data::merged(lv, pos, block, &data);
         persist::mark_pos_unsaved(lv.dim, pos);
     } else if super::addon_parts::has_type(&key) {
@@ -6536,6 +6541,8 @@ mod hardening_tests {
                         let kind = r.block_entity_type(PANEL).blocks(&[PANEL, OTHER]).build();
                         let spec = ScrollValueSpec::new("Panel", 0, 20, 4, 1);
                         register_scroll_value(r, PANEL, &kind, spec).unwrap();
+                        let more = ScrollValueSpec::new("More", 0, 9, 4, 1).with_data_key("More");
+                        register_scroll_value(r, PANEL, &kind, more).unwrap();
                     });
                 // The test game names no other mod's.
                 let kind = crate::glue::kinetics::kind().unwrap();
@@ -6558,6 +6565,21 @@ mod hardening_tests {
                     let odd = Tag::List(vec![item("minecraft:diamond", 64)]);
                     assert_eq!(print(PANEL, odd), Compound::new());
                     assert_eq!(print(OTHER, Tag::Int(7)), Compound::new());
+                    // Each of its settings, by its own range.
+                    let pos = [1, 64, 0];
+                    s.with_entity(pos, PANEL, kind, Compound::new());
+                    let both = |more| {
+                        nbt(&[
+                            ("ScrollValue", Tag::Int(7)),
+                            ("More", Tag::Int(more)),
+                            ("Less", Tag::Int(1)),
+                        ])
+                    };
+                    let state = s.state(PANEL);
+                    merge_block_data(&mut s.level(), pos, state, &engine(&both(700)));
+                    let mut kept = both(9);
+                    kept.remove(&"Less".into());
+                    assert_eq!(s.entity_data[&pos], kept);
                 });
             },
         );
@@ -6898,12 +6920,16 @@ mod hardening_tests {
                         let file = Compound::from([
                             ("ScrollValue".into(), Tag::Int(written)),
                             ("Energy".into(), Tag::Int(7)),
+                            ("Limit".into(), Tag::Int(written)),
                         ]);
                         let state = s.state(PUMP);
                         merge_block_data(&mut s.level(), pos, state, &engine(&file));
                         let data = &s.entity_data[&pos];
                         assert_eq!(data.get(&"ScrollValue".into()), Some(&Tag::Int(kept)));
                         assert!(!data.contains_key(&"Energy".into()));
+                        // Its second setting's, by its own range.
+                        let limit = Tag::Int(written.min(100));
+                        assert_eq!(data.get(&"Limit".into()), Some(&limit));
                         let speed = crate::glue::world::with_world(|w| {
                             w.tick(0, &mut Vec::new());
                             w.speed(0, pos)

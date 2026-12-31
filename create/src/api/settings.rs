@@ -17,6 +17,10 @@
 //! A setting may be a pick from a list instead ([`ScrollValueSpec::options`],
 //! `ScrollOptionBehaviour`): a board of icons, as a mechanical bearing's movement mode.
 //!
+//! A block may have several settings, each under a data key of its own
+//! ([`ScrollValueSpec::with_data_key`], [`get_value_of`], [`set_value_of`]), and may be a
+//! [hinge](super::contraptions::hinge) as well.
+//!
 //! Clients see the value Create sends them (see [`ValueQuery`]); any other block entity data an
 //! [`ActiveFn`] or [`SideFn`] reads on a client must be in the addon's own update tag
 //! (`BlockEntityPart::block_entity_update_tag`). A clipboard copies the value itself as
@@ -25,8 +29,9 @@
 #[doc(inline)]
 pub use crate::glue::interaction::addon_settings::{
     ActiveFn, ChangeFn, DATA_KEY, FormatFn, MAX_BOARD_COLUMNS, ScrollValueSpec, SettingOption,
-    SettingsError, ShiftFn, ShortFn, ShortInteract, SideFn, ValueBoxPlacement, ValueChange,
-    ValueQuery, get_value, register_scroll_value, set_value, spec_of,
+    SettingsError, ShiftFn, ShortFn, ShortInteract, SideFn, TurnFn, ValueBoxPlacement, ValueChange,
+    ValueQuery, get_value, get_value_of, register_scroll_value, set_value, set_value_of, spec_of,
+    spec_of_key,
 };
 
 #[cfg(test)]
@@ -176,5 +181,44 @@ mod tests {
         assert_eq!(spec.placement, placement);
         assert_eq!(spec.format_value(21), "42!");
         assert_eq!(spec.columns(), 20);
+    }
+
+    /// What the game or Create keeps in the same block entity is no setting's.
+    #[test]
+    fn a_data_key_is_not_one_of_creates() {
+        let keyed = |key: &str| ScrollValueSpec::new("A", 0, 10, 5, 1).with_data_key(key);
+        for key in [DATA_KEY, "MaxAngle", "RotationMode"] {
+            assert_eq!(keyed(key).validate(), Ok(()), "{key}");
+        }
+        for key in [
+            "",
+            "id",
+            "x",
+            "components",
+            "Speeds",
+            "Freezes",
+            "KineticState",
+            "create:part",
+            "Contraption",
+            "HingeContraption",
+        ] {
+            let refused = SettingsError::InvalidDataKey { key: key.into() };
+            assert_eq!(keyed(key).validate(), Err(refused), "{key}");
+        }
+        let data = crate::platform::Compound::from([
+            (DATA_KEY.into(), crate::platform::Tag::Int(1)),
+            ("MaxAngle".into(), crate::platform::Tag::Int(2)),
+        ]);
+        assert_eq!(keyed(DATA_KEY).value_in(&data), 1);
+        assert_eq!(keyed("MaxAngle").value_in(&data), 2);
+        assert_eq!(keyed("MinAngle").value_in(&data), 5);
+        for other in [
+            keyed("MaxAngle").with_row("Angle"),
+            keyed("MaxAngle").with_board_formatter(double),
+            keyed("MinAngle"),
+        ] {
+            assert_ne!(other, keyed("MaxAngle"));
+            assert_eq!(other.clone(), other);
+        }
     }
 }
