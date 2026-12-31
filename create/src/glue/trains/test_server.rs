@@ -442,6 +442,8 @@ pub(in crate::glue) struct TestServer {
     pub(super) carts: Vec<FakeCart>,
     /// The one level a cart is found in by its UUID; `None`: any.
     pub(super) carts_in: Option<DimensionKey>,
+    /// What the Nether finds by this UUID, besides the carts.
+    pub(super) in_nether: Option<(u128, EntityRef)>,
     /// The portal cooldowns that were set.
     pub(super) portal_waits: Vec<(EntityRef, i32)>,
     /// The fuel carts were given.
@@ -756,6 +758,7 @@ impl TestServer {
             summons: Vec::new(),
             not_ticking: HashSet::new(),
             carts_in: None,
+            in_nether: None,
             refuse_persistent: false,
             crafting: None,
             parked: false,
@@ -4691,6 +4694,11 @@ impl LevelEntitiesBackend for TestServer {
 
     fn level_entity_by_uuid(&self, level: LevelRef, uuid: EntityUuid) -> Option<EntityRef> {
         let in_it = self.carts_in.is_none_or(|key| key == level.dimension());
+        if let Some((_, entity)) = self.in_nether.filter(|(id, _)| *id == uuid.0)
+            && level.dimension() == DimensionKey::NETHER
+        {
+            return Some(entity);
+        }
         self.carts
             .iter()
             .filter(|_| in_it)

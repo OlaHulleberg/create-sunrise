@@ -483,7 +483,7 @@ fn lend_to_interfaces(lv: &mut ServerLevel<'_>, riders: &[Arc<OnCart>]) {
         CARTS.with_borrow_mut(|c| {
             c.at_interface.insert(on.cart, (lv.dim, chunk_of(pos)));
         });
-        if lends && !cart_log::is_untold(on.cart) {
+        if lends && !cart_log::is_untold(on.cart) && !cart_log::may_be_twice(on.cart) {
             actors::lend_storage(lv.dim, key, on.storage.clone());
             actors::storage_from_nbt(lv, key, on.held.as_ref());
             CARTS.with_borrow_mut(|c| c.lent.push((lv.dim, on.cart, rider)));
@@ -3967,12 +3967,26 @@ fn structure_on(host: &mut dyn ServerHost, cart: EntityRef) -> Option<(EntityRef
 /// again at its assembler, once that ticks.
 fn put_right(lv: &mut ServerLevel<'_>) {
     for uuid in cart_log::unread() {
-        let levels = (0..).map_while(level_id);
-        let levels: Vec<_> = levels.filter_map(|id| lv.host.level(&id)).collect();
-        let cart = levels.into_iter().find_map(|level| {
+        let levels = (0..).map_while(|dim| Some((dim, level_id(dim)?)));
+        let levels: Vec<_> = levels
+            .filter_map(|(dim, id)| Some((dim, lv.host.level(&id)?)))
+            .collect();
+        let copies = levels.into_iter().filter_map(|(dim, level)| {
             let cart = level.entity_by_uuid(&*lv.host, EntityUuid(uuid))?;
-            Some((level, cart))
+            Some((dim, level, cart))
         });
+        let copies: Vec<_> = copies.collect();
+        if copies.len() > 1 {
+            let dims: Vec<_> = copies.iter().map(|c| c.0).collect();
+            let here = copies.iter().find(|c| c.0 == lv.dim);
+            if let Some(&(.., cart)) = here
+                && cart_log::kept_in(uuid, &dims) != Some(lv.dim)
+            {
+                drop_copy(lv, uuid, cart);
+            }
+            continue;
+        }
+        let cart = copies.first().map(|&(_, level, cart)| (level, cart));
         // What is on it can be read only as its own level ticks.
         if cart.is_some_and(|(level, _)| level != lv.level) {
             continue;
@@ -4022,6 +4036,7 @@ fn put_right(lv: &mut ServerLevel<'_>) {
     let met = indexed_riders(lv.dim);
     for (cart, rider) in met {
         if cart_log::is_unmet(cart)
+            && !cart_log::may_be_twice(cart)
             && let Some(on) = payload(lv.host, rider)
         {
             let mut on = (*on).clone();
@@ -4030,6 +4045,20 @@ fn put_right(lv: &mut ServerLevel<'_>) {
             }
         }
     }
+}
+
+/// `cart`, in level `lv`, is what the cart `uuid` was before it went to the level that has it too.
+fn drop_copy(lv: &mut ServerLevel<'_>, uuid: u128, cart: EntityRef) {
+    CARTS.with_borrow_mut(|c| {
+        c.lives_on.insert(uuid);
+        c.known.retain(|id, k| *id != uuid || k.dim != lv.dim);
+        c.resting.retain(|id, k| *id != uuid || k.dim != lv.dim);
+    });
+    if let Some((rider, _)) = structure_on(lv.host, cart) {
+        rider.stop_riding(lv.host);
+        rider.remove(lv.host, RemovalReason::Discarded);
+    }
+    cart.discard(lv.host);
 }
 
 /// The cart `uuid` and the structure on it are nowhere: the game wrote the place they left without
@@ -7250,7 +7279,7 @@ mod tests {
                     assert!(cart_log::held().is_empty());
                     assert!(cart_log::unread().is_empty() && !stands(s));
                     // One in a column whose entities came before the port could be told.
-                    s.carts_in = None;
+                    s.carts_in = Some(crate::platform::DimensionKey::OVERWORLD);
                     cart_log::is_at(nc.uuid, HERE);
                     crashed(&[there]);
                     for _ in 0..=cart_log::COMES {
@@ -7259,6 +7288,44 @@ mod tests {
                     }
                     level_tick(&mut s.level());
                     assert!(cart_log::unread().is_empty());
+                });
+            },
+        );
+    }
+
+    /// It went to the Nether, and the game died with the column it left on disk from before that and
+    /// the one it came to from after it, or the other way round.
+    #[test]
+    fn a_cart_in_the_files_of_two_levels_stays_in_the_one_written_last() {
+        isolated_assembly(
+            "glue::trains::carts::tests::a_cart_in_the_files_of_two_levels_stays_in_the_one_written_last",
+            || {
+                riding(STONE, |s, nc, rider| {
+                    s.nether = true;
+                    s.carts_in = Some(crate::platform::DimensionKey::OVERWORLD);
+                    let nether = level_index("minecraft:the_nether").unwrap();
+                    let there = Place::Entities(nether, [3, 4]);
+                    let level = s.level().level;
+                    let copy = EntityRef::new(level.epoch(), super::super::test_server::GONE);
+                    for (last, goes) in [(HERE, false), (there, true)] {
+                        cart_log::is_at(nc.uuid, there);
+                        cart_log::is_at(nc.uuid, last);
+                        crashed(&[]);
+                        s.in_nether = None;
+                        follow_rider(&nc, rider, nc.pos);
+                        cart_log::looked_at(HERE);
+                        level_tick(&mut s.level());
+                        assert!(s.removed.is_empty(), "the other may not have it");
+                        assert_eq!(cart_log::unread(), [nc.uuid]);
+                        s.in_nether = Some((nc.uuid, copy));
+                        cart_log::looked_at(there);
+                        level_tick(&mut s.level());
+                        assert_eq!(cart_log::unread(), [nc.uuid], "till there is one");
+                        let gone = [rider, nc.entity].map(|e| (e, RemovalReason::Discarded));
+                        assert_eq!(s.removed, if goes { &gone[..] } else { &[] });
+                    }
+                    assert!(CARTS.with_borrow(|c| c.known.is_empty()));
+                    assert!(!stands(s) && s.dropped.is_empty() && s.summons.is_empty());
                 });
             },
         );
@@ -7581,11 +7648,13 @@ mod tests {
                     Carts.write_entities(&mut s.level());
                     let empty = payload(s, rider).unwrap();
                     assert!(empty.since > full.since);
-                    let name = log::written(0, ITS).expect("it names the move");
-                    let mut new = Compound::new();
-                    name(&mut new);
                     let file = crate::glue::world_data::folder(s).unwrap();
                     let file = file.join("structures.nbt");
+                    let _ = std::fs::remove_file(&file);
+                    let name = log::written(0, ITS).expect("it names the move");
+                    assert!(file.exists(), "the log is on disk before the column");
+                    let mut new = Compound::new();
+                    name(&mut new);
                     let filed = std::fs::read(&file).unwrap();
                     for (column, holds) in [(Compound::new(), &full), (new, &empty)] {
                         for cart in [&full, &empty] {
@@ -7603,6 +7672,28 @@ mod tests {
                             }
                         }
                     }
+                });
+            },
+        );
+    }
+
+    /// What a deployer on it prints is taken as the level ticks, not by an interface.
+    #[test]
+    fn what_a_cart_s_own_actors_took_is_a_move_from_that_tick_on() {
+        isolated_assembly(
+            "glue::trains::carts::tests::what_a_cart_s_own_actors_took_is_a_move_from_that_tick_on",
+            || {
+                riding(STONE, |s, nc, rider| {
+                    follow_rider(&nc, rider, nc.pos);
+                    level_tick(&mut s.level());
+                    let full = payload(s, rider).unwrap();
+                    let mut taken = (*full).clone();
+                    taken.storage[0].1[1] = None;
+                    assert!(save_rider(s, rider, Arc::new(taken)));
+                    cart_log::moving(0, held_key(nc.uuid), None);
+                    level_tick(&mut s.level());
+                    let empty = payload(s, rider).unwrap();
+                    assert!(empty.since > full.since && empty.storage != full.storage);
                 });
             },
         );

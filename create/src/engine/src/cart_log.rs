@@ -48,6 +48,8 @@ pub struct Entry<R> {
     saved: bool,
     /// Read back, not yet compared with the game's files.
     unread: bool,
+    /// The level it was last written in, if it was read back.
+    written_in: Option<usize>,
 }
 
 impl<R> Entry<R> {
@@ -63,6 +65,7 @@ impl<R> Entry<R> {
             unchecked: Vec::new(),
             saved: false,
             unread: false,
+            written_in: None,
         }
     }
 
@@ -216,10 +219,33 @@ impl<R> CartLog<R> {
     /// Cart `cart` read back from the log on disk.
     pub fn read(&mut self, cart: u128, mut entry: Entry<R>, places: Vec<Place>) {
         entry.unread = true;
+        entry.written_in = places.iter().rev().find_map(|p| match p {
+            Place::Entities(dim, _) => Some(*dim),
+            _ => None,
+        });
         let columns = entry.item_in.iter().copied();
         entry.unchecked = columns.filter(|p| !matches!(p, Place::Player(_))).collect();
         self.entries.insert(cart, entry);
         self.places.insert(cart, places);
+    }
+
+    /// Whether cart `cart` may have been written in several levels: more than one of the game's files
+    /// can have it then, as it went from one to the other between their writes.
+    pub fn may_be_twice(&self, cart: u128) -> bool {
+        let level = |p: &Place| match p {
+            Place::Entities(dim, _) => Some(*dim),
+            _ => None,
+        };
+        let mut levels = self.places(cart).iter().filter_map(level);
+        let first = levels.next();
+        self.entries.get(&cart).is_some_and(|on| on.unread) && levels.any(|l| Some(l) != first)
+    }
+
+    /// Which of `levels`, whose files all have cart `cart`, keeps it: where it was written last.
+    pub fn kept_in(&self, cart: u128, levels: &[usize]) -> Option<usize> {
+        let last = self.entries.get(&cart).and_then(|on| on.written_in);
+        let last = last.filter(|l| levels.contains(l));
+        last.or(levels.first().copied())
     }
 
     /// The carts still to be compared with the game's files.
@@ -574,6 +600,27 @@ mod tests {
         log.changed(CART, Entry::new(6, AT, None));
         assert!(!log.has_left(CART, NEAR));
         assert_eq!(reopened(&log).compare(CART, false, |_| true), Found::Right);
+    }
+
+    #[test]
+    fn of_a_cart_in_two_levels_files_the_one_written_last_counts() {
+        let mut log = CartLog::default();
+        log.changed(CART, took(5));
+        log.is_at(CART, NEAR);
+        assert!(!reopened(&log).may_be_twice(CART));
+        log.is_at(CART, FAR);
+        assert!(!log.may_be_twice(CART), "this game has it once");
+        let mut log = reopened(&log);
+        assert!(log.may_be_twice(CART));
+        log.is_at(CART, NEAR);
+        assert_eq!(
+            log.kept_in(CART, &[0, 1]),
+            Some(1),
+            "that one only came first"
+        );
+        assert_eq!(log.kept_in(CART, &[0, 2]), Some(0));
+        log.compare(CART, true, |_| true);
+        assert!(!log.may_be_twice(CART));
     }
 
     #[test]

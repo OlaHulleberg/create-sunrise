@@ -111,12 +111,9 @@ fn least_stack(was: &[Tag], item: &mut Tag) -> bool {
         _ => 1,
     };
     let same = |c: &&Compound| {
-        let rest = |c: &Compound| {
-            let mut c = c.clone();
-            c.remove(&"count".into());
-            c
-        };
-        rest(c) == rest(item)
+        let count = "count".into();
+        let mut rest = c.iter().filter(|(key, _)| **key != count);
+        c.len() == item.len() && rest.all(|(key, tag)| item.get(key) == Some(tag))
     };
     let stacks = was.iter().filter_map(|t| match t {
         Tag::Compound(c) => Some(c),
@@ -394,6 +391,16 @@ pub(crate) fn file_first() {
 /// The carts still to be compared with the game's files.
 pub(crate) fn unread() -> Vec<u128> {
     with(|s| s.log.unread().collect())
+}
+
+/// Whether the files of several levels may have the cart `cart`, and weren't all looked at.
+pub(crate) fn may_be_twice(cart: u128) -> bool {
+    with(|s| s.log.may_be_twice(cart))
+}
+
+/// Which of `levels`, all of which have the cart `cart`, keeps it.
+pub(crate) fn kept_in(cart: u128, levels: &[usize]) -> Option<usize> {
+    with(|s| s.log.kept_in(cart, levels))
 }
 
 /// Holds the columns loaded that a cart still to be compared may be in, until it is: one looked at
