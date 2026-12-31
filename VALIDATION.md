@@ -9,7 +9,7 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
-## Curved track as part of the chunk sections (branch `fix/curve-sections-g1`, #1371), in game on Dev `814d486`
+## Curved track as part of the chunk sections (branch `fix/curve-sections-g2`, #1371), in game on Dev `814d486`
 
 A curve's faces are cut at the sections' borders and built with the ground. Main and the branch played by the same
 scripts, pictures from the same places compared: a survival world and a dedicated server with a joined client,
@@ -37,8 +37,11 @@ Six readings each. The machine wasn't idle (load 6 to 10 on 14 cores).
 | The crack, mined at an end and on the curve itself; let go | as main | as main; another player's at six stages too |
 | Laid and broken by a second player | - | as main |
 | Curves of four addon materials: solid, see-through, leaves, one piece without a model; their crack | as main | as main |
-| At the level's floor and top; in the Nether and the End | as main | not played |
-| A train on the curve | its wheels on the rails | its wheels on the rails |
+| Girder curve on the lowest and on the highest layer, also after joining again and 700 blocks away and back | as main | as main |
+| In the Nether and the End | as main | not played |
+| Resource packs over the track's models: full blocks, texture coordinates past the sprite, tinted, turned, half see-through, a model without faces | as main | as main |
+| A curve's material changed 10 times each way by `/data`, also while all sections are built | in every picture | in every picture |
+| A train driving over a curve whose material changes every 1.3 s before, under and after it | curve always there, train arrives | the same |
 | 100 to 205 blocks away | as main, and still there past 192 blocks | not played |
 | An end out of the view distance | the loaded part is there | not played |
 | A block in the curve's section put and taken 30 times, a picture straight after each | the curve never flickers | not played |
@@ -47,14 +50,19 @@ Six readings each. The machine wasn't idle (load 6 to 10 on 14 cores).
 - **Sections built:** 17 for a curve laid (main 12), 13 for one taken (13), none while it stands. A view of 12,792
   sections without a curve in 1.29 s (main 1.55 s; five each). Memory is back after 225 curves came and went four
   times.
-- **Different from main:** curves far away flicker less (they have mipmaps now).
-- **Tests:** fifteen deliberate breaks each fail one.
+- **Different from main:** curves far away flicker less (they have mipmaps now). With a pack whose track texture has
+  holes, the inner sides of a curve aren't seen through them any more.
+- **Tests:** 24 deliberate breaks, in the cut, the sections and the track's drawing, each fail at least one.
+
+A curve the sections just took over is drawn by its track too for a second, so that it is never gone. With a still
+camera those pictures are all the same and no brighter than after it (half a step of 255 at most). A curve taken in that
+second is gone as fast as any other.
 
 A schematic's ghost shows a curve's end tracks but not the curve, on main too.
 
-Not played: a monorail; a resource pack that changes the track's models; curves on a moving structure; thick
-fog. An addon's track can't keep a renderer of its own (`acts_as_with` refuses `create:track`), so there was nothing
-to play.
+Not played: thick fog. Create has no monorail, and a track can't be on a moving structure. An addon's track can't keep
+a renderer of its own (`acts_as_with` refuses `create:track`), so there was nothing to play. The speed was measured
+before curves outside the level and the packs above were cured; the rest was played before main's #1653 came in.
 
 ## Worlds of Create for Java: what was still lost (branch `fix/java-contents-3`), in game on Dev `814d486`
 
