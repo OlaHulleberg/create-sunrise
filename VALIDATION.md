@@ -9,6 +9,34 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## The railway of a world of Create for Java, its stations (branch `fix/java-railway-1`), in game on Dev `814d486`
+
+A railway made by hand after Create's code, blocks and `data/create_tracks.dat`: 8 stations (one on a curve, one in the Nether through a track portal, one
+390 blocks off with a postbox, one whose track is broken, one in assembly mode), 4 signals, 3 observers, a curve, a rising curve. Built in creative; a train
+put together by hand and assembled by the debug command got its schedule and ran in survival with 20 health. Single player and a dedicated server with a joined client gave the same, beside `main`.
+
+| | `main` | Branch |
+| --- | --- | --- |
+| Names of the stations | all "Track Station" | the old ones, a station far off as its chunk first loads |
+| The station whose track is broken | "Track Station" | its old name |
+| The station in assembly mode | idle | in assembly mode |
+| Two packages that waited for the far postbox (14 emeralds) | gone; the postbox belongs to no station | both there, and the train takes the one for elsewhere along |
+| A schedule by the old names, 9 stops in all, through the portal and back | goes nowhere until each station is named again by hand | runs |
+| Signals, power held to one | the train waits, goes on when it is off | the same |
+| Observer without a filter | sees the train | the same |
+| Observer filtered to diamonds, train with 33 diamonds; one filtered to emeralds | neither sees any train (by its code; the train didn't get that far) | 2 of 2 passes; none |
+| The train's cargo (33 diamonds, 7 iron) | all there | all there |
+
+The far postbox's column loaded and left, then the game killed, three times in each mode: the same 14 emeralds each time. The game was killed twice after a save and the world opened again each time: nothing read twice, Java's file byte for byte as it was. The train in that file isn't placed; the log says so.
+
+Also played, both modes: that file cut short, empty, not gzip, 4 GB unpacked, nested 3 million deep and with a list of 2^31 entries. The world opens each
+time, with one line in the log and the names missing; once the whole file is back, the names come. In single player, a world `main` had opened first gets its names too, where nobody had
+given one; its postbox's mail and assembly mode are not made up for.
+
+Not played: a world saved by Create for Java itself, several players at a time.
+
+- **Tests:** seventeen new tests, each seen failing with its fix or its check taken out.
+
 ## Worlds of Create for Java: what was still lost (branch `fix/java-contents-3`), in game on Dev `814d486`
 
 Data made by hand after Create's code, written into the saved world's files (blocks, a chest, the player's inventory, a structure on a bearing and

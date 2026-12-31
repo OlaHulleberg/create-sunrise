@@ -21,13 +21,18 @@ use crate::glue::contraptions::{actors, mounted_items};
 use crate::glue::server::ServerLevel;
 use crate::glue::world::{level_id, with_world};
 use crate::glue::world_data::WorldData;
-use crate::platform::{Compound, ItemStack, PlayerRef, Registrar, Tag};
+use crate::platform::{Compound, ItemStack, PlayerRef, Registrar, ServerHost, Tag};
+use create_engine::java_railway::Port;
 use create_engine::network::Place;
 use create_engine::package;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 const SLOTS: usize = create_engine::port::SLOTS;
+/// The most memory a buffer of Create for Java's may take as it is read.
+const MOST_OF_A_BUFFER: u64 = 1 << 26;
+/// The most postboxes read of a station that lost its track.
+const MOST_OF_A_STATION: usize = 1 << 10;
 
 /// A postbox joined to a station: where, the address it took, its offline buffer and whether
 /// that has news its block entity may not have saved.
@@ -705,23 +710,117 @@ fn save(lv: &ServerLevel<'_>) {
     }
 }
 
+/// The postboxes Create for Java kept with its stations (`GlobalStation.connectedPorts`), as
+/// [`save`] has them. The railway tells of a file that can't be read.
+fn javas_ports(host: &dyn ServerHost) -> Option<Compound> {
+    let (_, railway) = crate::glue::world_data::javas_railway(host)?;
+    let railway = railway.ok()?;
+    if railway.too_large > 0 {
+        log::warn!(
+            "create: what waited for {} postboxes of Create for Java's railway is too large and left out",
+            railway.too_large
+        );
+    }
+    let mut list = Vec::new();
+    let port = |level: &str, station: [i32; 3], p: &Port| {
+        let (buffer, _) = Tag::from_network_bytes(&p.buffer, Some(MOST_OF_A_BUFFER)).ok()?;
+        Some(javas_port(host, level, station, p, &buffer))
+    };
+    for s in &railway.stations {
+        let Some(level) = railway.level(s) else {
+            continue;
+        };
+        list.extend(s.ports.iter().filter_map(|p| port(level, s.pos, p)));
+    }
+    Some(Compound::from([("Ports".into(), Tag::List(list))]))
+}
+
+fn javas_port(
+    host: &dyn ServerHost,
+    level: &str,
+    station: [i32; 3],
+    port: &Port,
+    buffer: &Tag,
+) -> Tag {
+    let buffer = crate::glue::schematics::javas_buffer(host, buffer);
+    Tag::compound([
+        ("Level", Tag::String(level.into())),
+        ("Station", Tag::IntArray(station.to_vec())),
+        ("Pos", Tag::IntArray(port.pos.to_vec())),
+        ("Address", Tag::String(port.address.as_str().into())),
+        ("Primed", Tag::Byte(i8::from(port.primed))),
+        ("OfflineBuffer", buffer),
+    ])
+}
+
+/// The postboxes in `point`, what the block of the station at `station` kept of it as its track
+/// broke. One joined here already is as it is.
+pub(in crate::glue) fn migrated(lv: &mut ServerLevel<'_>, station: [i32; 3], point: &Compound) {
+    let Some(Tag::List(ports)) = point.get(&"Ports".into()) else {
+        return;
+    };
+    let host = &*lv.host;
+    let mut list = Vec::new();
+    for t in ports.iter().take(MOST_OF_A_STATION) {
+        let Tag::Compound(c) = t else { continue };
+        let pos = c
+            .get(&"Pos".into())
+            .map(crate::glue::schematics::body::to_engine);
+        let Some(pos) = pos.and_then(|p| create_engine::schematic_java::place(&p)) else {
+            continue;
+        };
+        let joined = PORTS.with_borrow(|m| {
+            let list = m.get(&(lv.dim, station)).into_iter().flatten();
+            list.into_iter().any(|p| p.pos == pos)
+        });
+        let Some(buffer) = c.get(&"OfflineBuffer".into()).filter(|_| !joined) else {
+            continue;
+        };
+        let port = Port {
+            pos,
+            address: match c.get(&"Address".into()) {
+                Some(Tag::String(s)) => s.to_string_lossy(),
+                _ => String::new(),
+            },
+            primed: matches!(c.get(&"Primed".into()), Some(Tag::Byte(1))),
+            buffer: Vec::new(),
+        };
+        list.push(javas_port(host, lv.dimension, station, &port, buffer));
+    }
+    if !list.is_empty() {
+        take_in(host, &list);
+        DIRTY.set(true);
+    }
+}
+
 /// False while the joins can't be read.
 fn load(lv: &mut ServerLevel<'_>) -> bool {
     let data = match SAVED.load(lv) {
         Some(Some(data)) => data,
-        Some(None) => return true,
+        Some(None) => match javas_ports(&*lv.host) {
+            Some(data) => {
+                // The port's own file is what tells that Java's was read.
+                DIRTY.set(true);
+                data
+            }
+            None => return true,
+        },
         None => return false,
     };
-    let Some(Tag::List(list)) = data.get(&"Ports".into()) else {
-        return true;
-    };
+    if let Some(Tag::List(list)) = data.get(&"Ports".into()) {
+        take_in(&*lv.host, list);
+    }
+    true
+}
+
+/// The postboxes in `list`, as [`save`] has them.
+fn take_in(host: &dyn crate::platform::Host, list: &[Tag]) {
     let ints = |c: &Compound, k: &str| -> Option<[i32; 3]> {
         match c.get(&k.into()) {
             Some(Tag::IntArray(v)) if v.len() == 3 => Some([v[0], v[1], v[2]]),
             _ => None,
         }
     };
-    let host: &dyn crate::platform::Host = &*lv.host;
     PORTS.with_borrow_mut(|m| {
         for t in list {
             let Tag::Compound(c) = t else { continue };
@@ -762,7 +861,6 @@ fn load(lv: &mut ServerLevel<'_>) -> bool {
             });
         }
     });
-    true
 }
 
 #[cfg(test)]

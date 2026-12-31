@@ -90,6 +90,7 @@ mod encoded;
 pub(crate) mod fuel;
 pub(crate) mod gui;
 mod horn;
+mod javas;
 pub(crate) mod points;
 pub(crate) mod portal;
 pub(super) mod railway;

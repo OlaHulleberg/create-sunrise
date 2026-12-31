@@ -1200,6 +1200,7 @@ pub(super) fn tick_trains(lv: &mut ServerLevel<'_>) {
             }
         }
     });
+    look_through_filters(lv);
     let offers = super::fuel::offer(lv);
     let mut events = EVENTS.take();
     let mut observed = Vec::new();
@@ -1451,6 +1452,43 @@ fn ask_start(
                 .collect(),
         ),
     })
+}
+
+/// `Train.tickOccupiedObservers`: the trains over a filtered observer with something in their cargo
+/// its filter lets through.
+fn look_through_filters(lv: &mut ServerLevel<'_>) {
+    use crate::glue::items::filters;
+    let asking = with_world(|w| {
+        let r = &w.railway;
+        let home = |id| {
+            r.trains
+                .iter()
+                .find(|t| t.id == id)
+                .map(|t| t.level(&r.net))
+        };
+        let asking = r.observers_asking().into_iter();
+        let asked = asking.filter_map(|(id, cars, at)| {
+            let filter = w.dims.get(at.dim)?.observer_filters.get(&at.pos)?;
+            Some((id, cars, home(id)?, at, filter.clone()))
+        });
+        asked.collect::<Vec<_>>()
+    })
+    .unwrap_or_default();
+    let mut passed = HashSet::new();
+    for (id, cars, dim, at, filter) in asking {
+        let stacks = super::cargo::stacks(&mut *lv.host, dim, id, cars);
+        for s in &stacks {
+            filters::ask_about(&mut *lv.host, s);
+        }
+        filters::ask_items(&mut *lv.host);
+        let fluids = super::cargo::fluids(dim, id, cars);
+        if (stacks.iter()).any(|s| filters::passes(&*lv.host, Some(&filter), s))
+            || (fluids.iter()).any(|(f, _)| filters::passes_fluid(&*lv.host, Some(&filter), *f))
+        {
+            passed.insert((id, at));
+        }
+    }
+    with_world(|w| w.railway.observers_passed = passed);
 }
 
 /// What the schedules' conditions about to be looked at read of the world (`Probes`): the
@@ -1738,8 +1776,7 @@ impl BlockPart for Observer {
 /// (`TrackObserverBlockEntity.createFilter`: on top, 15.5 px up; `FilteringBehaviour
 /// .onShortInteract` through `ValueSettingsInputHandler`) the held stack becomes its cargo filter
 /// (a filter item taken from the hand, the one it held given back), an empty hand clears it
-/// (`onFilterChanged` → `setFilterAndNotify`). Trains carry no cargo in this port: a filtered
-/// observer sees none.
+/// (`onFilterChanged` → `setFilterAndNotify`).
 pub(in crate::glue) fn use_observer(
     host: &mut dyn ServerHost,
     click: &BlockClick<'_>,

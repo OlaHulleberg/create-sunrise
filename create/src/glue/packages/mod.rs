@@ -69,6 +69,7 @@ use create_engine::pos::saturating_add as add;
 use inv::Inv;
 #[cfg(test)]
 pub(crate) use inv::insert_items;
+pub(in crate::glue) use station_ports::migrated as station_migrated;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use unpacking::Own;

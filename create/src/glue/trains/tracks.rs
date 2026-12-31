@@ -1274,6 +1274,7 @@ pub fn sync(lv: &mut ServerLevel<'_>) {
         set_curves(lv, pos);
     }
     write_turned(lv);
+    super::javas::settle(lv);
     if LOADED.with_borrow(Vec::is_empty) {
         return;
     }
@@ -1300,6 +1301,11 @@ pub fn sync(lv: &mut ServerLevel<'_>) {
                 });
                 if block == Block::TrackObserver {
                     with_world(|w| w.railway.show_observer(place));
+                }
+                if block == Block::TrackStation
+                    && let (Some(entity), Some(data)) = (&entity, &data)
+                {
+                    super::javas::migrated(lv, pos, entity, data);
                 }
                 if block != Block::TrackSignal {
                     continue;

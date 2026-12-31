@@ -93,7 +93,8 @@ Native mods run with your rights, which is why the launcher asks for `--trust-na
 > the game has no place for (another mod's items, say) is left out, named once in the log, and can't be brought back.
 > Take moving structures apart in Create for Java first (on pistons, bearings, gantries, elevators and minecarts): one
 > that is assembled as you open the world here is lost. A minecart's structure kept as an item stays whole, but can't be placed here yet.
-> What isn't read yet, its railway above all, is listed in [#1493](https://github.com/OlaHulleberg/create-sunrise/issues/1493).
+> Its railway's tracks, stations with their names, signals and observers come along, a station as you first come near it.
+> Its trains don't yet ([#1651](https://github.com/OlaHulleberg/create-sunrise/issues/1651)): take them apart at a station in Create for Java first. What else isn't read is listed in [#1493](https://github.com/OlaHulleberg/create-sunrise/issues/1493).
 
 > The pin is the interim Sunrise Dev build `814d486` (a test build with no stable mod API). Its official signed SDK
 > (`sdk-814d486a73389a36d02a4e5b1e04e43edd13a439`) is fetched automatically by `cargo sunrise-mod`. In-game results on this build are in [VALIDATION.md](VALIDATION.md).
