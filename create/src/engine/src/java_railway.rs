@@ -141,7 +141,7 @@ fn graph(b: &mut Bytes<'_>, all: &mut Railway, room: &mut usize) -> Read<()> {
 fn station(b: &mut Bytes<'_>, too_large: &mut usize, room: &mut usize) -> Read<Option<Station>> {
     let mut pos = None;
     let mut s = Station {
-        level: 0,
+        level: -1,
         pos: [0; 3],
         name: String::new(),
         assembling: false,
@@ -501,6 +501,22 @@ mod tests {
         assert_eq!(port.buffer, [&[COMPOUND][..], &size, &[END]].concat());
         assert_eq!((old.name.as_str(), old.pos), ("Old", [-4, 5, 6]));
         assert_eq!(all.level(old), Some("minecraft:overworld"));
+    }
+
+    #[test]
+    fn a_station_without_a_level_is_in_the_overworld() {
+        let at = named(INTS, "BlockEntityPos", &ints(&[1, 2, 3]));
+        let name = named(STRING, "Id", &text("minecraft:the_nether"));
+        let all = read(&file(&[
+            graphs(&[compound(&[at])]),
+            named(
+                LIST,
+                "DimensionPalette",
+                &list(COMPOUND, &[compound(&[name])]),
+            ),
+        ]));
+        let all = all.unwrap();
+        assert_eq!(all.level(&all.stations[0]), Some("minecraft:overworld"));
     }
 
     #[test]

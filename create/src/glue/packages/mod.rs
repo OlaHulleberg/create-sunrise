@@ -69,7 +69,14 @@ use create_engine::pos::saturating_add as add;
 use inv::Inv;
 #[cfg(test)]
 pub(crate) use inv::insert_items;
-pub(in crate::glue) use station_ports::migrated as station_migrated;
+#[cfg(test)]
+pub(in crate::glue) use station_ports::{
+    joined as station_ports_at, register as register_station_ports,
+    world_save_start as open_station_ports,
+};
+pub(in crate::glue) use station_ports::{
+    migrated as station_migrated, save_now as save_station_ports,
+};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use unpacking::Own;
@@ -3316,6 +3323,7 @@ fn own_data(lv: &ServerLevel<'_>, inside: &dyn Fn(&[i32; 3]) -> bool) -> Option<
             ];
             if let Some(s) = port.station {
                 c.push(("Station", Tag::IntArray(s.to_vec())));
+                c.push(("News", Tag::Int(port.news)));
             }
             if let Some(t) = port.target {
                 let k = t.connection.unwrap_or([0; 3]);
@@ -3563,6 +3571,9 @@ fn chunk_load(lv: &mut ServerLevel<'_>, data: &Compound) {
             let s = ints(c.get(&"Station".into()));
             if s.len() == 3 {
                 port.station = Some([s[0], s[1], s[2]]);
+            }
+            if let Some(Tag::Int(news)) = c.get(&"News".into()) {
+                port.news = *news;
             }
             if left.is_some() && left != port.station {
                 station_ports::detach(dim, pos);

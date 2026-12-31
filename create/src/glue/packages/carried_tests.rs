@@ -594,6 +594,65 @@ fn the_postboxes_of_java_s_stations_are_read_once() {
     });
 }
 
+/// A station that lost its track keeps its mail in its block, which is read after the postboxes of
+/// its column came. Taking it writes the joins before that column is on disk.
+#[test]
+fn what_a_broken_station_kept_comes_once_though_the_game_dies() {
+    let test = "what_a_broken_station_kept_comes_once_though_the_game_dies";
+    in_world(test, |s| {
+        let item = Tag::compound([
+            ("Slot", Tag::Int(3)),
+            ("id", Tag::String("minecraft:iron_chain".into())),
+            ("count", Tag::Int(7)),
+        ]);
+        let port = Tag::compound([
+            (
+                "OfflineBuffer",
+                Tag::compound([("Items", Tag::List(vec![item]))]),
+            ),
+            ("Primed", Tag::Byte(1)),
+            ("Pos", Tag::IntArray(A.to_vec())),
+        ]);
+        let point = Compound::from([("Ports".into(), Tag::List(vec![port]))]);
+        let held = || {
+            with(0, |pk| {
+                pk.ports[&A].items[3].as_ref().map(|p| p.stack.count())
+            })
+        };
+        let comes = |news: i32| {
+            with(0, |pk| {
+                let port = pk.port(A, false);
+                (port.station, port.news) = (Some(B), news);
+                port.items[3] = None;
+            });
+            station_ports::attach(0, A);
+            held()
+        };
+        station_ports::world_save_start(&mut s.level());
+        write(s, A, AIR, POSTBOX);
+        tick(s);
+        assert_eq!(comes(0), None);
+        station_ports::migrated(&mut s.level(), B, &point);
+        assert_eq!(held(), Some(7));
+        station_ports::migrated(&mut s.level(), B, &point);
+        assert_eq!(comes(1), None, "taken twice");
+
+        let dies = |s: &mut TestServer| {
+            station_ports::reset();
+            station_ports::world_save_start(&mut s.level());
+        };
+        assert!(station_ports::save_now(&s.level()));
+        dies(s);
+        assert_eq!(comes(1), None, "its column was saved");
+        dies(s);
+        assert_eq!(comes(0), Some(7), "its column wasn't");
+        assert!(station_ports::save_now(&s.level()));
+        station_ports::world_save_start(&mut s.level());
+        dies(s);
+        assert_eq!(comes(0), None, "the whole world was saved");
+    });
+}
+
 fn lands(s: &mut TestServer, pos: [i32; 3], name: &str) {
     let state = crate::glue::contraptions::num(s.state(name));
     let written = crate::glue::contraptions::put_back_blocks(&mut s.level(), &[(pos, state)]);

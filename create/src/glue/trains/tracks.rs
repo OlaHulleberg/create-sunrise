@@ -1284,6 +1284,7 @@ pub fn sync(lv: &mut ServerLevel<'_>) {
         *l = rest;
         here.into_iter().map(|e| e.1).collect()
     });
+    let mut migrated = Vec::new();
     for pos in loaded {
         let state = lv.block(pos);
         match with_world(|w| w.table.get(state).map(|(b, _)| b)).flatten() {
@@ -1303,9 +1304,10 @@ pub fn sync(lv: &mut ServerLevel<'_>) {
                     with_world(|w| w.railway.show_observer(place));
                 }
                 if block == Block::TrackStation
-                    && let (Some(entity), Some(data)) = (&entity, &data)
+                    && let Some(data) = &data
+                    && super::javas::migrated(lv, pos, data)
                 {
-                    super::javas::migrated(lv, pos, entity, data);
+                    migrated.push(pos);
                 }
                 if block != Block::TrackSignal {
                     continue;
@@ -1318,6 +1320,7 @@ pub fn sync(lv: &mut ServerLevel<'_>) {
             _ => {}
         }
     }
+    super::javas::forget_migrated(lv, &migrated);
 }
 
 /// `TrackBlockEntity.validateConnections` for the curves with an end in column `chunk` of `lv`, as

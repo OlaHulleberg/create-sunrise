@@ -7,7 +7,7 @@ use super::super::server::ServerLevel;
 use super::super::world::{level_index, with_world};
 use super::super::world_data::javas_railway;
 use super::{assembly, railway_data, saved};
-use crate::platform::{BlockEntityRef, Compound, ServerHost, Tag};
+use crate::platform::{Compound, ServerHost, Tag};
 use create_engine::Block;
 use create_engine::network::Place;
 use create_engine::trains::AwaitedStation;
@@ -64,15 +64,15 @@ pub(super) fn read(host: &dyn ServerHost) -> bool {
 /// The stations of the file whose column is here: one in assembly mode enters it once its track is
 /// there too, and one whose block is gone is let go.
 pub(super) fn settle(lv: &mut ServerLevel<'_>) {
+    if lv.game_time() % LOOK != 0 {
+        return;
+    }
     let dim = lv.dim;
     let waiting: Vec<Place> = with_world(|w| {
         let all = w.railway.awaited.keys();
         all.copied().filter(|p| p.dim == dim).collect()
     })
     .unwrap_or_default();
-    if waiting.is_empty() || lv.game_time() % LOOK != 0 {
-        return;
-    }
     for at in waiting {
         let pos = at.pos;
         if !lv.is_loaded(pos) {
@@ -96,15 +96,10 @@ pub(super) fn settle(lv: &mut ServerLevel<'_>) {
 }
 
 /// What the block of the station at `pos` kept of its point as its track broke (`Migrate`), which
-/// Java's file doesn't have.
-pub(super) fn migrated(
-    lv: &mut ServerLevel<'_>,
-    pos: [i32; 3],
-    entity: &BlockEntityRef,
-    data: &Compound,
-) {
+/// Java's file doesn't have. True when it had some: [`forget_migrated`] takes it from the block.
+pub(super) fn migrated(lv: &mut ServerLevel<'_>, pos: [i32; 3], data: &Compound) -> bool {
     let Some(Tag::Compound(point)) = data.get(&MIGRATE.into()) else {
-        return;
+        return false;
     };
     let at = Place { dim: lv.dim, pos };
     with_world(|w| {
@@ -121,9 +116,27 @@ pub(super) fn migrated(
     });
     crate::glue::packages::station_migrated(lv, pos, point);
     railway_data::mark_unsaved();
-    let mut data = data.clone();
-    data.remove(&MIGRATE.into());
-    let _ = entity.replace_data(&mut *lv.host, data);
+    true
+}
+
+/// The stations at `all` lose what [`migrated`] took once the port's own files have it: their
+/// column can be on disk long before the next world save.
+pub(super) fn forget_migrated(lv: &mut ServerLevel<'_>, all: &[[i32; 3]]) {
+    if all.is_empty()
+        || !crate::glue::packages::save_station_ports(lv)
+        || !railway_data::flush_change(lv)
+    {
+        return;
+    }
+    for pos in all {
+        let Some(entity) = lv.host.block_entity(lv.level, *pos) else {
+            continue;
+        };
+        if let Some(mut data) = entity.data(&*lv.host) {
+            data.remove(&MIGRATE.into());
+            let _ = entity.replace_data(&mut *lv.host, data);
+        }
+    }
 }
 
 const MIGRATE: &str = "Migrate";
@@ -132,6 +145,7 @@ const MIGRATE: &str = "Migrate";
 mod tests {
     use super::*;
     use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+    use crate::glue::trains::tracks;
     use crate::glue::world::with_test_world;
     use crate::glue::world_data::tests::javas;
     use create_engine::track::TrackShape;
@@ -173,7 +187,10 @@ mod tests {
     fn in_world(test: &str, run: impl FnOnce(&mut TestServer, PathBuf)) {
         isolated_assembly(&format!("glue::trains::javas::tests::{test}"), || {
             let extra = [(STATION, 0)];
-            let (mut s, world) = TestServer::with_extra_states(&[], &extra, railway_data::register);
+            let (mut s, world) = TestServer::with_extra_states(&[], &extra, |r| {
+                railway_data::register(r);
+                crate::glue::packages::register_station_ports(r);
+            });
             with_test_world(world, || {
                 let world = s.world.as_ref().unwrap().path().to_owned();
                 let file = world.join("data/create_tracks.dat");
@@ -276,26 +293,56 @@ mod tests {
         );
     }
 
+    /// Its column can be on disk long before the next world save.
     #[test]
-    fn a_station_whose_track_broke_has_its_name_from_its_block() {
-        in_world(
-            "a_station_whose_track_broke_has_its_name_from_its_block",
-            |s, _| {
-                come(HERE);
-                let data = Compound::from([
-                    ("Migrate".into(), station(HERE, "Lost", false)),
-                    ("Kept".into(), Tag::Int(1)),
-                ]);
-                s.place(HERE, STATION);
-                s.stand_entity(HERE);
-                s.set_entity_data(HERE, data.clone());
-                let mut lv = s.level();
+    fn a_station_whose_track_broke_keeps_what_its_block_told_until_it_is_on_disk() {
+        let test = "a_station_whose_track_broke_keeps_what_its_block_told_until_it_is_on_disk";
+        in_world(test, |s, _| {
+            assert!(railway_data::open(&mut s.level()));
+            crate::glue::packages::open_station_ports(&mut s.level());
+            come(HERE);
+            let Tag::Compound(mut point) = station(HERE, "Lost", true) else {
+                panic!()
+            };
+            let port = Tag::compound([
+                ("Pos", Tag::IntArray(vec![5, 64, 2])),
+                ("OfflineBuffer", Tag::Compound(Compound::new())),
+            ]);
+            point.insert("Ports".into(), Tag::List(vec![port]));
+            let data = Compound::from([
+                (MIGRATE.into(), Tag::Compound(point)),
+                ("Kept".into(), Tag::Int(1)),
+            ]);
+            s.place(HERE, STATION);
+            s.stand_entity(HERE);
+            s.set_entity_data(HERE, data.clone());
+            let left = |s: &mut TestServer| {
+                let lv = s.level();
                 let entity = lv.host.block_entity(lv.level, HERE).unwrap();
-                migrated(&mut lv, HERE, &entity, &data);
-                assert_eq!(name(HERE).as_deref(), Some("Lost"));
-                let left = entity.data(&*lv.host).unwrap();
-                assert!(!left.contains_key(&"Migrate".into()) && left.len() == 1);
-            },
-        );
+                entity.data(&*lv.host).unwrap()
+            };
+            let world = s.world.as_ref().unwrap().path().to_owned();
+            let folder = world.join("sunrise-mod-data/create");
+            // Something is in the way of the port's file.
+            std::fs::create_dir_all(folder.join("railway.nbt/in the way")).unwrap();
+            tracks::note_loaded(0, HERE);
+            tracks::sync(&mut s.level());
+            assert_eq!(name(HERE).as_deref(), Some("Lost"));
+            assert_eq!(left(s), data, "not written yet");
+            std::fs::remove_dir_all(folder.join("railway.nbt")).unwrap();
+            tracks::note_loaded(0, HERE);
+            tracks::sync(&mut s.level());
+            assert_eq!(left(s), Compound::from([("Kept".into(), Tag::Int(1))]));
+            assert!(assembly::assembling(0, HERE), "and it was let go");
+            assert!(folder.join("station_ports.nbt").is_file());
+            with_world(|w| w.railway = Default::default());
+            railway_data::forget();
+            assert!(railway_data::open(&mut s.level()));
+            assert_eq!(name(HERE).as_deref(), Some("Lost"));
+            assert_eq!(
+                crate::glue::packages::station_ports_at(0, HERE),
+                [[5, 64, 2]]
+            );
+        });
     }
 }

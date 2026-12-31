@@ -26,9 +26,11 @@ use create_engine::java_railway::Port;
 use create_engine::network::Place;
 use create_engine::package;
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 const SLOTS: usize = create_engine::port::SLOTS;
+/// A saved `News` that isn't one.
+const NOT_COUNTED: i32 = -1;
 /// The most memory a buffer of Create for Java's may take as it is read.
 const MOST_OF_A_BUFFER: u64 = 1 << 26;
 /// The most postboxes read of a station that lost its track.
@@ -42,6 +44,9 @@ pub(super) struct StationPort {
     pub address: String,
     pub buffer: Vec<Option<ItemStack>>,
     pub primed: bool,
+    /// How many times it got news while its block entity was away; that keeps the last it took
+    /// (`Port::news`). None from a version that didn't count.
+    pub news: Option<i32>,
 }
 
 /// A station by level and position.
@@ -56,13 +61,15 @@ thread_local! {
     static AT: RefCell<HashMap<(usize, u32), Standing>> = RefCell::new(HashMap::new());
     /// The postboxes traded with in this tick, until their level's own tick shows it.
     static TRADED: RefCell<Vec<(usize, [i32; 3])>> = const { RefCell::new(Vec::new()) };
+    /// The postboxes that took their news since the last world save.
+    static TAKEN: RefCell<HashSet<(usize, [i32; 3])>> = RefCell::new(HashSet::new());
     static LOADED: Cell<bool> = const { Cell::new(false) };
     static DIRTY: Cell<bool> = const { Cell::new(false) };
 }
 
 static SAVED: WorldData = WorldData::new("create:station_ports", "station_ports.nbt");
 
-pub(super) fn register(r: &mut dyn Registrar) {
+pub(in crate::glue) fn register(r: &mut dyn Registrar) {
     SAVED.register(r);
 }
 
@@ -70,6 +77,7 @@ pub(super) fn reset() {
     PORTS.with_borrow_mut(HashMap::clear);
     AT.with_borrow_mut(HashMap::clear);
     TRADED.with_borrow_mut(Vec::clear);
+    TAKEN.with_borrow_mut(HashSet::clear);
     LOADED.set(false);
     DIRTY.set(false);
 }
@@ -108,9 +116,9 @@ pub(super) fn placed(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3],
 /// `StationBlockEntity.attachPackagePort` for the postbox at `pos` (loaded, with a station): a
 /// new join takes its address; an old one fills it from its offline buffer if that has news.
 pub(super) fn attach(dim: usize, pos: [i32; 3]) {
-    let Some((station, address)) = with(dim, |pk| {
+    let Some((station, address, took)) = with(dim, |pk| {
         let p = pk.ports.get(&pos)?;
-        Some((p.station?, p.filter.clone()))
+        Some((p.station?, p.filter.clone(), p.news))
     }) else {
         return;
     };
@@ -123,20 +131,27 @@ pub(super) fn attach(dim: usize, pos: [i32; 3]) {
                     address,
                     buffer: vec![None; SLOTS],
                     primed: false,
+                    news: Some(took),
                 });
                 None
             }
-            Some(p) if p.primed => {
-                p.primed = false;
-                Some(p.buffer.clone())
+            // Its column can be on disk with what it took and this file not, as the game dies.
+            Some(p) => {
+                let new = p.primed && p.news.is_none_or(|n| n > took);
+                let news = p.news.map_or(took + i32::from(new), |n| n.max(took));
+                (p.primed, p.news) = (false, Some(news));
+                if new {
+                    TAKEN.with_borrow_mut(|t| t.insert((dim, pos)));
+                }
+                new.then(|| (p.buffer.clone(), news))
             }
-            Some(_) => None,
         }
     });
     DIRTY.set(true);
-    if let Some(buffer) = restore {
+    if let Some((buffer, news)) = restore {
         with(dim, |pk| {
             if let Some(port) = pk.ports.get_mut(&pos) {
+                port.news = news;
                 for (slot, s) in port.items.iter_mut().zip(buffer) {
                     *slot = s.map(parcel);
                 }
@@ -184,7 +199,7 @@ pub(super) fn detach(dim: usize, pos: [i32; 3]) {
 }
 
 #[cfg(test)]
-pub(super) fn joined(dim: usize, station: [i32; 3]) -> Vec<[i32; 3]> {
+pub(in crate::glue) fn joined(dim: usize, station: [i32; 3]) -> Vec<[i32; 3]> {
     PORTS.with_borrow(|m| {
         m.get(&(dim, station))
             .into_iter()
@@ -235,11 +250,20 @@ fn put_slots(
     items: Vec<Option<ItemStack>>,
     loaded: bool,
 ) {
+    let news = PORTS.with_borrow_mut(|m| {
+        let p = m.get_mut(&(dim, station))?;
+        let p = p.iter_mut().find(|p| p.pos == pos)?;
+        p.buffer.clone_from(&items);
+        p.primed = true;
+        p.news = p.news.map(|n| n.wrapping_add(1));
+        p.news
+    });
     if loaded {
         with(dim, |pk| {
             if let Some(port) = pk.ports.get_mut(&pos) {
-                for (slot, s) in port.items.iter_mut().zip(items.iter()) {
-                    *slot = s.clone().map(parcel);
+                port.news = news.unwrap_or(port.news);
+                for (slot, s) in port.items.iter_mut().zip(items) {
+                    *slot = s.map(parcel);
                 }
                 pk.touch(pos);
                 pk.wake(pos);
@@ -247,15 +271,6 @@ fn put_slots(
         });
         super::mark_unsaved(dim, &[pos]);
     }
-    PORTS.with_borrow_mut(|m| {
-        if let Some(p) = m
-            .get_mut(&(dim, station))
-            .and_then(|l| l.iter_mut().find(|p| p.pos == pos))
-        {
-            p.buffer = items;
-            p.primed = true;
-        }
-    });
     DIRTY.set(true);
 }
 
@@ -551,6 +566,7 @@ fn settle(dim: usize) {
                 }
             }
         });
+        TAKEN.with_borrow_mut(|t| t.insert((dim, pos)));
         DIRTY.set(true);
     }
 }
@@ -599,9 +615,10 @@ fn trade_in(lv: &mut ServerLevel<'_>) {
 }
 
 /// The joins are written when they changed, as the server starts a world save.
-pub(super) fn world_save_start(lv: &mut ServerLevel<'_>) {
+pub(in crate::glue) fn world_save_start(lv: &mut ServerLevel<'_>) {
     open(lv);
     if LOADED.get() && DIRTY.get() {
+        TAKEN.with_borrow_mut(HashSet::clear);
         save(lv);
     }
 }
@@ -675,7 +692,7 @@ fn stack_tag(lv: &ServerLevel<'_>, s: &ItemStack) -> Option<Tag> {
     s.to_nbt(&*lv.host).map(Tag::Compound)
 }
 
-fn save(lv: &ServerLevel<'_>) {
+fn save(lv: &ServerLevel<'_>) -> bool {
     let list: Vec<Tag> = PORTS.with_borrow(|m| {
         m.iter()
             .flat_map(|(k, l)| l.iter().map(move |p| (k, p)))
@@ -698,16 +715,24 @@ fn save(lv: &ServerLevel<'_>) {
                     ("Station", Tag::IntArray(station.to_vec())),
                     ("Pos", Tag::IntArray(p.pos.to_vec())),
                     ("Address", Tag::String(p.address.as_str().into())),
-                    ("Primed", Tag::Byte(i8::from(p.primed))),
+                    (
+                        "Primed",
+                        Tag::Byte(i8::from(
+                            p.primed || TAKEN.with_borrow(|t| t.contains(&(*dim, p.pos))),
+                        )),
+                    ),
                     ("OfflineBuffer", Tag::List(items)),
+                    ("News", Tag::Int(p.news.unwrap_or(NOT_COUNTED))),
                 ])
             })
             .collect()
     });
     let data = Compound::from([("Ports".into(), Tag::List(list))]);
-    if SAVED.save(&*lv.host, data) {
-        DIRTY.set(false);
+    let saved = SAVED.save(&*lv.host, data);
+    if saved {
+        DIRTY.set(TAKEN.with_borrow(|t| !t.is_empty()));
     }
+    saved
 }
 
 /// The postboxes Create for Java kept with its stations (`GlobalStation.connectedPorts`), as
@@ -750,6 +775,7 @@ fn javas_port(
         ("Address", Tag::String(port.address.as_str().into())),
         ("Primed", Tag::Byte(i8::from(port.primed))),
         ("OfflineBuffer", buffer),
+        ("News", Tag::Int(i32::from(port.primed))),
     ])
 }
 
@@ -760,7 +786,7 @@ pub(in crate::glue) fn migrated(lv: &mut ServerLevel<'_>, station: [i32; 3], poi
         return;
     };
     let host = &*lv.host;
-    let mut list = Vec::new();
+    let (mut list, mut came) = (Vec::new(), Vec::new());
     for t in ports.iter().take(MOST_OF_A_STATION) {
         let Tag::Compound(c) = t else { continue };
         let pos = c
@@ -771,7 +797,9 @@ pub(in crate::glue) fn migrated(lv: &mut ServerLevel<'_>, station: [i32; 3], poi
         };
         let joined = PORTS.with_borrow(|m| {
             let list = m.get(&(lv.dim, station)).into_iter().flatten();
-            list.into_iter().any(|p| p.pos == pos)
+            // One that came with its column just before joined with nothing yet.
+            list.into_iter()
+                .any(|p| p.pos == pos && (p.primed || p.news != Some(0)))
         });
         let Some(buffer) = c.get(&"OfflineBuffer".into()).filter(|_| !joined) else {
             continue;
@@ -786,11 +814,21 @@ pub(in crate::glue) fn migrated(lv: &mut ServerLevel<'_>, station: [i32; 3], poi
             buffer: Vec::new(),
         };
         list.push(javas_port(host, lv.dimension, station, &port, buffer));
+        came.push(pos);
     }
     if !list.is_empty() {
         take_in(host, &list);
         DIRTY.set(true);
     }
+    for pos in came {
+        attach(lv.dim, pos);
+    }
+}
+
+/// Writes the joins before the world is saved. What a postbox took since the last save stays news
+/// there, as its column may not be on disk. False when they weren't written.
+pub(in crate::glue) fn save_now(lv: &ServerLevel<'_>) -> bool {
+    LOADED.get() && (!DIRTY.get() || save(lv))
 }
 
 /// False while the joins can't be read.
@@ -858,6 +896,10 @@ fn take_in(host: &dyn crate::platform::Host, list: &[Tag]) {
                 },
                 buffer,
                 primed: matches!(c.get(&"Primed".into()), Some(Tag::Byte(1))),
+                news: match c.get(&"News".into()) {
+                    Some(Tag::Int(n)) if *n != NOT_COUNTED => Some(*n),
+                    _ => None,
+                },
             });
         }
     });
@@ -893,6 +935,7 @@ mod tests {
                     address: "home".into(),
                     buffer,
                     primed: false,
+                    news: Some(0),
                 };
                 let postbox = || PORTS.with_borrow(|m| m[&(0, STATION)][0].buffer.clone());
 
@@ -949,6 +992,7 @@ mod tests {
                     address: "home".into(),
                     buffer: vec![Some(home.clone())],
                     primed: false,
+                    news: Some(0),
                 };
                 let free = StationPort {
                     pos: [4, 64, 0],
@@ -997,6 +1041,7 @@ mod tests {
                     address: "home".into(),
                     buffer,
                     primed: false,
+                    news: Some(0),
                 };
                 let postbox = || PORTS.with_borrow(|m| m[&(0, STATION)][0].buffer.clone());
 
@@ -1044,6 +1089,7 @@ mod tests {
                         address: "home".into(),
                         buffer: vec![Some(away.clone()), None],
                         primed: false,
+                        news: Some(0),
                     };
                     PORTS.with_borrow_mut(|m| m.insert((0, STATION), vec![port]));
                     mail_transfer(&mut s.level(), STATION, 7, car + 1);
@@ -1082,6 +1128,7 @@ mod tests {
                     address: "home".into(),
                     buffer,
                     primed: false,
+                    news: Some(0),
                 };
                 let postbox = || PORTS.with_borrow(|m| m[&(0, STATION)][0].buffer.clone());
                 chest::fill([Some(addressed(s, "home", 5)), None]);
@@ -1097,6 +1144,49 @@ mod tests {
                 mail_transfer(&mut s.level(), STATION, 7, 1);
                 assert_eq!(postbox()[0], Some(addressed(s, "away", 3)));
                 assert_eq!(chest::counts(1), [64, 64]);
+            },
+        );
+    }
+
+    /// The game can die with a postbox's column on disk and its station's file not.
+    #[test]
+    fn a_postbox_takes_its_station_s_news_once() {
+        isolated_assembly(
+            "glue::packages::station_ports::tests::a_postbox_takes_its_station_s_news_once",
+            || {
+                let (s, _world) = TestServer::with_carts(&[], |_| {});
+                let package = s.package();
+                let put = |news| {
+                    let mut buffer = vec![None; SLOTS];
+                    buffer[0] = Some(package.clone());
+                    let port = StationPort {
+                        pos: POSTBOX,
+                        address: String::new(),
+                        buffer,
+                        primed: true,
+                        news,
+                    };
+                    PORTS.with_borrow_mut(|m| m.insert((0, STATION), vec![port]));
+                };
+                let comes = || {
+                    attach(0, POSTBOX);
+                    with(0, |pk| {
+                        let port = pk.port(POSTBOX, false);
+                        (port.items[0].take().is_some(), port.news)
+                    })
+                };
+                with(0, |pk| pk.port(POSTBOX, false).station = Some(STATION));
+                put(Some(1));
+                assert_eq!(comes(), (true, 1));
+                put(Some(1));
+                assert_eq!(comes(), (false, 1), "it was taken out since");
+                with(0, |pk| pk.port(POSTBOX, false).news = 0);
+                put(Some(1));
+                assert_eq!(comes(), (true, 1), "its column wasn't saved");
+                put_slots(0, STATION, POSTBOX, vec![Some(package.clone())], false);
+                assert_eq!(comes(), (true, 2));
+                put(None);
+                assert_eq!(comes(), (true, 3), "from a version that didn't count");
             },
         );
     }
@@ -1163,6 +1253,7 @@ mod tests {
                             address: "home".into(),
                             buffer,
                             primed: false,
+                            news: Some(0),
                         };
                         m.insert((0, STATION), vec![port])
                     });
@@ -1220,6 +1311,7 @@ mod tests {
                             address: "home".into(),
                             buffer: vec![None; SLOTS],
                             primed: false,
+                            news: Some(0),
                         };
                         m.insert((0, STATION), vec![port])
                     });

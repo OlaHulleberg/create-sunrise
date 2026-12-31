@@ -35,7 +35,11 @@ given one; its postbox's mail and assembly mode are not made up for.
 
 Not played: a world saved by Create for Java itself, several players at a time.
 
-- **Tests:** seventeen new tests, each seen failing with its fix or its check taken out.
+- **After review:** mail kept by a station whose track is broken now reaches a postbox in its own chunk (0 of 14 emeralds before). A kill between the chunk's save and the
+  world's no longer loses that station's name and mail, nor brings mail twice that was taken out before it: the postbox and `station_ports.nbt` count what was
+  handed over (`News`). 18 of 18 checks with kills at different moments, each in single player and on a server. 14 observer filters, east, west and after a kill: 42 of 42;
+  `main` lit only the one without a filter. 10 trains and 50 observers cost no more than on `main`.
+- **Tests:** seventeen new tests and six from the review, each seen failing with its fix or its check taken out.
 
 ## Worlds of Create for Java: what was still lost (branch `fix/java-contents-3`), in game on Dev `814d486`
 

@@ -2395,6 +2395,46 @@ mod tests {
     }
 
     #[test]
+    fn a_filtered_observer_looks_through_a_train_s_cargo() {
+        use super::super::railway_data::tests::straight;
+        use super::super::test_server::{TestServer, isolated_assembly};
+        use crate::glue::contraptions::actors::lend_storage;
+        use crate::glue::items::filters::filter_of;
+        use crate::glue::world::{with_test_world, with_world};
+        use create_engine::network::Place;
+        isolated_assembly(
+            "glue::trains::railway::tests::a_filtered_observer_looks_through_a_train_s_cargo",
+            || {
+                let (mut s, world) =
+                    TestServer::with_create(&[], &["minecraft:coal", "minecraft:stick"]);
+                with_test_world(world, || {
+                    let at = Place {
+                        dim: 0,
+                        pos: [-20, 64, 1],
+                    };
+                    let filter = filter_of(&s, &s.stack("minecraft:coal", 1));
+                    with_world(|w| {
+                        w.railway.add_observer(at, false);
+                        w.railway.set_observer_filtered(at, true);
+                        w.dims[0].observer_filters.insert(at.pos, filter);
+                    });
+                    let id = straight(0.1);
+                    with_world(|w| w.railway.tick(&mut Vec::new()));
+                    let mut sees = |item| {
+                        let held = vec![Some(s.stack(item, 3))].into();
+                        let key = crate::glue::trains::cargo_key(id, 0);
+                        lend_storage(0, key, vec![([0, 1, 0], held)]);
+                        super::tick_trains(&mut s.level());
+                        with_world(|w| w.railway.observers_passed.contains(&(id, at))).unwrap()
+                    };
+                    assert!(sees("minecraft:coal"));
+                    assert!(!sees("minecraft:stick"));
+                });
+            },
+        );
+    }
+
+    #[test]
     fn a_station_of_a_level_that_does_not_tick_is_unloaded() {
         use super::super::railway_data::tests::straight;
         use super::super::test_server::{TestServer, isolated_assembly};
