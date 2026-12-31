@@ -200,6 +200,14 @@ const SAVED_KEYS: [&str; 7] = [
     CARRIED_OPTION,
     CARRIED_RANGE,
 ];
+/// An elevator contact's, with those Create keeps them under.
+const CONTACT_KEYS: [&str; 5] = [
+    CONTACTS[0].1,
+    lifts::GIVEN[0],
+    lifts::GIVEN[1],
+    lifts::GIVEN[2],
+    lifts::GIVEN[3],
+];
 
 impl Subsystem for Contraptions {
     fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
@@ -337,6 +345,21 @@ impl Subsystem for Contraptions {
         if !contacts.is_empty() {
             lifts::contacts_load(lv, &contacts);
         }
+        if block == Block::ElevatorContact {
+            lifts::contact_given(lv, pos, tag);
+        }
+    }
+
+    /// What a contact's column saved is all it has: an older version left what a command gave it
+    /// beside that, unread.
+    fn load_saved(&self, lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block, tag: &Compound) {
+        let mut tag = tag.clone();
+        if tag.contains_key(&CONTACTS[0].1.into()) {
+            for key in lifts::GIVEN {
+                tag.remove(&key.into());
+            }
+        }
+        self.load_entity(lv, pos, block, &tag);
     }
 
     /// Where a bearing, moving piston, rope pulley or elevator is now, and what is left of its sequenced
@@ -369,6 +392,9 @@ impl Subsystem for Contraptions {
     }
 
     fn saved_keys(&self, block: Block) -> &'static [&'static str] {
+        if block == Block::ElevatorContact {
+            return &CONTACT_KEYS;
+        }
         match actors::settings_keys(block) {
             [] => &SAVED_KEYS,
             keys => keys,

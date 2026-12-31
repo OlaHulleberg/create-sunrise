@@ -130,6 +130,18 @@ joined client, all on the right side, each with 84 items and a pig on board. Cre
 
 Not played: relocating such a train, curves, slopes, another dimension.
 
+## An elevator contact's data (branch `fix/elevator-contact-data`), in game on Dev `814d486`
+
+An elevator contact takes the door setting and the names its data gives it (`ElevatorContactBlockEntity.read`), as with
+`/setblock ... create:elevator_contact{DoorControl:"NONE"}`. Before, the data showed them and nothing used them.
+
+- **Played** in survival (built in creative), in single player and on a server with a joined client: two floors, one contact placed with
+  `DoorControl:"NONE"`. The doors stay shut there and open at the other floor, the same after closing and opening the world and after
+  a kill of the server. On main they open at both.
+- **Test:** `a_contact_takes_what_its_data_gives` (also a name, and that a saved contact keeps what was set last).
+
+Not played: the names, a structure block, `/clone`.
+
 ## Moving structures, last part (#1622, #1624, #1464, #1542, #1504, #1563), in game on Dev `814d486`
 
 Survival, 20 health, no damage resistance; scenes were built in creative. "Server" is a dedicated server with a joined client.
