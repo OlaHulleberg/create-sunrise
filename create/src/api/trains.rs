@@ -599,7 +599,9 @@ pub mod signals {
 /// before a style names it, its default style may come later. Every read is of what was
 /// registered; none panics.
 pub mod bogeys {
-    use crate::platform::{BlockEntityDrawContext, BlockEntityTypeKey, Compound, Registrar};
+    use crate::platform::{
+        BlockEntityDrawContext, BlockEntityTypeKey, Compound, ParticleOptions, Registrar, Text,
+    };
 
     /// The key of a bogey block entity's data holding its style and any data of its own
     /// (`AbstractBogeyBlockEntity.BOGEY_DATA_KEY`).
@@ -754,24 +756,34 @@ pub mod bogeys {
     }
 
     /// A bogey style (`BogeyStyle`): the block drawn for each size it has, and the group of
-    /// styles a player cycles it among (`BogeyStyle.cycleGroup`).
-    #[derive(Clone, Debug, PartialEq, Eq)]
+    /// styles a player cycles it among with the wrench (`BogeyStyle.cycleGroup`).
+    #[derive(Clone, Debug, PartialEq)]
     #[non_exhaustive]
     pub struct Style {
         /// Each size it has and its block, one block a size.
         pub blocks: Vec<(Size, String)>,
-        /// The id of the group it is cycled in.
+        /// The id of the group it is cycled in, any mod's: styles in `create:standard` are cycled
+        /// with Create's own bogeys.
         pub cycle_group: String,
         /// The sound its wheels make as they roll (`soundEvent`), `create:train2` unless told.
         pub sound: String,
         /// The particle its wheels throw off the track (`contactParticle`), `minecraft:crit` unless
         /// told, and the one of its steam (`smokeParticle`), `minecraft:poof`. Particles without
-        /// options only, and ones that exist: the game doesn't load with an unknown one.
+        /// options, and ones that exist: the game doesn't load with an unknown one. Not looked at
+        /// with [`Style::particle_options`].
         pub particles: [String; 2],
+        /// The two particles with options, in place of [`Style::particles`].
+        pub particle_options: Option<[ParticleOptions; 2]>,
         /// The track a bogey in this style runs on (`getTrackType` is asked with the style);
         /// `None` for its block's own ([`Geometry::tracks`]). A block may name its own for this
         /// style ([`Geometry::style_tracks`]), which then stand.
         pub tracks: Option<TrackTypes>,
+        /// What a player is told it is called as a bogey takes it (`displayName`); `None` for
+        /// Create's "Unnamed style".
+        pub name: Option<Text>,
+        /// What a bogey taking it by the wrench gets in its `BogeyData` (`defaultData`), over what
+        /// is there: nothing unless told.
+        pub default_data: Compound,
     }
 
     impl Style {
@@ -782,7 +794,10 @@ pub mod bogeys {
                 cycle_group: cycle_group.into(),
                 sound: "create:train2".into(),
                 particles: ["minecraft:crit".into(), "minecraft:poof".into()],
+                particle_options: None,
                 tracks: None,
+                name: None,
+                default_data: Compound::new(),
             }
         }
 
@@ -794,13 +809,41 @@ pub mod bogeys {
         }
 
         /// Its wheels throw the particle `contact` off the track and `smoke` as steam
-        /// (`contactParticle`, `smokeParticle`), each one without options.
+        /// (`contactParticle`, `smokeParticle`), each one without options. The last call of this
+        /// and [`Style::with_particle_options`] counts.
         pub fn with_particles(
             mut self,
             contact: impl Into<String>,
             smoke: impl Into<String>,
         ) -> Self {
             self.particles = [contact.into(), smoke.into()];
+            self.particle_options = None;
+            self
+        }
+
+        /// As [`Style::with_particles`], with particles that take options: a dust of the style's
+        /// colour, a block's crumbs. Their keys are from `Registrar::particle_key`.
+        pub fn with_particle_options(
+            mut self,
+            contact: ParticleOptions,
+            smoke: ParticleOptions,
+        ) -> Self {
+            self.particle_options = Some([contact, smoke]);
+            self
+        }
+
+        /// This style called `name` (`displayName`), as a player who gives a bogey it by the wrench
+        /// is told.
+        pub fn with_name(mut self, name: Text) -> Self {
+            self.name = Some(name);
+            self
+        }
+
+        /// A bogey taking this style by the wrench gets `data` in its `BogeyData` (`defaultData`):
+        /// compounds are merged key by key, anything else replaces what was there. A
+        /// [`BOGEY_STYLE_KEY`] in it doesn't count.
+        pub fn with_default_data(mut self, data: Compound) -> Self {
+            self.default_data = data;
             self
         }
 
@@ -846,6 +889,8 @@ pub mod bogeys {
         UnknownBlock { id: String },
         /// A renderer for a style that isn't registered or has no such size.
         UnknownStyle { id: String },
+        /// [`register_placed_renderer`] for a block entity type no registered bogey has.
+        UnknownType,
     }
 
     impl std::fmt::Display for RegisterError {
@@ -876,20 +921,27 @@ pub mod bogeys {
                 Self::UnknownStyle { id } => {
                     write!(f, "`{id}` is not a registered style with that size")
                 }
+                Self::UnknownType => {
+                    write!(f, "the block entity type is no registered bogey's")
+                }
             }
         }
     }
 
     impl std::error::Error for RegisterError {}
 
-    /// A bogey of a moving carriage as a [`BogeyRenderFn`] draws it.
+    /// A bogey as a [`BogeyRenderFn`] draws it.
     #[derive(Clone, Copy, Debug)]
     #[non_exhaustive]
     pub struct BogeyRender<'a> {
         /// How far its wheels have turned, in degrees (`wheelAngle`), by the wheel radius of the
-        /// placed bogey.
+        /// placed bogey; 0 for one placed in the world.
         pub wheel_angle: f32,
-        /// Its `BogeyData` as the train was assembled; empty when it takes over 4096 bytes.
+        /// Whether it is a moving carriage's (`inContraption`), not one placed in the world, which
+        /// is drawn so with [`register_placed_renderer`].
+        pub in_contraption: bool,
+        /// Its `BogeyData`: a placed one's as it is, a carriage's as the train was assembled, empty
+        /// when it takes over 4096 bytes.
         pub data: &'a Compound,
     }
 
@@ -915,6 +967,11 @@ pub mod bogeys {
     /// whole `BogeyData` and writes it back into the block entity when it is taken apart. A
     /// bogey whose state has an `axis` of `x` or `z` holds the blocks at its axle's ends in a
     /// structure.
+    ///
+    /// Create's wrench gives a placed bogey the next style of its cycle group
+    /// (`AbstractBogeyBlock.useItemOn`), and a click by a station's assembly track its style's next
+    /// size (`getNextSize`). A block part of the mod's own that takes the wrench before that
+    /// (`use_item_on`) must be registered on the block before this call.
     ///
     /// Refused, as [`RegisterError`] says: an id that isn't namespaced, a block or default style
     /// in `create:` or `minecraft:` (Create's own bogeys are its own), a block registered already,
@@ -958,7 +1015,8 @@ pub mod bogeys {
 
     /// Draws the bogeys of style `style_id` and `size` on moving carriages with `render`
     /// (`BogeyStyle.Builder.size`'s renderer) in place of the style's block's own model, which
-    /// doesn't turn its wheels. Call it at registration, after the style's; a server ignores it.
+    /// doesn't turn its wheels, and placed ones too with [`register_placed_renderer`]. A bogey
+    /// whose style isn't registered is drawn as its block's default style. Call it at registration, after the style's; a server ignores it.
     ///
     /// Refused: a style that isn't registered or has no block of that size, and one with a renderer
     /// for it already. If it panics it is dropped ([`crate::api`]) and the block's model is drawn.
@@ -970,6 +1028,23 @@ pub mod bogeys {
     ) -> Result<(), RegisterError> {
         let _ = r;
         crate::glue::trains::bogeys::register_renderer(style_id, size, render)
+    }
+
+    /// Has the placed bogeys of block entity type `kind` drawn by their styles' renderers
+    /// ([`register_renderer`]), as a Java mod does by giving its bogey's block entity type Create's
+    /// `BogeyBlockEntityRenderer`: turned to their track, wheels at rest. Beside the block's own
+    /// model, so a block drawn this way alone needs an empty one. A style without a renderer for
+    /// the bogey's size adds nothing. Clients are sent the block entity's `BogeyData`; a part of
+    /// the mod's own that gives an update tag (`block_entity_update_tag`), registered on the type
+    /// before, answers in its place and has to give that too. Call it at registration, after the bogeys'; a server ignores
+    /// it.
+    ///
+    /// Refused: a type no registered bogey has, and one given already.
+    pub fn register_placed_renderer(
+        r: &mut dyn Registrar,
+        kind: &BlockEntityTypeKey,
+    ) -> Result<(), RegisterError> {
+        crate::glue::trains::bogey_placed::register_placed_renderer(r, kind)
     }
 
     /// The geometry `block` was registered with, `None` for a block that isn't a bogey.
@@ -989,10 +1064,8 @@ pub mod bogeys {
 
     /// The style after `current` in the cycle group `cycle_group`, in order of registration and
     /// round to the first again (`BogeyStyle.getNextStyle`'s order); the group's first when
-    /// `current` isn't in it; `None` for a group no style is in. This API cycles nothing itself,
-    /// and Create's wrench doesn't cycle an addon bogey: an addon writes the style it picks into
-    /// its block entity's `BogeyData` and, where the style's block for its size differs
-    /// ([`block_for`]), sets that block, as Create's wrench does.
+    /// `current` isn't in it; `None` for a group no style is in. Create's own
+    /// style isn't among them: the wrench takes it as the first of `create:standard`.
     pub fn next_style(cycle_group: &str, current: &str) -> Option<String> {
         crate::glue::trains::bogeys::next_style(cycle_group, current)
     }

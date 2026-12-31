@@ -32,6 +32,7 @@ mod signals;
 mod sounds;
 mod station;
 mod status;
+mod styles;
 #[cfg(test)]
 mod test_support;
 mod train;
@@ -55,4 +56,5 @@ pub use saved::*;
 pub use signals::*;
 pub use sounds::*;
 pub use status::*;
+pub use styles::*;
 pub use train::*;
