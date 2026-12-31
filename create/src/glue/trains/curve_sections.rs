@@ -299,8 +299,8 @@ pub(super) fn reset() {
 }
 
 /// A curve that a section can't show as the game shows its models: part of it lies over or under
-/// the level, or a model, by an addon or a resource pack, is see-through, tinted, picked from
-/// several or has texture coordinates past its sprite.
+/// the level, or a model, by an addon or a resource pack, is half see-through, tinted, picked
+/// from several or has texture coordinates past its sprite.
 struct Unfit;
 
 type Baked = HashMap<Pos, Vec<Piece>>;

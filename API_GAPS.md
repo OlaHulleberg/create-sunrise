@@ -403,7 +403,7 @@ API, and remove it once the API has it and the port uses it.
 - **A kept draw whose light changes**: with `level_light`, what `keep()` holds keeps the light it was drawn with until
   the block's own light changes; only what stands under a `spin` is read anew, each frame (30 curves in view: 1 to 2
   ms a frame). Curved tracks are part of the chunk sections and take their light from those. The few curves that can't
-  be (partly outside the level's height, or with models of an addon or a resource pack that are see-through, tinted,
+  be (partly outside the level's height, or with models of an addon or a resource pack that are half see-through, tinted,
   varied or have texture coordinates past their sprite) are drawn by their track, whose
   block's light says nothing of a lamp by the curve's middle: the port has the server send the track again half a
   second after a block near the curve gives or stops another light. To ask for: a kept draw under `level_light` that

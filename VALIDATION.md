@@ -39,7 +39,7 @@ Six readings each. The machine wasn't idle (load 6 to 10 on 14 cores).
 | Curves of four addon materials: solid, see-through, leaves, one piece without a model; their crack | as main | as main |
 | Girder curve on the lowest and on the highest layer, also after joining again and 700 blocks away and back | as main | as main |
 | In the Nether and the End | as main | not played |
-| Resource packs over the track's models: full blocks, texture coordinates past the sprite, tinted, turned, half see-through, a model without faces | as main | as main |
+| Resource packs over the track's models: full blocks, texture coordinates past the sprite, tinted, turned, half see-through, a model without faces | as main but for what is named below | the same |
 | A curve's material changed 10 times each way by `/data`, also while all sections are built | in every picture | in every picture |
 | A train driving over a curve whose material changes every 1.3 s before, under and after it | curve always there, train arrives | the same |
 | 100 to 205 blocks away | as main, and still there past 192 blocks | not played |
@@ -51,7 +51,8 @@ Six readings each. The machine wasn't idle (load 6 to 10 on 14 cores).
   sections without a curve in 1.29 s (main 1.55 s; five each). Memory is back after 225 curves came and went four
   times.
 - **Different from main:** curves far away flicker less (they have mipmaps now). With a pack whose track texture has
-  holes, the inner sides of a curve aren't seen through them any more.
+  holes, the inner sides of a curve aren't seen through them any more. Where a pack's models overlap each other,
+  another of the overlapping faces can show.
 - **Tests:** 24 deliberate breaks, in the cut, the sections and the track's drawing, each fail at least one.
 
 A curve the sections just took over is drawn by its track too for a second, so that it is never gone. With a still
