@@ -1036,8 +1036,8 @@ pub mod bogeys {
     /// model, so a block drawn this way alone needs an empty one. A style without a renderer for
     /// the bogey's size adds nothing. Clients are sent the block entity's `BogeyData`; a part of
     /// the mod's own that gives an update tag (`block_entity_update_tag`), registered on the type
-    /// before, answers in its place and has to give that too. Call it at registration, after the bogeys'; a server ignores
-    /// it.
+    /// before, answers in its place and has to give that too. Call it at registration, after the
+    /// bogeys', on both sides: it is the server that sends the data.
     ///
     /// Refused: a type no registered bogey has, and one given already.
     pub fn register_placed_renderer(
