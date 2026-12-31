@@ -78,8 +78,8 @@ pub enum ActsAsError {
     Unsupported { create_block: String },
     /// The block already acts as one of Create's, is a kinetic part, a belt processing machine, a
     /// Redstone Link participant, a spouting target, a railway edge point, a railway track
-    /// material or a bogey, or has a setting (but a pump that turns by itself may), or its block
-    /// entity type belongs to one.
+    /// material or a bogey, or has a setting (but a pump that turns by itself may, under a key
+    /// Create's pump doesn't use), or its block entity type belongs to one.
     AlreadyRegistered { block: String },
     /// Create's blocks are not in this game.
     NoCreate,
@@ -289,10 +289,14 @@ pub fn acts_as_with(
             create_block: create_block.to_owned(),
         });
     }
-    // A pump that turns by itself may have its speed as a setting.
-    let set = options.own_speed.is_none()
-        && (crate::glue::interaction::addon_settings::is_registered_id(block)
-            || crate::glue::interaction::addon_settings::has_type(kind));
+    // A pump that turns by itself may have its speed as a setting, and others under keys Create's
+    // pump doesn't use.
+    let set = if options.own_speed.is_some() {
+        crate::glue::interaction::addon_settings::has_pump_key(block)
+    } else {
+        crate::glue::interaction::addon_settings::is_registered_id(block)
+            || crate::glue::interaction::addon_settings::has_type(kind)
+    };
     if set
         || crate::glue::addon_parts::is_registered_id(block)
         || crate::glue::addon_parts::has_type(kind)

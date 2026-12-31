@@ -144,8 +144,9 @@ for spec in [speed, angle] {
   the one under a key. `spec.value_in(&data)` reads its own spec's key.
 - **Refused** with `InvalidDataKey`: an empty key, those of every block entity (`id`, `x`, `y`, `z`, `components`), any in
   `create:`, and those Create keeps in a kinetic part's or a hinge's data (`Speeds`, `Theory`, `Over`, `Gen`, `Freezes`,
-  `KineticState`, `Contraption`, `Actors`, `LastException`, `HingeContraption`). Nothing checks a key against the
-  addon's own.
+  `KineticState`, `Contraption`, `Actors`, `LastException`, `HingeContraption`). A pump that turns by itself can't use
+  the keys Create's pump saves or sends either (`Owner`, `Connections`, `Flow`): `InvalidDataKey`, or `AlreadyRegistered`
+  from `acts_as_with` when the setting came first. Nothing checks a key against the addon's own.
 - **Registering a key again** replaces that spec and leaves the others. All of a block's settings are kept in one block
   entity, so the type of the last call is every setting's.
 - **Boxes:** each setting has its own sides, activity, board and callbacks. On a side with several boxes all are drawn,
@@ -154,7 +155,8 @@ for spec in [speed, angle] {
 - **Predicates:** `query.value` is the setting's own value. The block's other settings are in `query.data` on both sides,
   as far as the side knows them; read them with their spec's `value_in`.
 - **Clipboard:** each is copied under its own clipboard key, and each takes what a clipboard holds under it. Of settings
-  sharing a key, as numbers do unless given another, the last registered is copied and all of them take it, as in Java.
+  sharing a key, as numbers do unless given another, the last registered is copied, as in Java, and all of them whose
+  box is active take it.
 - **A block placed before a setting was added** has no value for it, and reads its default.
 - **A panic** in a callback drops the setting it belongs to and leaves the block its others.
 

@@ -66,7 +66,8 @@ pub enum SettingsError {
     /// value for each option.
     InvalidOptions,
     /// The data key is empty, one the game keeps in every block entity (`id`, `x`, `y`, `z`,
-    /// `components`) or one Create keeps in a kinetic part's or a hinge's.
+    /// `components`) or one Create keeps in a kinetic part's, a hinge's or, for a pump that turns
+    /// by itself, a pump's.
     InvalidDataKey { key: String },
     /// The block has no registered scroll value setting.
     NotRegistered,
@@ -897,6 +898,18 @@ fn is_data_key(key: &str) -> bool {
         || hinge::own_key(key))
 }
 
+/// Whether Create keeps something else under `key` in a pump's block entity, which one that turns by
+/// itself has too: a value there is lost.
+fn is_pump_key(key: &str) -> bool {
+    let pump = create_engine::Block::MechanicalPump;
+    key != DATA_KEY && crate::glue::entity_data::owned_key(pump, key)
+}
+
+/// Whether a setting of `block` is kept where Create's pump keeps something else.
+pub(crate) fn has_pump_key(block: &str) -> bool {
+    data_keys(block).into_iter().any(is_pump_key)
+}
+
 /// `key` for as long as the game runs: each is kept once, however often it is registered.
 fn kept(key: &str) -> &'static str {
     static KEYS: RwLock<Vec<&'static str>> = RwLock::new(Vec::new());
@@ -1166,7 +1179,13 @@ pub fn register_scroll_value(
     }
     spec.validate()?;
     // Create's own pump has no setting that one turning by itself could clash with.
-    if !crate::glue::own_speed::is_registered_id(block)
+    let pump = crate::glue::own_speed::is_registered_id(block);
+    if pump && is_pump_key(&spec.data_key) {
+        return Err(SettingsError::InvalidDataKey {
+            key: spec.data_key.clone(),
+        });
+    }
+    if !pump
         && (crate::glue::states::is_alias_name(block)
             || crate::glue::kinetics::is_kind(Some(*kind)))
     {

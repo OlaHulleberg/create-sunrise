@@ -32,7 +32,12 @@ A is 3, whose pick of A sets B. Both worlds were saved before the servo had sett
 
 - **Tests:** twenty-one deliberate breaks each fail a test.
 
-Not played: a second player looking on, a schematic printing several settings (unit tests only), another dimension.
+**After review** (branch `fix/pump-setting-keys`), survival, single player and a server with two clients unless said: what was open above works, that is a second player
+looking on and both picking at once, a schematicannon's and a creative print, the Nether, and on the server the overlapping boxes, the deployer, the landing modes and
+breaking the turning servo. A pump that turns by itself (`with_own_speed`) lost a setting kept under a key of Create's pump (`Owner`) at the next save; such keys are now
+refused (single player). Settings sharing a clipboard key take a pasted value only while their box is active.
+
+Not played: that refusal on a server, turned boxes on a server, a world made by the 0.2.13 release itself, forged messages.
 
 ## A hinge's top turning with its structure (branch `feat/api-hinge-client-angle`), in game on Dev `814d486`
 
