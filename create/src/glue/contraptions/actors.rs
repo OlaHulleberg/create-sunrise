@@ -5238,7 +5238,7 @@ fn creative_supply(dim: usize, key: [i32; 3]) -> bool {
 /// `DeployerMovementBehaviour.activateAsSchematicPrinter` of deployer `a` of contraption `key`: the
 /// block `schematic` has at `pos`, for what it costs out of the contraption's storage. Whether it
 /// placed a rail or track (`placedTracks`).
-fn print(
+pub(super) fn print(
     lv: &mut ServerLevel<'_>,
     key: [i32; 3],
     a: &Actor,
