@@ -35,7 +35,7 @@ deployer's, and six more random rounds, were played again on the last build, wit
   ticks last as long too (4.3 and 11.8 ms, main 4.2 and 11.8). The log is written three times at a save instead of once, up to 13 KB for 200 carts.
 - **Packages of megabytes (#1451)**, server: a component of the port's own with 3 MB on a sheet of paper in a chest disconnects the player who opens it, as a package does today. Left out again.
 - **Loops**: a motor turned round, and a gearshift inside the loop, did the same on main and here in both modes (one shaft of the second breaks, as its ends then oppose each other).
-  Of 20,000 random lines with restarts nine broke a part before and one does now. `tools/create-fuzz` allows eight of its nine cases by name; the ninth needs no allowance.
+  Of 20,000 random lines with restarts nine broke a part before and one does now. Of another 20,000 two do, 13 on main. `tools/create-fuzz` allows eight of its nine cases by name; the ninth needs no allowance.
   The Java side wasn't run: the engine of before #1483 stood in for it on those nine.
 
 **In review** three faults were found and are fixed here, each played before and after with main beside it:
@@ -48,7 +48,23 @@ deployer's, and six more random rounds, were played again on the last build, wit
 Survival, both modes: 20 quits and joins with a cart trading and two under way, 5 blocks and 33 items each time. An older, cut, senseless or deleted `structures.nbt` gives nothing twice
 and takes nothing. Random kills with the fixes, 28 rounds: 82 of 84 machines right; one was an item in two files as above, one there twice after a trip to the Nether.
 
-Not played: two players at one cart, addons' stores, a real power cut (the game was killed, the machine wasn't).
+**In a second review**, on main `2857b3ff`, these were found and are fixed, each played before and after or with main beside it:
+
+- A machine in a portal was taken for killed while the level behind loaded, so a kill of the game then lost it: 5 of 6 such scenes on the server. Now none of 11 there and none of 9 in single player.
+- A machine sent to the Nether was there twice if only the Nether's column was written. Main has it twice, a chest minecart's own 7 gold too. Now it is there once,
+  sent there or back again, also with a second kill while the world opens: 9 scenes on the server, 4 in single player.
+- Moves between two columns that the log joins could leave the cart what a chest on disk had already. Seen in a test of 20,000 random worlds only; the game's scene of it was right before too.
+
+Kills within a second or a few of each of these, both modes, the player in survival: an end gateway, `/tp` to an unloaded place and to the Nether, 4 s of lag, there and back at once, a column that
+unloads, coupled carts, picked up and set down, a dispenser, a rider sent to the Nether; on the server also `/data` and a rider who leaves. The machine is there each time. Killed ones (`/kill`,
+its structure alone, the void, also with the game closed at once or time frozen) stay gone. Lava, TNT and a cactus leave 5 blocks and 33 items. Killed within about 0.1 s of a `/kill`, before the log is on disk, the game brought the machine back once.
+
+Again on this build, both modes: the scenes of a cart that rides off, trades, is coupled or ridden, 14 of 14 (mostly looked at in spectator); three torn cannon worlds, 54 of 54 stores in each mode;
+the loops (main breaks the controller off, on the server); 200 carts and a player flying 40 s in spectator on the server, 781 and 775 ticks, main 790, longest tick 78 and 76 ms, main 70, the log written once;
+two interfaces and 24 full barrels for 120 s, the save 0.25 s on the server and 0.16 s in single player. 20 random rounds, 31 kills, 60 machines: 57 right. In two the scene had built a portal in the machine's place, on main too.
+One is a gap that stays: an interface emptied a cart, the cart was taken apart, and the kill came before the chest's column was written again. 3 of 33 gold were gone, 3 of 3 times; main had 25 too many, 2 of 2.
+
+Not played: two players at one cart, addons' stores, three interfaces or a deployer beside them in one kill, a real power cut (the game was killed, the machine wasn't).
 
 ## Large ghosts, engines, many belts (branch `fix/speed-f2`), in game on Dev `814d486`
 
@@ -3922,6 +3938,7 @@ station opens the ones it controls, they shut as the train leaves, also over a s
 and work by hand. Sliding and double doors taken along open by a bearing and a cart assembler do the same and land as they were. A second client sees,
 is stopped by and clicks the train's doors and a bearing's. Not played: elevators, a turning bearing, a rolling cart. Jumping on a driving train still
 leaves the rider on the rails (single player), with solid stone for doors too.
+
 ## Addon hinges (branch `feat/addon-servo-controller`), in game on Dev `814d486`
 
 Played with a throwaway addon (`hingeprobe:motor` and `hingeprobe:kinetic`, in `/work/.tmp/opencode/hinge-probe`) in
@@ -7613,6 +7630,7 @@ The creative search lists the dyed sails, as on 0.2.3 (#1190).
 
 Checks: formatting, `cargo sunrise-mod check`, `create-data`'s 76 tests and the tests of the schematics and of `block_item` by hand; the rest
 in CI. `compile` was run again: only the 15 `*_sail.json` change, back to 0.2.3's but for their sound.
+
 ## Banners, clipboards and dyed sails printed by the cannon (branch `fix/cannon-items`, #1171, #1172), in game on Dev `814d486`
 
 Causes. A banner cost its item whatever its components, so a plain one paid for a patterned, named or ominous one
@@ -9261,6 +9279,7 @@ folders swapped each round: the frame rate was 1.5% above main's in single playe
 
 Not checked: nobody has listened to it. Create takes the wheels' sound and the particles from the bogey's style; the port
 has only Create's own styles, which all use these. The camera and the turning view of #877 are not in this change.
+
 ## Addon API: other mods' kinetic parts carried by a bearing (branch `fix/pr9b-carried-parts`, #814)
 
 Regression tests only: no change to Create's code was needed. A mechanical bearing takes a slime block with three
@@ -11850,6 +11869,7 @@ as before. An addon's drain that changes a property as its item leaves no longer
 only). Not run on a dedicated server.
 
 `cargo sunrise-mod check`, fmt, clippy, 832 glue tests and 1637 engine tests pass.
+
 ## Placed blocks drawn wrong (#922, branch `fix/block-drawing`), in game on Dev `814d486`
 
 Creative, 2026-12-14, the same scene before and after, by screenshot.
@@ -16512,6 +16532,7 @@ during the runs and removed before the commit. Screenshots are in `/root/hz/shot
 
 The deployer's mode can't be read in game: the wrench clicks were made, but the mode left no trace after a reload. A deployer put back lost its hand and mode until branch `t3/moving-structure-deployer-seats-storage`. Not tried: a piston or gantry structure (the same anchored path as the bearing), the clock's minute hand, a dedicated
 server or second player, sounds (no audio device), `create-data compile`, and `./run.sh fuzz check` against a server.
+
 ## The chain tag, keeper close, ejector glider and map marker nits (Part of #294, branch `t3/burn-down-lane12`) in game on Dev `814d486`
 
 The review follow-ups on #788, #791, #793 and #794: `RIDEABLE` reads `create:chain_rideable` through `host.tags()`
@@ -16801,6 +16822,7 @@ Screenshots under `shots/t3/capability-journal-tanks-packages-toolbox/` (copied 
 Not done: another mod's pipe or tank (none installed). The port's abort is checked in game only (`itemprobe`): the test
 host has no block entity item slots. Pumps reach no other block's `FLUIDS`, and Create's other fluid holders (basins,
 spouts, drains, hoses) don't answer `FLUIDS` here: both are port work still to do.
+
 ## Data and declarations the port did not ship (branch `t3/gaps-c-data-declarations`) in game on Dev `814d486`
 
 The data the port did not ship is now produced by `tools/create-data`: its damage types
@@ -17474,6 +17496,7 @@ temporary `create_log!` DEBUG line in the client's player tick and in the hook (
 Shots in `/root/hz/shots/netherite-diving-boots-lava/` (each a view from inside the 3-deep pool, Fire Resistance on):
 `lava-noboots-start.png` (no armour bar), `lava-start.png` and `lava-boots-jump-walk.png` (one armour point, the boots, at
 the start and after a jumping walk), `lava-boots-walk-end.png` (the same run a moment later, the glass floor below).
+
 ## A pipe drains a basin's input tanks too (#754, branch `cs-integrator-basin-drain`)
 
 In game on Dev `814d486`: a 3000 mB tea tank, a mechanical pump driven by a creative motor through a cogwheel, two pipes and a basin.
@@ -18182,6 +18205,7 @@ Sneaking and off-hand clicks (empty hands, a package in hand, on both blocks): t
 Also run: a stone block by click and by shift-click is refused (carried stays, port unchanged); a package shift-clicked from the inventory lands in the first free slot.
 
 Not run: the open and close sounds (headless); two viewers at once (one client only); a disconnect with it open; a funnel or a train moving packages while the menu is open; the frogport head; the clipboard click; editing the address (the typed text did not reach the screen's field through `sunrise-ctl`).
+
 ## Belt passengers (#294) in game on Dev `ba1f24e` (branch `cs-integrator-belt-passengers`)
 
 One run on 2026-12-02 of Dev `dev-2026-11-26-ba1f24e` (headless, `cargo sunrise-mod run`): three 8-long east-facing flat belts at 16 rpm from creative motors, built while `tick freeze`d; pigs and a `NoAI` cow summoned on them. The first build of this branch carried no mob at all: the port turns an empty belt only when it holds items, and the passengers map is made by that turn, so an entity on an empty belt never joined. Create ticks every belt every tick. Now a passenger on a turning belt opens the map and keeps the belt turning (`Passengers::open`, `controller_turn`).
