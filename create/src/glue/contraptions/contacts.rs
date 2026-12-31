@@ -660,6 +660,8 @@ thread_local! {
     /// Whether the player's own tick started where their server has them, not where the last one
     /// left them.
     static HOPPED: Cell<bool> = const { Cell::new(false) };
+    /// The client's: the speed up the last tick left its player with, or the vehicle they steer.
+    static GIVEN: Cell<f64> = const { Cell::new(0.0) };
     /// The server's: the bodies touching each level's structures, or about to land on them,
     /// whose next fall is not counted (Create zeroes `fallDistance` on each tick of contact).
     static SAFE: RefCell<HashMap<usize, HashSet<u32>>> = RefCell::new(HashMap::new());
@@ -691,8 +693,6 @@ struct Stood {
     touching: Touching,
     /// How far above it the player stood on it (`safetyLock`).
     height: Option<f64>,
-    /// How far it went up by itself in that tick.
-    rose: f64,
 }
 
 impl Stood {
@@ -1571,14 +1571,10 @@ pub fn client_pass(host: &mut dyn ClientHost) {
         let (carrier, source) = near[i];
         let drawn = stood.get(&carrier.id()).filter(|l| l.drawn).and_then(|l| {
             let (p, drawn) = place(host, (&shape_key, &turn_key), near[i], now, Some(l))?;
-            (drawn && l.touching.get(&own.id()) == Some(&0)).then_some((
-                p,
-                (l.at, l.rotation),
-                l.rose,
-            ))
+            (drawn && l.touching.get(&own.id()) == Some(&0)).then_some((p, (l.at, l.rotation)))
         });
         let free = !spectating && rides && own.is_alive(&*host) == Some(true);
-        if let Some((p, (at, turn), rose)) = drawn.filter(|_| free)
+        if let Some((p, (at, turn))) = drawn.filter(|_| free)
             && let Some(mut b) = body(&*host, own, &kinds, true, own == me)
         {
             let on = contact::Stood {
@@ -1604,9 +1600,13 @@ pub fn client_pass(host: &mut dyn ClientHost) {
                 crate::glue::collision_boxes(level, &*host, bounds)
                     .is_some_and(|all| !all.iter().any(|b| collider::overlaps(b, &bounds)))
             };
-            let went = contact::take_along(&s, &mut b, &on, rose, elsewhere, &mut sweep, &free);
+            let (given, falls) = (GIVEN.get(), b.velocity);
+            let went = contact::take_along(&s, &mut b, &on, given, elsewhere, &mut sweep, &free);
             if went.is_some() {
                 let _ = own.set_pos(&mut *host, b.position);
+                if b.velocity != falls {
+                    let _ = own.set_delta_movement(&mut *host, b.velocity);
+                }
                 taker = Some((carrier.id(), source));
             }
         }
@@ -1800,7 +1800,6 @@ pub fn client_pass(host: &mut dyn ClientHost) {
                 shape,
                 touching,
                 height,
-                rose: at[1] - before.0[1],
             },
         );
     }
@@ -1825,9 +1824,14 @@ pub fn client_pass(host: &mut dyn ClientHost) {
                 others.map(|s| s.standing(&|_| None)).collect::<Vec<_>>()
             });
             let mut sweep = |bounds, delta| sweep(&*host, level, bounds, delta);
-            on = contact::take_over(&structure, &mut b, left, took, train.as_deref(), &mut sweep);
+            let (given, falls) = (GIVEN.get(), b.velocity);
+            let train = train.as_deref();
+            on = contact::take_over(&structure, &mut b, left, took, given, train, &mut sweep);
             if on && !took {
                 let _ = own.set_pos(&mut *host, b.position);
+                if b.velocity != falls {
+                    let _ = own.set_delta_movement(&mut *host, b.velocity);
+                }
             }
         }
         if on {
@@ -1844,6 +1848,7 @@ pub fn client_pass(host: &mut dyn ClientHost) {
     let carried = vehicle.is_none()
         && !spectating
         && seen.values().any(|s| s.touching.get(&me.id()) == Some(&0));
+    GIVEN.set(own.delta_movement(&*host).map_or(0.0, |v| v[1]));
     let left = me.position(&*host).unwrap_or(feet);
     TRAIL.with_borrow_mut(|t| t.went(told, left, carried));
     STOOD.set(seen);
@@ -2036,6 +2041,7 @@ pub fn client_reset() {
     OTHERS.take();
     ONWARD.take();
     HOPPED.take();
+    GIVEN.take();
     forget_moves(true);
 }
 
