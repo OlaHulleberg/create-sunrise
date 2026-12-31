@@ -1949,4 +1949,30 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn a_ghost_s_pick_is_turned_with_it() {
+        use crate::glue::trains::test_server::TestServer;
+        let (s, _world) = TestServer::with_create(&[], &[]);
+        let host: &dyn crate::platform::ClientHost = &s;
+        let level = host.level(host.dimension()).unwrap();
+        let pick = Compound::from([
+            (tracks::TARGET_TRACK.into(), Tag::IntArray(vec![0, 0, -3])),
+            (tracks::TARGET_DIRECTION.into(), Tag::Byte(1)),
+        ]);
+        let at = |block, turn| {
+            let data = super::super::body::to_engine(&Tag::Compound(pick.clone()));
+            let own = shown(&s, level, block, turn, data);
+            tracks::data_target([0; 3], &own).unwrap().track
+        };
+        for block in [
+            Block::TrackStation,
+            Block::TrackSignal,
+            Block::TrackObserver,
+        ] {
+            let quarter = (Mirror::None, Rotation::Clockwise90);
+            assert_eq!(at(block, quarter), [3, 0, 0]);
+            assert_eq!(at(block, (Mirror::LeftRight, Rotation::None)), [0, 0, 3]);
+        }
+    }
 }
