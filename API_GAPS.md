@@ -81,8 +81,7 @@ API, and remove it once the API has it and the port uses it.
   `create:stationary_contraption`, `create:gantry_contraption` or `create:contraption` with its blocks and their contents in
   `Contraption`. The game hands the port such an entity with an empty payload, drops its other fields before any hook and saves it
   without them (tried on Dev `814d486`), and leaves out a `create:super_glue`. So those structures and Java's glue are lost, and the port
-  can only say where in the log. The raw record handed over once as it loads, or kept on disk, would do. Not asked yet.
-
+  can only say where in the log. The raw record handed over once as it loads, or kept on disk, would do. sunrise-org/sunrise#9021.
 - **Slowing a dropped item**: `make_stuck_in_block` answers true for a dropped item, and its next move is not slowed: asked to
   slow one to 0.25, 0.05, 0.25 at y 224.4927, the item stood at 224.1327 a tick later, the full 0.36 it was falling at (seen on
   Dev `814d486`; the same call slows a mob or a player). `CrushingWheelControllerBlock.entityInside` holds items this way, so the
