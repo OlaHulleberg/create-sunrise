@@ -997,8 +997,12 @@ fn cells_of(lv: &mut ServerLevel<'_>, at: [i32; 3], items: &Items) -> Vec<[i32; 
 }
 
 /// What cannons took is on disk again, as the stores are from before that: it goes. What isn't there
-/// came into the store later, and is still where it came from.
-pub(in crate::glue) fn collect(lv: &mut ServerLevel<'_>, taken: &[Taken<Compound>]) {
+/// came into the store later, and is still where it came from. Returns what stores a mod answers
+/// for gave nothing of, as they may not before their first tick.
+pub(in crate::glue) fn collect(
+    lv: &mut ServerLevel<'_>,
+    taken: &[Taken<Compound>],
+) -> Vec<Taken<Compound>> {
     let mut gone: HashMap<([i32; 3], ItemKey), u32> = HashMap::new();
     for Taken { at, item, count } in taken {
         let item = ItemStack::from_nbt(&*lv.host, item);
@@ -1014,6 +1018,12 @@ pub(in crate::glue) fn collect(lv: &mut ServerLevel<'_>, taken: &[Taken<Compound
             *gone -= collected(lv, *at, &item, most.min(*gone), true);
         }
     }
+    let gave: HashSet<[i32; 3]> = (gone.into_iter())
+        .filter(|(_, n)| *n > 0)
+        .map(|((at, _), _)| at)
+        .collect();
+    let late = taken.iter().filter(|t| !gave.contains(&t.at));
+    late.filter(|t| unready(lv, t.at)).cloned().collect()
 }
 
 /// Takes up to `most` of `item` from the store at `at`, its own block's first, or puts them back:
@@ -1064,7 +1074,7 @@ fn slotless(lv: &ServerLevel<'_>, at: [i32; 3]) -> bool {
 }
 
 /// Whether the store at `at` may give nothing before its first tick. A vault does ([`collected`]).
-pub(in crate::glue) fn unready(lv: &ServerLevel<'_>, at: [i32; 3]) -> bool {
+fn unready(lv: &ServerLevel<'_>, at: [i32; 3]) -> bool {
     lv.create_block(at) != Some(Block::ItemVault) && slotless(lv, at)
 }
 
@@ -2757,7 +2767,8 @@ fn level_tick(lv: &mut ServerLevel<'_>) {
     quill::run_saves(lv);
     settings::answer(lv);
     let dim = lv.dim;
-    collect(lv, &changes::owed(dim));
+    let owed = changes::owed(lv);
+    collect(lv, &owed);
     let now = now(lv);
     if !present() && EVENTS.with_borrow(Vec::is_empty) {
         return;
@@ -7825,8 +7836,9 @@ mod hardening_tests {
                         collect(&mut s.level(), &one);
                         assert_eq!(s.barrel_slot(CHEST).map(ItemStack::count), stays);
                     }
-                    // It goes as the column is brought up to the change; from a store a mod answers
-                    // for at the end of the tick.
+                    // It goes as the column is brought up to the change, as the game may unload it
+                    // within the tick. A store a mod answers for that gives nothing yet pays at the
+                    // end of the first tick it is there.
                     s.saves_apart = true;
                     let key = crate::glue::persist::column_key().unwrap();
                     let names = |s: &mut TestServer, chunk, name| {
@@ -7835,21 +7847,29 @@ mod hardening_tests {
                         key.set(s, chunk, data).unwrap();
                     };
                     names(&mut s, [0, 1], 1 << 62);
-                    for (late, then) in [(true, 9), (false, 6)] {
-                        if !late {
-                            s.container(CHEST, "minecraft:barrel", 1);
-                            changes::reopened();
-                        }
-                        names(&mut s, [0, 0], 0);
-                        let stack = s.stack("minecraft:diamond", 9);
-                        s.put_slot(CHEST, 0, Some(stack));
+                    let nine = s.stack("minecraft:diamond", 9);
+                    let put_right = |s: &mut TestServer, there: Option<ItemStack>| {
+                        names(s, [0, 0], 0);
+                        s.put_slot(CHEST, 0, there);
                         crate::glue::contraptions::log::put_right(&mut s.level());
-                        assert_eq!(s.barrel_slot(CHEST).map(ItemStack::count), Some(then));
-                        let owed = changes::owed(0);
-                        assert_eq!(owed.len(), usize::from(late));
-                        collect(&mut s.level(), &owed);
-                        assert_eq!(s.barrel_slot(CHEST).map(ItemStack::count), Some(6));
-                    }
+                        s.barrel_slot(CHEST).map(ItemStack::count)
+                    };
+                    assert_eq!(put_right(&mut s, Some(nine.clone())), Some(6));
+                    assert_eq!(changes::owed(&s.level()), []);
+                    changes::reopened();
+                    assert_eq!(put_right(&mut s, None), None);
+                    s.unloaded.insert([0, 0]);
+                    assert_eq!(changes::owed(&s.level()), []);
+                    s.unloaded.clear();
+                    s.put_slot(CHEST, 0, Some(nine.clone()));
+                    let owed = changes::owed(&s.level());
+                    collect(&mut s.level(), &owed);
+                    assert_eq!(s.barrel_slot(CHEST).map(ItemStack::count), Some(6));
+                    assert_eq!(changes::owed(&s.level()), []);
+                    s.container(CHEST, "minecraft:barrel", 1);
+                    changes::reopened();
+                    assert_eq!(put_right(&mut s, Some(nine)), Some(6));
+                    assert_eq!(changes::owed(&s.level()), []);
                     // A vault before its first tick has no slots, only what it was saved with.
                     let saved = |s: &TestServer, slot: i8, count: u32| {
                         let mut c = s.stack("minecraft:diamond", count).to_nbt(s).unwrap();

@@ -68,7 +68,9 @@ API, and remove it once the API has it and the port uses it.
   cart too: the port logs it and looks where the cart was written as the world opens. An item of such a cart can be in any
   container, ours or another mod's, and in an entity: the port notes the column a tick after it was written, and looks into it as
   the world opens, so a kill in that tick can have it twice, and one after the next save can lose an item taken out of a chest before its
-  player was written. Such a pair of hooks, or both files in one write, would close it.
+  player was written. What an interface moves to or from such a cart is logged with a number for each move; two moves
+  at different columns, with only the later column written, leave the cart the least of both. What went through the cart from one chest to
+  another can be in both, and a cart taken apart before the chest it filled is written loses what it gave since. Such a pair of hooks, or both files in one write, would close it.
   sunrise-org/sunrise#8575.
 - **Entities that come while a server prepares its levels**: `entities_load` isn't told of the chunks around the spawn and those
   `/forceload` holds when they load before the first tick, and nothing says whether a chunk's entities are there (seen on Dev
@@ -687,6 +689,13 @@ API, and remove it once the API has it and the port uses it.
   mod turns to it a moment later (`place_detectors`), once the server may ask; beside items, and all of Create's own, it
   is right at once. A `has_fluid_capability` beside the item one would do (sunrise-org/sunrise#8613). Create uses: `Level.getCapability` in
   `SmartObserverBlock.getStateForPlacement` ([`SmartObserverBlock.java:68`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/redstone/smartObserver/SmartObserverBlock.java#L68)).
+- **An item component clients aren't sent whole**: a package's contents are only needed on the server, but every component goes to
+  clients as it is. A client told of an item with more than about 2 MB of data is disconnected (`container_set_content` fails to
+  decode), and a package of nine shulker boxes of written books has more. `ComponentType` has no say in what is sent: one
+  of the port's own with about 3 MB disconnected a player who opened its chest, as the same data in `minecraft:custom_data`
+  does (seen on Dev `814d486`). The port keeps such a package out of the hand and says why. A chest or an inventory that has one still
+  disconnects. A component clients aren't sent, that
+  a creative client can't take off either, would do. sunrise-org/sunrise#1243
 
 ## Commands
 

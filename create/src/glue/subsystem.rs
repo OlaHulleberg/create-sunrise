@@ -689,6 +689,15 @@ pub trait Subsystem: Sync {
         Flow::Continue
     }
 
+    /// `Hooks::entity_travel_to_dimension`: an entity is about to go through a portal or to another
+    /// level by command.
+    fn entity_travels(
+        &self,
+        _host: &mut dyn ServerHost,
+        _event: &mut crate::platform::EntityTravelToDimensionEvent<'_>,
+    ) {
+    }
+
     /// `Hooks::player_tick_pre`, on either side.
     fn player_tick_pre(&self, _host: HostSide, _player: crate::platform::PlayerRef) {}
 

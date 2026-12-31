@@ -52,6 +52,7 @@ const TURNED: &str = "turned";
 const NAMES: &str = "names";
 const SHARED: &str = "shared";
 const CARTS: &str = "carts";
+const CARGO: &str = "cargo";
 const TAKEN: &str = "taken";
 const ID: &str = "id";
 const ITEM: &str = "item";
@@ -128,6 +129,20 @@ fn touched<R>(dim: usize, f: impl FnOnce(&mut Touched) -> R) -> R {
 /// are where its anchor is.
 pub(crate) fn touch(dim: usize, cells: impl IntoIterator<Item = [i32; 3]>) {
     touched(dim, |t| t.cells.extend(cells));
+}
+
+/// A machine on a cart placed the blocks at `cells` of level `dim` out of what it carries.
+pub(super) fn touch_of_cart(dim: usize, cells: impl IntoIterator<Item = [i32; 3]>) {
+    touched(dim, |t| {
+        t.cells.extend(cells);
+        t.of_cart = true;
+    });
+}
+
+/// Column `c` of level `dim` has change `id`, whose other half is on a cart.
+pub(super) fn names(dim: usize, c: Column, id: i64) {
+    with_log(dim, |l| l.came(c, id));
+    persist::mark_unsaved(dim, c);
 }
 
 /// A machine took `taken` from stores of level `dim`, in the change its cells are in.
@@ -293,9 +308,9 @@ fn published(lv: &mut ServerLevel<'_>) -> Option<i64> {
 /// Column `chunk` of level `dim` is written now: the last change it has, for its data. The log
 /// is on disk before it where it has to be.
 pub(crate) fn written(dim: usize, chunk: Column) -> Option<impl FnOnce(&mut Compound)> {
-    cart_log::column_written(dim, chunk);
+    let cart_first = cart_log::column_written(dim, chunk);
     let write = with_log(dim, |l| l.write(chunk))?;
-    if write.log_first {
+    if write.log_first || cart_first {
         file();
     }
     Some(move |data: &mut Compound| {
@@ -393,6 +408,7 @@ fn to_nbt(logs: &[Log<Block, Compound>]) -> Compound {
         (TIMES.into(), Tag::LongArray(WORLD_TIMES.get().0.to_vec())),
         (LEVELS.into(), Tag::List(levels.collect())),
         (CARTS.into(), cart_log::to_nbt()),
+        (CARGO.into(), cart_log::cargo_to_nbt()),
     ])
 }
 
@@ -582,6 +598,7 @@ fn serial(data: &Compound) -> i64 {
 
 fn read_levels(data: &Compound) {
     cart_log::read_back(data.get(&CARTS.into()));
+    cart_log::read_cargo_back(data.get(&CARGO.into()));
     let Some(Tag::List(levels)) = data.get(&LEVELS.into()) else {
         return;
     };
@@ -646,6 +663,9 @@ pub(crate) fn awaited(dim: usize, chunk: Column) -> bool {
 /// older version left them, go in the same write.
 pub(crate) fn put_right(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
+    for c in cart_log::telling(dim) {
+        with_log(dim, |l| l.expect(c));
+    }
     let unread = with_log(dim, |l| l.unread());
     if unread.is_empty() {
         return;
@@ -665,6 +685,7 @@ pub(crate) fn put_right(lv: &mut ServerLevel<'_>) {
             (*c, name_of(data).max(by_trains))
         })
         .collect();
+    let told = cart_log::told(dim, &on_disk);
     let (torn, left_out) = with_log(dim, |l| l.compare(&on_disk));
     let has: BTreeMap<Column, BTreeSet<i64>> = there
         .iter()
@@ -727,7 +748,7 @@ pub(crate) fn put_right(lv: &mut ServerLevel<'_>) {
             persist::mark_unsaved(dim, c);
         }
     }
-    if left_out {
+    if left_out || told {
         // Changes made from now on would look like the ones left out reached the disk.
         file();
         remove_empty();
@@ -739,18 +760,23 @@ pub(crate) fn put_right(lv: &mut ServerLevel<'_>) {
     let owed = torn.into_values().flat_map(|left| left.taken);
     let owed: Vec<_> = owed.map(|t| t.1).collect();
     // Now, as the game may unload a column within the tick, and it names the change already.
-    let (late, now): (Vec<_>, _) =
-        (owed.into_iter()).partition(|t| crate::glue::schematics::unready(lv, t.at));
-    crate::glue::schematics::collect(lv, &now);
+    let late = crate::glue::schematics::collect(lv, &owed);
     if !late.is_empty() {
         OWED.with_borrow_mut(|o| o.entry(dim).or_default().extend(late));
     }
 }
 
-/// What is still to go from the stores of level `dim`, once: those a mod answers for, which may do
-/// so only after their first tick.
-pub(crate) fn owed(dim: usize) -> Vec<Taken<Compound>> {
-    OWED.with_borrow_mut(|o| o.remove(&dim)).unwrap_or_default()
+/// What is still to go from the stores of level `lv` that are loaded, once: those a mod answers
+/// for, which may do so only after their first tick. Any other waits until its column comes.
+pub(crate) fn owed(lv: &ServerLevel<'_>) -> Vec<Taken<Compound>> {
+    let Some(all) = OWED.with_borrow_mut(|o| o.remove(&lv.dim)) else {
+        return Vec::new();
+    };
+    let (here, away): (Vec<_>, Vec<_>) = all.into_iter().partition(|t| lv.is_loaded(t.at));
+    if !away.is_empty() {
+        OWED.with_borrow_mut(|o| o.insert(lv.dim, away));
+    }
+    here
 }
 
 /// Whether a structure moves on the anchor that has `data`.

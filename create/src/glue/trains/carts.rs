@@ -348,6 +348,8 @@ struct OnCart {
     cabins: Option<Tag>,
     /// The change its blocks left the world in (`contraptions::log`); 0: none since it is there.
     change: i64,
+    /// The last move of what it holds between it and the world (`cart_log::moved`); 0: none.
+    since: i64,
 }
 
 impl OnCart {
@@ -364,7 +366,7 @@ impl OnCart {
 
 /// The offset a chest minecart's own inventory is lent to its contraption's actors under
 /// (`MountedContraption.addExtraInventories`: after the storage blocks).
-const CART_INVENTORY: [i32; 3] = [i32::MIN, i32::MIN, i32::MIN];
+pub(crate) const CART_INVENTORY: [i32; 3] = [i32::MIN, i32::MIN, i32::MIN];
 
 /// `AbstractContraptionEntity.tickActors` for the contraptions on carts of `lv`, turned as
 /// players see them (`OrientedContraptionEntity`: about its anchor's centre half a block over
@@ -481,13 +483,113 @@ fn lend_to_interfaces(lv: &mut ServerLevel<'_>, riders: &[Arc<OnCart>]) {
         CARTS.with_borrow_mut(|c| {
             c.at_interface.insert(on.cart, (lv.dim, chunk_of(pos)));
         });
-        if lends {
+        if lends && !cart_log::is_untold(on.cart) && !cart_log::may_be_twice(on.cart) {
             actors::lend_storage(lv.dim, key, on.storage.clone());
             actors::storage_from_nbt(lv, key, on.held.as_ref());
             CARTS.with_borrow_mut(|c| c.lent.push((lv.dim, on.cart, rider)));
         }
     }
 }
+
+/// What was moved between the carts of `lv` and the world since the last call is a move of its own,
+/// which the cart keeps, the columns name and the log knows.
+fn name_moves(lv: &mut ServerLevel<'_>) {
+    for (key, columns) in cart_log::take_moved(lv.dim) {
+        let Some(rider) = cart_rider(lv.dim, key) else {
+            continue;
+        };
+        let Some(now) = payload(lv.host, rider) else {
+            continue;
+        };
+        let was = CARTS.with_borrow(|c| c.last.get(&now.cart).cloned());
+        let Some(was) = was.filter(|was| was.storage != now.storage || was.held != now.held) else {
+            continue;
+        };
+        let mut on = (*now).clone();
+        on.since = crate::glue::contraptions::kept::new_id();
+        let on = Arc::new(on);
+        if !save_rider(lv.host, rider, on.clone()) {
+            continue;
+        }
+        let holds = |on: &OnCart| cargo_of(&*lv.host, on);
+        cart_log::moved(
+            lv.dim,
+            on.cart,
+            (was.since, || holds(&was)),
+            on.since,
+            &columns,
+            holds(&on),
+        );
+        CARTS.with_borrow_mut(|c| c.last.insert(on.cart, on));
+    }
+}
+
+/// What the structure `on` holds, as saved with it.
+fn cargo_of(host: &dyn Host, on: &OnCart) -> Compound {
+    let mut c = storage_to_nbt(on, |item| Some(item.name(host)));
+    if let Some(held) = &on.held {
+        c.insert(cart_log::HELD.into(), held.clone());
+    }
+    c
+}
+
+/// After a crash the cart of `on` can be in its file from before or after something was moved that
+/// the world has or hasn't: it holds what fits the world. Whether that is something else.
+fn hold_what_fits(host: &dyn Host, on: &mut OnCart) -> bool {
+    let Some((since, holds)) = cart_log::met(on.cart, on.since) else {
+        return false;
+    };
+    let mut data = turned_payload(host, on);
+    for key in [cart_log::STORAGE, cart_log::HELD] {
+        crate::glue::put_or_remove(&mut data, key, holds.get(&key.into()).cloned());
+    }
+    let same = |name: &str| super::car_of_text(host, name);
+    let Some(mut now) = decode_payload(host, &data, same) else {
+        return false;
+    };
+    now.since = since;
+    *on = now;
+    true
+}
+
+/// The carts of `lv` that left the place that has them are in the log until the next one does, and
+/// each structure is kept as it is, for a move to be told from ([`name_moves`]).
+fn follow_in_log(lv: &mut ServerLevel<'_>, carts: &HashMap<u128, Cart>, on: &[Arc<OnCart>]) {
+    for on in on {
+        let Some(nc) = carts.get(&on.cart) else {
+            continue;
+        };
+        if !cart_log::is_moving(lv.dim, held_key(on.cart)) {
+            CARTS.with_borrow_mut(|c| c.last.insert(on.cart, on.clone()));
+        }
+        let place = Place::Entities(lv.dim, chunk_of(nc.pos));
+        if !cart_log::has_left(on.cart, place) {
+            continue;
+        }
+        let Some(whole) = whole_cart(lv.host, lv.dim, nc.entity) else {
+            continue;
+        };
+        let at = nc.pos.map(|v| v.floor() as i32);
+        let carried = turned_payload(&*lv.host, on);
+        cart_log::left(on.cart, on.change, (lv.dim, at), whole, carried);
+        CARTS.with_borrow_mut(|c| c.untold.remove(&on.cart));
+    }
+}
+
+/// The cart `entity` of level `dim` as the log keeps it: its data without who rides it.
+fn whole_cart(host: &mut dyn ServerHost, dim: usize, entity: EntityRef) -> Option<Compound> {
+    let mut data = entity.nbt(host)?;
+    data.remove(&"Passengers".into());
+    data.insert(
+        "id".into(),
+        Tag::String(entity.kind(host)?.name(host).as_str().into()),
+    );
+    data.insert(IN_LEVEL.into(), Tag::String(level_id(dim)?.as_str().into()));
+    Some(data)
+}
+
+/// The key in a cart's data in the log of its level.
+const IN_LEVEL: &str = "level";
 
 /// What interfaces did to the storage lent by `lend_to_interfaces` goes back into `on`.
 fn reclaim_lent(lv: &ServerLevel<'_>, on: &mut OnCart) {
@@ -824,6 +926,9 @@ fn held_key(uuid: u128) -> [i32; 3] {
     [CART_KEY, (uuid >> 32) as i32, uuid as i32]
 }
 
+/// The key of how it was turned in a structure's data, where its rider doesn't keep that.
+const YAW: &str = "Yaw";
+
 /// The key of its cabins in a rider's saved structure.
 const CABINS: &str = "Cabins";
 
@@ -849,10 +954,24 @@ struct State {
     /// The structures on carts in the log as they were last saved, if that wasn't told since. A cart
     /// in a level other than the one that ticks can't be read.
     untold: HashMap<u128, Arc<OnCart>>,
+    /// Each structure on a cart as it was before something is moved in or out of it.
+    last: HashMap<u128, Arc<OnCart>>,
     /// The carts a storage interface held since a save, and the column: it takes from them for
     /// blocks beside it.
     at_interface: HashMap<u128, (usize, [i32; 2])>,
     couplings: Couplings,
+    /// The carts that left a level, or whose rider did, not by unloading, and when: killed, or on
+    /// their way to another.
+    left_level: HashMap<u128, (Known, i64)>,
+    /// The carts that went through a portal and are in no level till the one behind it has loaded,
+    /// and since when.
+    crossing: HashMap<u128, i64>,
+    /// The carts that came into a level this tick, or of which an older copy goes: what leaves of
+    /// them wasn't killed.
+    lives_on: HashSet<u128>,
+    /// The players who coupled carts for an item or got it back since the couplings were saved, and
+    /// whose own data on disk doesn't say so.
+    paying: HashSet<u128>,
     stations: HashMap<(usize, [i32; 3]), Station>,
     /// Assemblers with a cart to handle or cooling down.
     busy: Vec<(usize, [i32; 3])>,
@@ -974,6 +1093,18 @@ impl Subsystem for Carts {
         }
         if CARTS.with_borrow(|c| c.dirty && c.loaded) {
             save(overworld);
+        }
+    }
+
+    /// The game writes a player who leaves at once, without the item a coupling cost them: the
+    /// coupling is saved too then. Not while another player who isn't written has the item of one
+    /// in their file: that would be there twice.
+    fn player_saved(&self, host: &mut dyn ServerHost, player: u128) {
+        let all_paid = CARTS.with_borrow_mut(|c| {
+            c.paying.remove(&player) && c.paying.is_empty() && c.dirty && c.loaded
+        });
+        if all_paid && let Some(lv) = ServerLevel::new(host, "minecraft:overworld") {
+            save(&lv);
         }
     }
 
@@ -1161,13 +1292,25 @@ impl Subsystem for Carts {
         host: &mut dyn ServerHost,
         event: &mut crate::platform::EntityLeaveLevelEvent<'_>,
     ) {
-        if !event.kind.ends_with("minecart") {
+        let rider = event.kind == CONTRAPTION;
+        if !rider && !event.kind.ends_with("minecart") {
             return;
         }
         let Some(mut lv) = ServerLevel::new(host, event.dimension) else {
             return;
         };
-        cart_left(&mut lv, event.entity);
+        note_left(&lv, event.entity);
+        if !rider {
+            cart_left(&mut lv, event.entity);
+        }
+    }
+
+    fn entity_travels(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut crate::platform::EntityTravelToDimensionEvent<'_>,
+    ) {
+        goes_through(host, event.entity);
     }
 
     /// A column left the level: its carts are no longer followed until admission. It is written with
@@ -1181,6 +1324,9 @@ impl Subsystem for Carts {
         CARTS.with_borrow_mut(|c| {
             c.known.retain(|_, k| !inside(k));
             c.resting.retain(|_, k| !inside(k));
+            let c = &mut *c;
+            c.last
+                .retain(|cart, _| c.known.contains_key(cart) || c.resting.contains_key(cart));
         });
     }
 
@@ -1227,6 +1373,7 @@ impl Subsystem for Carts {
                 save_rider(lv.host, rider, Arc::new(on));
             }
         }
+        name_moves(lv);
     }
 
     fn entity_interact(
@@ -2191,6 +2338,7 @@ fn assemble(lv: &mut ServerLevel<'_>, pos: [i32; 3], axis: Axis, backwards: bool
         stall,
         cabins: None,
         change: 0,
+        since: 0,
     };
     // What its bearings hold left the world with it: one change, in the log at once.
     let numbered: Vec<_> =
@@ -2389,6 +2537,7 @@ fn drop_stale(host: &mut dyn ServerHost, rider: EntityRef, on: &OnCart) -> bool 
     let Some(with_cart) = cart_log::is_stale(on.cart, on.change) else {
         return false;
     };
+    CARTS.with_borrow_mut(|c| c.lives_on.insert(on.cart));
     let cart = rider.vehicle(&*host).filter(|_| with_cart);
     rider.stop_riding(host);
     rider.remove(host, RemovalReason::Discarded);
@@ -2610,38 +2759,9 @@ fn unjoined_drops(
 // ---------------------------------------------------------------------------------------------
 // Contraptions on carts, their items and couplings
 
-/// The saved rider's structure (`Contraption.writeNBT`) and its cart and optional link.
-/// Motion has its own small codec; packed item data is read separately and unchanged.
-fn encode_payload(
-    on: &OnCart,
-    state_name: impl Fn(u32) -> Option<String>,
-    item_name: impl Fn(ItemKey) -> Option<String>,
-) -> Compound {
-    let m = &on.m;
-    let blocks = m
-        .blocks
-        .iter()
-        .filter_map(|(o, s)| {
-            let text = state_name(*s)?;
-            Some(Tag::Compound(Compound::from([
-                ("Pos".into(), Tag::IntArray(o.to_vec())),
-                ("State".into(), Tag::String(text.as_str().into())),
-            ])))
-        })
-        .collect();
+/// `MountedStorageManager.write`: each storage block's offset and slots.
+fn storage_to_nbt(on: &OnCart, item_name: impl Fn(ItemKey) -> Option<String>) -> Compound {
     let mut c = Compound::new();
-    c.insert("Blocks".into(), Tag::List(blocks));
-    c.insert("RotationMode".into(), Tag::String(m.mode.name().into()));
-    c.insert(
-        "InitialOrientation".into(),
-        Tag::String(
-            super::super::kinetics::dir_name(m.initial)
-                .to_uppercase()
-                .as_str()
-                .into(),
-        ),
-    );
-    // `MountedStorageManager.write`: each storage block's offset and slots.
     let storage: Vec<Tag> = on
         .storage
         .iter()
@@ -2668,10 +2788,44 @@ fn encode_payload(
         })
         .collect();
     if !storage.is_empty() {
-        c.insert("Storage".into(), Tag::List(storage));
+        c.insert(cart_log::STORAGE.into(), Tag::List(storage));
     }
+    c
+}
+
+/// The saved rider's structure (`Contraption.writeNBT`) and its cart and optional link.
+/// Motion has its own small codec; packed item data is read separately and unchanged.
+fn encode_payload(
+    on: &OnCart,
+    state_name: impl Fn(u32) -> Option<String>,
+    item_name: impl Fn(ItemKey) -> Option<String>,
+) -> Compound {
+    let m = &on.m;
+    let mut c = storage_to_nbt(on, item_name);
+    let blocks = m
+        .blocks
+        .iter()
+        .filter_map(|(o, s)| {
+            let text = state_name(*s)?;
+            Some(Tag::Compound(Compound::from([
+                ("Pos".into(), Tag::IntArray(o.to_vec())),
+                ("State".into(), Tag::String(text.as_str().into())),
+            ])))
+        })
+        .collect();
+    c.insert("Blocks".into(), Tag::List(blocks));
+    c.insert("RotationMode".into(), Tag::String(m.mode.name().into()));
+    c.insert(
+        "InitialOrientation".into(),
+        Tag::String(
+            super::super::kinetics::dir_name(m.initial)
+                .to_uppercase()
+                .as_str()
+                .into(),
+        ),
+    );
     if let Some(held) = &on.held {
-        c.insert("Held".into(), held.clone());
+        c.insert(cart_log::HELD.into(), held.clone());
     }
     if let Some(cabins) = &on.cabins {
         c.insert(CABINS.into(), cabins.clone());
@@ -2688,6 +2842,9 @@ fn encode_payload(
     crate::glue::contraptions::actors::extras_to_nbt(&mut c, &on.carried);
     if on.change != 0 {
         c.insert(cart_log::CHANGE.into(), Tag::Long(on.change));
+    }
+    if on.since != 0 {
+        c.insert(cart_log::SINCE.into(), Tag::Long(on.since));
     }
     if let Some(stall) = on.stall {
         c.insert("StallData".into(), Tag::Compound(stall_to_nbt(stall)));
@@ -2760,11 +2917,11 @@ fn contraption_of(
         })
         .unwrap_or(Dir::South);
     let mut m = Mounted::new(blocks, mode, initial);
-    if let Some(yaw) = double(get(c, "Yaw")) {
+    if let Some(yaw) = double(get(c, YAW)) {
         m.turn = mounted::Orientation::at(crate::glue::finite_f32(yaw as f32));
     }
     m.placed = ints(get(c, "Placed")).first() == Some(&1);
-    let storage = match get(c, "Storage") {
+    let storage = match get(c, cart_log::STORAGE) {
         Some(Tag::List(list)) => list
             .iter()
             .filter_map(|t| {
@@ -2825,11 +2982,15 @@ fn contraption_of(
         link: None,
         storage,
         glue,
-        held: get(c, "Held").cloned(),
+        held: get(c, cart_log::HELD).cloned(),
         carried,
         stall: None,
         cabins: get(c, CABINS).cloned(),
         change: match get(c, cart_log::CHANGE) {
+            Some(Tag::Long(id)) => *id,
+            _ => 0,
+        },
+        since: match get(c, cart_log::SINCE) {
             Some(Tag::Long(id)) => *id,
             _ => 0,
         },
@@ -3103,11 +3264,20 @@ fn saved_payload(host: &dyn Host, on: &OnCart) -> Compound {
     )
 }
 
+/// [`saved_payload`] with how it is turned.
+fn turned_payload(host: &dyn Host, on: &OnCart) -> Compound {
+    let mut c = saved_payload(host, on);
+    let yaw = f64::from(on.m.turn.yaw);
+    c.insert(YAW.into(), Tag::Double(yaw.to_bits()));
+    c
+}
+
 /// `MinecartContraptionItem.create`: `item` holding the structure `on`, named as its cart is.
 fn packed(host: &dyn Host, item: &str, on: &OnCart, name: Option<Text>) -> Option<ItemStack> {
     let mut data = saved_payload(host, on);
     data.remove(&"Cart".into());
     data.remove(&"StallData".into());
+    data.remove(&cart_log::SINCE.into());
     // Picked up, its bearings let go of what they held (`stopRiding` as the entity is discarded).
     data.remove(&CABINS.into());
     let mut stack = item_stack(host, item, 1)?;
@@ -3339,6 +3509,7 @@ fn interact_entity(
         && let Some(stack) = item_stack(&*lv.host, "create:minecart_coupling", items)
     {
         crate::glue::items::give_back(lv.host, player, stack);
+        CARTS.with_borrow_mut(|c| c.paying.insert(player.uuid()));
     }
     Some(InteractionResult::SuccessServer)
 }
@@ -3388,6 +3559,7 @@ fn click_coupling(
             }
             edit.apply(lv.host);
             CARTS.with_borrow_mut(|c| {
+                c.paying.insert(player.uuid());
                 for k in [&first, nc] {
                     follow_from(c, lv.dim, k);
                 }
@@ -3605,8 +3777,10 @@ fn place_cart(lv: &mut ServerLevel<'_>, rider: EntityRef, nc: &Cart, on: &OnCart
 /// length.
 fn level_tick(lv: &mut ServerLevel<'_>) {
     CARTS.with_borrow_mut(|c| c.leaving.clear());
+    killed_in_log(lv);
     keep_through(lv);
     carts_came(lv);
+    name_moves(lv);
     let written: HashSet<u128> = CARTS.with_borrow_mut(|c| {
         let near = |_: &u128, at: &mut (usize, [i32; 2])| cart_log::written_near(at.0, at.1);
         let told = c.at_interface.extract_if(near);
@@ -3616,6 +3790,7 @@ fn level_tick(lv: &mut ServerLevel<'_>) {
         carried_now(&*lv.host, |cart| written.contains(&cart));
         cart_log::file_first();
     }
+    travellers_near_written(lv);
     cart_log::tick(lv);
     put_right(lv);
     let overworld = lv.dimension == "minecraft:overworld";
@@ -3631,6 +3806,7 @@ fn level_tick(lv: &mut ServerLevel<'_>) {
         }
         carts = follow(lv);
         visuals = tick_mounted(lv, &carts);
+        follow_in_log(lv, &carts, &visuals);
         lend_to_interfaces(lv, &visuals);
         tick_couplings(lv, &carts, &visuals);
         // Only a resident rider, its paired cart, or an ordinary coupling needs an index entry.
@@ -3679,8 +3855,9 @@ fn level_tick(lv: &mut ServerLevel<'_>) {
 fn keep_through(lv: &mut ServerLevel<'_>) {
     let now = lv.game_time();
     let arrived = CARTS.with_borrow_mut(|c| {
-        c.parted
-            .retain(|_, since| (0..coupling::ON_ITS_WAY).contains(&(now - *since)));
+        let on_its_way = |since: i64| (0..coupling::ON_ITS_WAY).contains(&(now - since));
+        c.parted.retain(|_, since| on_its_way(*since));
+        c.crossing.retain(|_, since| on_its_way(*since));
         std::mem::take(&mut c.arrived)
     });
     let dim = lv.dim;
@@ -3714,16 +3891,50 @@ fn carts_with_structure(goes: impl Fn(&Known) -> bool) -> Vec<(u128, Known)> {
 
 /// The game is about to write the carts that `goes` says: where, for the log.
 fn carts_written(host: &mut dyn ServerHost, goes: impl Fn(&Known) -> bool) {
-    for (uuid, k) in carts_with_structure(goes) {
-        let chunk = chunk_of(k.entity.position(host).unwrap_or(k.pos));
-        cart_log::is_at(uuid, Place::Entities(k.dim, chunk));
+    for (uuid, k) in carts_with_structure(&goes) {
+        let pos = k.entity.position(host).unwrap_or(k.pos);
+        cart_log::is_at(uuid, Place::Entities(k.dim, chunk_of(pos)));
     }
+    whole_now(host, true, goes);
+}
+
+/// The carts the log has whole that `which` says are in it as they are now: `all` of each, or only
+/// what it holds.
+fn whole_now(host: &mut dyn ServerHost, all: bool, which: impl Fn(&Known) -> bool) {
+    let travelling = cart_log::travelling();
+    if travelling.is_empty() {
+        return;
+    }
+    for (cart, k) in carts_with_structure(which) {
+        if travelling.contains(&cart)
+            && let Some(whole) = whole_cart(host, k.dim, k.entity)
+        {
+            cart_log::is_now(cart, whole, all);
+        }
+    }
+}
+
+/// Columns were written near carts the log has whole: with what those took from there or put there.
+fn travellers_near_written(lv: &mut ServerLevel<'_>) {
+    let dim = lv.dim;
+    let near = |k: &Known| k.dim == dim && cart_log::written_near(dim, chunk_of(k.pos));
+    let carts: HashSet<u128> = cart_log::travelling()
+        .into_iter()
+        .filter(|cart| CARTS.with_borrow(|c| c.known.get(cart).is_some_and(near)))
+        .collect();
+    if carts.is_empty() {
+        return;
+    }
+    carried_now(&*lv.host, |cart| carts.contains(&cart));
+    whole_now(lv.host, false, near);
+    cart_log::file_first();
 }
 
 /// What the carts in the log that `which` says hold now, for it: as the game writes a file, one with
 /// what left a cart for a player or a chest may be on disk before the file with the cart.
 fn carried_now(host: &dyn ServerHost, which: impl Fn(u128) -> bool) {
     let carrying: HashMap<u128, i64> = cart_log::carrying().into_iter().collect();
+    let travelling = cart_log::travelling();
     let untold: Vec<_> = CARTS.with_borrow_mut(|c| {
         c.untold.retain(|cart, _| cart_log::has(*cart));
         let told = c.untold.extract_if(|cart, _| which(*cart));
@@ -3731,7 +3942,9 @@ fn carried_now(host: &dyn ServerHost, which: impl Fn(u128) -> bool) {
     });
     for (cart, on) in untold {
         if carrying.get(&cart) == Some(&on.change) {
-            cart_log::carries(cart, on.change, saved_payload(host, &on));
+            let whole = travelling.contains(&cart);
+            let now = if whole { turned_payload } else { saved_payload };
+            cart_log::carries(cart, on.change, now(host, &on));
         }
     }
 }
@@ -3766,18 +3979,33 @@ fn structure_on(host: &mut dyn ServerHost, cart: EntityRef) -> Option<(EntityRef
 /// again at its assembler, once that ticks.
 fn put_right(lv: &mut ServerLevel<'_>) {
     for uuid in cart_log::unread() {
-        let levels = (0..).map_while(level_id);
-        let levels: Vec<_> = levels.filter_map(|id| lv.host.level(&id)).collect();
-        let cart = levels.into_iter().find_map(|level| {
+        let levels = (0..).map_while(|dim| Some((dim, level_id(dim)?)));
+        let levels: Vec<_> = levels
+            .filter_map(|(dim, id)| Some((dim, lv.host.level(&id)?)))
+            .collect();
+        let copies = levels.into_iter().filter_map(|(dim, level)| {
             let cart = level.entity_by_uuid(&*lv.host, EntityUuid(uuid))?;
-            Some((level, cart))
+            Some((dim, level, cart))
         });
+        let copies: Vec<_> = copies.collect();
+        if copies.len() > 1 {
+            let dims: Vec<_> = copies.iter().map(|c| c.0).collect();
+            let here = copies.iter().find(|c| c.0 == lv.dim);
+            if let Some(&(.., cart)) = here
+                && cart_log::kept_in(uuid, &dims) != Some(lv.dim)
+            {
+                drop_copy(lv, uuid, cart);
+            }
+            continue;
+        }
+        let cart = copies.first().map(|&(_, level, cart)| (level, cart));
         // What is on it can be read only as its own level ticks.
         if cart.is_some_and(|(level, _)| level != lv.level) {
             continue;
         }
+        let cart = cart.map(|(_, cart)| cart);
         let there = cart
-            .and_then(|(_, cart)| structure_on(lv.host, cart))
+            .and_then(|cart| structure_on(lv.host, cart))
             .is_some_and(|(rider, mut on)| {
                 if drop_stale(lv.host, rider, &on) {
                     return false;
@@ -3790,9 +4018,14 @@ fn put_right(lv: &mut ServerLevel<'_>) {
                 }
                 true
             });
-        let Some(((dim, at), carried)) = cart_log::compare(uuid, there) else {
+        let Some(lost) = cart_log::compare(uuid, there) else {
             continue;
         };
+        if let Some(whole) = &lost.cart {
+            put_on_again(lv, uuid, cart, whole, &lost.carried);
+            continue;
+        }
+        let ((dim, at), carried) = (lost.at, lost.carried);
         if dim != lv.dim || lv.level.entity_ticking(&*lv.host, at) != Some(true) {
             continue;
         }
@@ -3808,9 +4041,120 @@ fn put_right(lv: &mut ServerLevel<'_>) {
             continue;
         };
         on.cart = uuid;
+        hold_what_fits(&*lv.host, &mut on);
         put_back(lv, rider, at, on);
     }
     cart_log::hold_places(lv);
+    let met = indexed_riders(lv.dim);
+    for (cart, rider) in met {
+        if cart_log::is_unmet(cart)
+            && !cart_log::may_be_twice(cart)
+            && let Some(on) = payload(lv.host, rider)
+        {
+            let mut on = (*on).clone();
+            if hold_what_fits(&*lv.host, &mut on) {
+                save_rider(lv.host, rider, Arc::new(on));
+            }
+        }
+    }
+}
+
+/// `cart`, in level `lv`, is what the cart `uuid` was before it went to the level that has it too.
+fn drop_copy(lv: &mut ServerLevel<'_>, uuid: u128, cart: EntityRef) {
+    CARTS.with_borrow_mut(|c| {
+        c.lives_on.insert(uuid);
+        c.known.retain(|id, k| *id != uuid || k.dim != lv.dim);
+        c.resting.retain(|id, k| *id != uuid || k.dim != lv.dim);
+    });
+    if let Some((rider, _)) = structure_on(lv.host, cart) {
+        rider.stop_riding(lv.host);
+        rider.remove(lv.host, RemovalReason::Discarded);
+    }
+    take_own_items(lv.host, cart);
+    cart.discard(lv.host);
+}
+
+/// Empties what `cart` itself holds: a chest minecart that is discarded drops it.
+fn take_own_items(host: &mut dyn ServerHost, cart: EntityRef) {
+    let Some(items) = cart.capability(host, &crate::platform::ENTITY_ITEMS, ()) else {
+        return;
+    };
+    let result = crate::platform::HostTransaction::transaction(host, |h, tx| {
+        for slot in 0..items.size(h) {
+            let Some(item) = items.resource(h, slot) else {
+                continue;
+            };
+            let amount = items.amount(h, slot);
+            items
+                .extract_at(h, tx, slot, &item, amount)
+                .map_err(|_| ())?;
+        }
+        Ok::<(), ()>(())
+    });
+    if let Err(e) = result {
+        crate::create_log!("[create] emptying the older copy of a cart: {e:?}");
+    }
+}
+
+/// The cart `uuid` and the structure on it are nowhere: the game wrote the place they left without
+/// them, and the next one not yet. They go on from where the log has them, as `whole` and
+/// `carried`, once that ticks; the structure alone if its `cart` is there.
+fn put_on_again(
+    lv: &mut ServerLevel<'_>,
+    uuid: u128,
+    cart: Option<EntityRef>,
+    whole: &Compound,
+    carried: &Compound,
+) {
+    let on = decode_payload(&*lv.host, carried, |name| {
+        super::car_of_text(&*lv.host, name)
+    });
+    let Some(mut on) = on else { return };
+    let mut summoned = None;
+    if cart.is_none() {
+        let (Some(kind), Some(level), Some(Tag::List(pos))) = (
+            text(get(whole, "id")),
+            text(get(whole, IN_LEVEL)),
+            get(whole, "Pos"),
+        ) else {
+            return;
+        };
+        let [Some(x), Some(y), Some(z)] = [0, 1, 2].map(|i| double(pos.get(i))) else {
+            return;
+        };
+        let cell = [x, y, z].map(|v| v.floor() as i32);
+        if level != lv.dimension || lv.level.entity_ticking(&*lv.host, cell) != Some(true) {
+            return;
+        }
+        let mut data = whole.clone();
+        data.remove(&IN_LEVEL.into());
+        data.remove(&"id".into());
+        let made = lv.level.summon(&mut *lv.host, &kind, [x, y, z], data);
+        summoned = made.ok().flatten();
+    }
+    let Some(entity) = cart.or(summoned) else {
+        return;
+    };
+    let cart = Cart::read(lv.host, entity).filter(|cart| cart.uuid == uuid);
+    let rider = cart.as_ref().and_then(|cart| board_contraption(lv, cart));
+    on.cart = uuid;
+    let kept = rider.is_some_and(|rider| {
+        hold_what_fits(&*lv.host, &mut on);
+        save_rider(lv.host, rider, Arc::new(on))
+    });
+    if kept {
+        if let Some(cart) = cart {
+            PlacedCart { cart, rider }.follow(lv.dim);
+        }
+        cart_log::put_on(uuid);
+        return;
+    }
+    if let Some(rider) = rider {
+        rider.remove(lv.host, RemovalReason::Discarded);
+    }
+    if let Some(entity) = summoned {
+        entity.discard(lv.host);
+    }
 }
 
 /// Carts of saved contraptions and couplings not followed yet, found by UUID.
@@ -4125,6 +4469,9 @@ fn can_add_motion(nc: &Cart, stalled: bool) -> bool {
 /// A cart came into a level.
 fn cart_joined(dim: usize, uuid: u128, entity: EntityRef, pos: [f64; 3]) {
     CARTS.with_borrow_mut(|c| {
+        c.left_level.remove(&uuid);
+        c.crossing.remove(&uuid);
+        c.lives_on.insert(uuid);
         if c.parted.remove(&uuid).is_some() {
             c.arrived.push((dim, entity, coupling::THROUGH_PORTAL));
         }
@@ -4163,10 +4510,80 @@ fn cart_left(lv: &mut ServerLevel<'_>, entity: u32) {
     if kept || !lv.is_loaded(pos.map(|v| v.floor() as i32)) {
         CARTS.with_borrow_mut(|c| {
             c.known.remove(&uuid);
+            c.left_level.remove(&uuid);
         });
         return;
     }
     killed_cart(lv, uuid, pos);
+}
+
+/// The game is about to send `entity` through a portal or to another level.
+fn goes_through(host: &dyn ServerHost, entity: EntityRef) {
+    CARTS.with_borrow_mut(|c| {
+        let followed = c.known.iter().find(|(_, k)| k.entity == entity);
+        if let Some((&uuid, k)) = followed
+            && let Some(level) = level_id(k.dim).and_then(|id| host.level(&id))
+        {
+            c.crossing
+                .insert(uuid, level.game_time(&*host).unwrap_or(0));
+        }
+    });
+}
+
+/// The cart or rider `entity` left level `lv`.
+fn note_left(lv: &ServerLevel<'_>, entity: u32) {
+    let now = lv.game_time();
+    CARTS.with_borrow_mut(|c| {
+        let is = |k: &Known| k.entity.id() == entity || k.rider.is_some_and(|r| r.id() == entity);
+        let mut all = c.known.iter().chain(&c.resting);
+        if let Some((uuid, k)) = all.find(|(_, k)| k.dim == lv.dim && is(k))
+            && !c.lives_on.contains(uuid)
+            && !c.crossing.contains_key(uuid)
+            && lv.is_loaded(k.pos.map(|v| v.floor() as i32))
+        {
+            c.left_level.insert(*uuid, (*k, now));
+        }
+    });
+}
+
+/// How many ticks after it left a level a cart that is in none counts as killed.
+const IS_GONE: i64 = 2;
+
+/// The log lets go of the carts that were killed, and of those whose structure alone was. A cart
+/// that is in a level again, or in none and still there, is on its way.
+fn killed_in_log(lv: &mut ServerLevel<'_>) {
+    let (Some(keys), dim, now) = (keys(), lv.dim, lv.game_time()) else {
+        return;
+    };
+    let left: Vec<_> = CARTS.with_borrow_mut(|c| {
+        c.lives_on.clear();
+        let due = |_: &u128, (k, at): &mut (Known, i64)| k.dim == dim && now - *at >= IS_GONE;
+        c.left_level.extract_if(due).collect()
+    });
+    let mut all_there = true;
+    for (uuid, (k, _)) in left {
+        let levels = (0..).map_while(level_id);
+        let mut levels = levels.filter_map(|id| lv.host.level(&id));
+        let cart = levels.find_map(|l| {
+            let cart = l.entity_by_uuid(&*lv.host, EntityUuid(uuid))?;
+            Some((l, cart))
+        });
+        let killed = match cart {
+            Some((level, cart)) => level == lv.level && structure_on(lv.host, cart).is_none(),
+            None => {
+                let exists = keys.payload.has(lv.host, Holder::Entity(k.entity.id()));
+                lv.is_loaded(k.pos.map(|v| v.floor() as i32)) && exists.is_err()
+            }
+        };
+        if killed {
+            cart_log::killed(uuid);
+            all_there = false;
+        }
+    }
+    // The place it was saved at may have been written without it already.
+    if !all_there {
+        cart_log::file_first();
+    }
 }
 
 /// A player logs out: the cart they ride, if any, leaves the level with them, not broken.
@@ -4182,6 +4599,7 @@ pub(crate) fn rider_logged_out(host: &mut dyn ServerHost, player: u128) {
             CARTS.with_borrow_mut(|c| c.leaving.insert(uuid));
         }
     }
+    whole_now(host, true, |_| true);
     // What an interface took is in no file yet.
     let held: HashSet<u128> = CARTS.with_borrow(|c| c.at_interface.keys().copied().collect());
     carried_now(&*host, |cart| !held.contains(&cart));
@@ -4581,7 +4999,10 @@ fn save(lv: &ServerLevel<'_>) {
         }
     }
     if SAVED.save(&*lv.host, data) {
-        CARTS.with_borrow_mut(|c| c.dirty = false);
+        CARTS.with_borrow_mut(|c| {
+            c.dirty = false;
+            c.paying.clear();
+        });
     }
 }
 
@@ -5554,6 +5975,7 @@ mod tests {
                 let empty_handed = saved(Deployer::default());
                 let mut on = OnCart {
                     change: 0,
+                    since: 0,
                     cart: nc.uuid,
                     m: Mounted::placed_at(Vec::new(), Mode::Rotate, Dir::East, 0.0),
                     link: None,
@@ -5832,6 +6254,7 @@ mod tests {
         mounted.turn.pitch = 3.0;
         let on = OnCart {
             change: 0,
+            since: 0,
             cart: 12,
             m: mounted,
             link: Some(coupling::Link {
@@ -6161,6 +6584,7 @@ mod tests {
                 }
                 let mut on = OnCart {
                     change: 0,
+                    since: 0,
                     cart: at(0.5).uuid,
                     m: Mounted::placed_at(Vec::new(), Mode::Rotate, Dir::East, 0.0),
                     link: None,
@@ -6290,6 +6714,29 @@ mod tests {
         );
     }
 
+    /// Killed after the players who paid for couplings left, and no save since.
+    #[test]
+    fn a_coupling_is_saved_as_the_last_player_who_paid_for_one_is() {
+        isolated_assembly(
+            "glue::trains::carts::tests::a_coupling_is_saved_as_the_last_player_who_paid_for_one_is",
+            || {
+                let positions = [[1.5, 64.0, 0.5], [4.5, 64.0, 0.5]];
+                let (mut s, world) = TestServer::with_carts(&positions, register_attachments);
+                let e: Vec<EntityRef> = s.carts.iter().map(|c| c.entity).collect();
+                with_test_world(world, || {
+                    CARTS.with_borrow_mut(|c| c.loaded = true);
+                    command_couple(&mut s.level(), None, e[0], e[1]);
+                    CARTS.with_borrow_mut(|c| c.paying = HashSet::from([7, 8]));
+                    for (player, saved) in [(9, false), (7, false), (8, true)] {
+                        Carts.player_saved(&mut s, player);
+                        let data = SAVED.load(&mut s.level()).unwrap();
+                        assert_eq!(data.is_some(), saved, "{player}");
+                    }
+                });
+            },
+        );
+    }
+
     /// `MinecartController.serializeNBT` keeps `InternalStallData` with the motion, yaw and pitch.
     #[test]
     fn what_a_coupling_holds_is_saved_with_its_motion_and_turn() {
@@ -6380,6 +6827,7 @@ mod tests {
             let rider = |stall| {
                 Arc::new(OnCart {
                     change: 0,
+                    since: 0,
                     cart: held.uuid,
                     m: Mounted::placed_at(Vec::new(), Mode::Rotate, Dir::East, 0.0),
                     link: None,
@@ -6525,6 +6973,7 @@ mod tests {
                 };
                 let mut on = OnCart {
                     change: 0,
+                    since: 0,
                     cart: furnace.uuid,
                     m: Mounted::placed_at(Vec::new(), Mode::Rotate, Dir::East, 0.0),
                     link: None,
@@ -6583,6 +7032,7 @@ mod tests {
                 chest::fill([Some(s.stack(COAL, 3)), None]);
                 let mut on = OnCart {
                     change: 0,
+                    since: 0,
                     cart: nc.uuid,
                     m: Mounted::placed_at(Vec::new(), Mode::Rotate, Dir::East, 0.0),
                     link: None,
@@ -6879,7 +7329,7 @@ mod tests {
                     assert!(cart_log::held().is_empty());
                     assert!(cart_log::unread().is_empty() && !stands(s));
                     // One in a column whose entities came before the port could be told.
-                    s.carts_in = None;
+                    s.carts_in = Some(crate::platform::DimensionKey::OVERWORLD);
                     cart_log::is_at(nc.uuid, HERE);
                     crashed(&[there]);
                     for _ in 0..=cart_log::COMES {
@@ -6888,6 +7338,60 @@ mod tests {
                     }
                     level_tick(&mut s.level());
                     assert!(cart_log::unread().is_empty());
+                });
+            },
+        );
+    }
+
+    /// It went to the Nether, and the game died with the column it left on disk from before that and
+    /// the one it came to from after it, or the other way round.
+    #[test]
+    fn a_cart_in_the_files_of_two_levels_stays_in_the_one_written_last() {
+        isolated_assembly(
+            "glue::trains::carts::tests::a_cart_in_the_files_of_two_levels_stays_in_the_one_written_last",
+            || {
+                riding(STONE, |s, nc, rider| {
+                    (s.nether, s.whole_transactions) = (true, true);
+                    s.carts_in = Some(crate::platform::DimensionKey::OVERWORLD);
+                    let nether = level_index("minecraft:the_nether").unwrap();
+                    let there = Place::Entities(nether, [3, 4]);
+                    let level = s.level().level;
+                    let copy = EntityRef::new(level.epoch(), super::super::test_server::GONE);
+                    for (last, goes) in [(HERE, false), (there, true)] {
+                        cart_log::is_at(nc.uuid, there);
+                        cart_log::is_at(nc.uuid, last);
+                        let none = std::collections::BTreeSet::new;
+                        let now = Compound::new;
+                        cart_log::moved(0, nc.uuid, (0, now), 1, &none(), now());
+                        crashed(&[]);
+                        s.in_nether = None;
+                        follow_rider(&nc, rider, nc.pos);
+                        cart_log::looked_at(HERE);
+                        level_tick(&mut s.level());
+                        assert!(s.removed.is_empty(), "the other may not have it");
+                        assert_eq!(cart_log::unread(), [nc.uuid]);
+                        assert!(cart_log::is_unmet(nc.uuid), "it may be the older one");
+                        let mut connected = create_engine::psi::Stationary::default();
+                        connected.start_transferring_to(held_key(nc.uuid), 1.0);
+                        connected.on_content_transferred();
+                        with_world(|w| w.dims[0].psis.insert([9, 64, 9], connected));
+                        let on = payload(s, rider).unwrap();
+                        lend_to_interfaces(&mut s.level(), &[on]);
+                        assert!(CARTS.with_borrow(|c| c.lent.is_empty()));
+                        with_world(|w| w.dims[0].psis.clear());
+                        s.in_nether = Some((nc.uuid, copy));
+                        let own = vec![None, Some(s.stack(ITEM, 7))];
+                        s.own_items = Some((nc.entity, own));
+                        cart_log::looked_at(there);
+                        level_tick(&mut s.level());
+                        assert_eq!(cart_log::unread(), [nc.uuid], "till there is one");
+                        let gone = [rider, nc.entity].map(|e| (e, RemovalReason::Discarded));
+                        assert_eq!(s.removed, if goes { &gone[..] } else { &[] });
+                        let (_, own) = s.own_items.take().unwrap();
+                        assert_eq!(own.iter().flatten().count(), usize::from(!goes));
+                    }
+                    assert!(CARTS.with_borrow(|c| c.known.is_empty()));
+                    assert!(!stands(s) && s.dropped.is_empty() && s.summons.is_empty());
                 });
             },
         );
@@ -7004,6 +7508,265 @@ mod tests {
                         assert!(tickets(s).is_empty());
                         CARTS.with_borrow_mut(|c| c.known.clear());
                     }
+                });
+            },
+        );
+    }
+
+    /// The game writes the column a cart left without it, and dies before it writes the next one.
+    #[test]
+    fn a_cart_no_file_has_since_it_left_its_place_goes_on_from_the_log() {
+        isolated_assembly(
+            "glue::trains::carts::tests::a_cart_no_file_has_since_it_left_its_place_goes_on_from_the_log",
+            || {
+                riding(STONE, |s, nc, rider| {
+                    use crate::glue::contraptions::log;
+                    log::world_opened(s);
+                    follow_rider(&nc, rider, nc.pos);
+                    Carts.world_save_start(&mut s.level());
+                    log::world_saved(true);
+                    level_tick(&mut s.level());
+                    assert!(!cart_log::has(nc.uuid), "the game's file has it");
+                    let next = [90.5, 64.0, 0.5];
+                    s.carts[0].pos = next;
+                    follow_rider(&nc, rider, next);
+                    level_tick(&mut s.level());
+                    let on = payload(s, rider).unwrap();
+                    let entry = cart_log::entry(nc.uuid).expect("it left the column that has it");
+                    assert_eq!((entry.id, entry.at), (on.change, (0, [90, 64, 0])));
+                    // It loses a diamond on the way, which a player who is saved has.
+                    let mut fewer = (*on).clone();
+                    fewer.storage[0].1[1]
+                        .as_mut()
+                        .unwrap()
+                        .set_count(2)
+                        .unwrap();
+                    assert!(save_rider(s, rider, Arc::new(fewer.clone())));
+                    s.join(8);
+                    rider_logged_out(s, 8);
+                    let there = || cart_log::places(nc.uuid);
+                    assert_eq!(there(), [HERE], "nothing wrote it elsewhere");
+                    Carts.chunk_left_ticking(&mut s.level(), [0, 0]);
+                    // The game's files have it: that one counts.
+                    killed(s);
+                    cart_log::looked_at(HERE);
+                    level_tick(&mut s.level());
+                    assert!(cart_log::unread().is_empty() && s.summons.is_empty());
+                    // None has.
+                    killed(s);
+                    rider.remove(s, RemovalReason::Discarded);
+                    s.rider = None;
+                    s.carts.clear();
+                    level_tick(&mut s.level());
+                    assert!(s.summons.is_empty(), "it wasn't looked for yet");
+                    cart_log::looked_at(HERE);
+                    s.not_ticking.insert([5, 0]);
+                    level_tick(&mut s.level());
+                    assert!(s.summons.is_empty(), "nobody is near it");
+                    s.not_ticking.clear();
+                    level_tick(&mut s.level());
+                    assert_eq!(s.summons.len(), 1);
+                    assert_eq!((s.summons[0].0.as_str(), s.summons[0].1), (MINECART, next));
+                    let again = s.rider.unwrap();
+                    let again = payload(s, again).unwrap();
+                    fewer.m.turn = again.m.turn;
+                    assert_eq!(*again, fewer);
+                    assert!(!stands(s) && cart_log::unread().is_empty());
+                    level_tick(&mut s.level());
+                    assert_eq!(s.summons.len(), 1, "once");
+                });
+            },
+        );
+    }
+
+    /// A cart that was killed, or whose structure was, stays gone after a crash. One that is only on
+    /// its way, or left with its player, is in the log still.
+    #[test]
+    fn a_killed_cart_is_not_made_again_from_the_log() {
+        isolated_assembly(
+            "glue::trains::carts::tests::a_killed_cart_is_not_made_again_from_the_log",
+            || {
+                riding(STONE, |s, nc, rider| {
+                    use super::super::test_server::GONE;
+                    use crate::glue::contraptions::log;
+                    log::world_opened(s);
+                    follow_rider(&nc, rider, nc.pos);
+                    Carts.world_save_start(&mut s.level());
+                    log::world_saved(true);
+                    let next = [90.5, 64.0, 0.5];
+                    s.carts[0].pos = next;
+                    follow_rider(&nc, rider, next);
+                    level_tick(&mut s.level());
+                    assert!(cart_log::has(nc.uuid), "it left the column that has it");
+                    let level = s.level().level;
+                    let gone = EntityRef::new(level.epoch(), GONE);
+                    let there = s.carts.clone();
+                    // The cart that left and its rider, as `entity_leave_level` names them.
+                    let left = |s: &mut TestServer, cart, on| {
+                        let k = Known {
+                            dim: 0,
+                            entity: cart,
+                            rider: Some(on),
+                            pos: next,
+                            prev: next,
+                        };
+                        CARTS.with_borrow_mut(|c| {
+                            c.known.insert(nc.uuid, k);
+                            c.leaving.clear();
+                        });
+                        s.saves_apart = true;
+                        note_left(&s.level(), GONE);
+                    };
+                    let kept = |s: &mut TestServer| {
+                        for _ in 0..=IS_GONE {
+                            s.game_time += 1;
+                            killed_in_log(&mut s.level());
+                        }
+                        s.saves_apart = false;
+                        cart_log::has(nc.uuid)
+                    };
+                    s.carts.clear();
+                    // With the player on it, who logs out.
+                    left(s, gone, rider);
+                    CARTS.with_borrow_mut(|c| c.leaving.insert(nc.uuid));
+                    cart_left(&mut s.level(), GONE);
+                    assert!(kept(s), "it comes back with its player");
+                    // Through a portal: it joins the other level.
+                    left(s, gone, rider);
+                    cart_joined(1, nc.uuid, gone, next);
+                    assert!(kept(s), "it is in the other level");
+                    // The level behind the portal has to load first: it is in none for a while.
+                    left(s, gone, rider);
+                    CARTS.with_borrow_mut(|c| c.left_level.clear());
+                    goes_through(s, gone);
+                    note_left(&s.level(), GONE);
+                    assert!(kept(s), "it is between two levels");
+                    CARTS.with_borrow_mut(|c| assert!(c.crossing.remove(&nc.uuid).is_some()));
+                    // Its rider leaves only then.
+                    cart_joined(1, nc.uuid, gone, next);
+                    left(s, nc.entity, gone);
+                    assert!(kept(s), "it had come over");
+                    // As its column unloads.
+                    left(s, gone, rider);
+                    s.unloaded.insert([5, 0]);
+                    assert!(kept(s), "its column was unloaded");
+                    s.unloaded.clear();
+                    // Its structure alone.
+                    s.carts = there;
+                    let on = s.rider.take();
+                    left(s, nc.entity, gone);
+                    assert!(!kept(s), "its structure was killed");
+                    s.rider = on;
+                    killed(s);
+                    assert!(!cart_log::has(nc.uuid), "nor does the file have it");
+                });
+            },
+        );
+    }
+
+    /// A column that is written makes the log's file anew only for a cart in it.
+    #[test]
+    fn a_column_without_carts_leaves_the_file_of_those_under_way() {
+        isolated_assembly(
+            "glue::trains::carts::tests::a_column_without_carts_leaves_the_file_of_those_under_way",
+            || {
+                riding(STONE, |s, nc, rider| {
+                    crate::glue::contraptions::log::world_opened(s);
+                    follow_rider(&nc, rider, nc.pos);
+                    Carts.world_save_start(&mut s.level());
+                    crate::glue::contraptions::log::world_saved(true);
+                    let next = [90.5, 64.0, 0.5];
+                    s.carts[0].pos = next;
+                    follow_rider(&nc, rider, next);
+                    level_tick(&mut s.level());
+                    Carts.chunk_left_ticking(&mut s.level(), [0, 0]);
+                    let file = crate::glue::world_data::folder(s).unwrap();
+                    let file = file.join("structures.nbt");
+                    assert!(
+                        std::fs::remove_file(&file).is_ok(),
+                        "before its place is written"
+                    );
+                    s.carts[0].pos[0] += 1.0;
+                    Carts.chunk_left_ticking(&mut s.level(), [40, 0]);
+                    assert!(!file.exists());
+                    Carts.chunk_left_ticking(&mut s.level(), [5, 0]);
+                    assert!(file.exists(), "it is written in this one");
+                });
+            },
+        );
+    }
+
+    /// A hopper took the three diamonds through an interface, and the game died with its column or
+    /// the cart's on disk from before that.
+    #[test]
+    fn what_an_interface_took_is_on_the_cart_only_if_the_column_on_disk_lacks_it() {
+        isolated_assembly(
+            "glue::trains::carts::tests::what_an_interface_took_is_on_the_cart_only_if_the_column_on_disk_lacks_it",
+            || {
+                riding(STONE, |s, nc, rider| {
+                    use crate::glue::contraptions::log;
+                    use crate::glue::persist::column_key;
+                    const HOPPER: [i32; 3] = [40, 65, 3];
+                    const ITS: [i32; 2] = [2, 0];
+                    log::world_opened(s);
+                    follow_rider(&nc, rider, nc.pos);
+                    Carts.world_save_start(&mut s.level());
+                    log::world_saved(true);
+                    level_tick(&mut s.level());
+                    let full = payload(s, rider).unwrap();
+                    let mut taken = (*full).clone();
+                    taken.storage[0].1[1] = None;
+                    assert!(save_rider(s, rider, Arc::new(taken)));
+                    cart_log::moving(0, held_key(nc.uuid), Some(HOPPER));
+                    Carts.write_entities(&mut s.level());
+                    let empty = payload(s, rider).unwrap();
+                    assert!(empty.since > full.since);
+                    let file = crate::glue::world_data::folder(s).unwrap();
+                    let file = file.join("structures.nbt");
+                    let _ = std::fs::remove_file(&file);
+                    let name = log::written(0, ITS).expect("it names the move");
+                    assert!(file.exists(), "the log is on disk before the column");
+                    let mut new = Compound::new();
+                    name(&mut new);
+                    let filed = std::fs::read(&file).unwrap();
+                    for (column, holds) in [(Compound::new(), &full), (new, &empty)] {
+                        for cart in [&full, &empty] {
+                            std::fs::write(&file, &filed).unwrap();
+                            // Killed again before anything is written, it opens the same.
+                            for _ in 0..2 {
+                                killed(s);
+                                let key = column_key().unwrap();
+                                key.set(s, Holder::Chunk(ITS), column.clone()).unwrap();
+                                assert!(save_rider(s, rider, (*cart).clone()));
+                                log::put_right(&mut s.level());
+                                follow_rider(&nc, rider, nc.pos);
+                                level_tick(&mut s.level());
+                                assert_eq!(payload(s, rider).unwrap().storage, holds.storage);
+                            }
+                        }
+                    }
+                });
+            },
+        );
+    }
+
+    /// What a deployer on it prints is taken as the level ticks, not by an interface.
+    #[test]
+    fn what_a_cart_s_own_actors_took_is_a_move_from_that_tick_on() {
+        isolated_assembly(
+            "glue::trains::carts::tests::what_a_cart_s_own_actors_took_is_a_move_from_that_tick_on",
+            || {
+                riding(STONE, |s, nc, rider| {
+                    follow_rider(&nc, rider, nc.pos);
+                    level_tick(&mut s.level());
+                    let full = payload(s, rider).unwrap();
+                    let mut taken = (*full).clone();
+                    taken.storage[0].1[1] = None;
+                    assert!(save_rider(s, rider, Arc::new(taken)));
+                    cart_log::moving(0, held_key(nc.uuid), None);
+                    level_tick(&mut s.level());
+                    let empty = payload(s, rider).unwrap();
+                    assert!(empty.since > full.since && empty.storage != full.storage);
                 });
             },
         );

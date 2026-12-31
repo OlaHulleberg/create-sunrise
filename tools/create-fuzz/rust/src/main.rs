@@ -195,7 +195,7 @@ fn check(cases: &[Scenario], names: &[String]) -> usize {
         let java = java::run(&fuzz_dir(), &cases[range.clone()]);
         for ((sc, j), name) in cases[range.clone()].iter().zip(&java).zip(&names[range]) {
             let r = engine::run_like(sc, j);
-            let diffs = compare::diff(j, &r);
+            let diffs = allow::without_departures(sc, compare::diff(j, &r));
             if diffs.is_empty() {
                 println!("{name}: match ({} blocks)", j.blocks.len());
             } else {
@@ -330,7 +330,7 @@ fn record_inner(sc: &Scenario, j: &Snapshot, counts: &mut Counts, verify_java: b
         .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../found"));
     std::fs::create_dir_all(&found).unwrap();
     let r = engine::run_like(sc, j);
-    let diffs = compare::diff(j, &r);
+    let diffs = allow::without_departures(sc, compare::diff(j, &r));
     if [j, &r].iter().any(|snapshot| {
         snapshot
             .unavailable

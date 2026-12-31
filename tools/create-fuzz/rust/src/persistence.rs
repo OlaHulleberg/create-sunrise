@@ -109,6 +109,7 @@ mod tests {
             source: None,
             sequence: None,
             needs_speed_update: false,
+            through: None,
             network: Some(SavedNetwork {
                 id,
                 stress: 64.,
