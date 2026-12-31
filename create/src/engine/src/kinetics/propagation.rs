@@ -900,7 +900,7 @@ impl Kinetics {
         if !std::mem::take(&mut self.left) {
             return;
         }
-        let mut now = HashMap::new();
+        let mut now = HashMap::default();
         for pos in self.awaiting.values().flatten() {
             if let Some(&id) = self.at.get(pos)
                 && let Some(through) = self.through(id)
