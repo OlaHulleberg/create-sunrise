@@ -10835,6 +10835,44 @@ mod tests {
         assert!(passed > 10_000 && turning > 10_000, "{passed} {turning}");
     }
 
+    /// Chains between two conveyors change neither block: the walk that passed over both finds them
+    /// to attach again.
+    #[test]
+    fn conveyors_passed_over_turn_as_their_chains_come_and_go() {
+        let names = [
+            ("create:creative_motor", vec![("facing", "up")]),
+            ("create:chain_conveyor", vec![]),
+        ];
+        let table = StateTable::new(10, names.iter().map(|(n, p)| (*n, p.iter().copied())));
+        let mut w = near_columns_loaded(CreateWorld::new(table));
+        let (motor, near, far) = ([0, 8, 0], [0, 9, 0], [6, 9, 0]);
+        let conveyor = 11;
+        w.block_changed(0, motor, 0, 10);
+        w.set_motor(0, motor, 16.0);
+        for at in [near, far] {
+            w.block_changed(0, at, 0, conveyor);
+        }
+        let tick = |w: &mut CreateWorld, now| {
+            let mut turns = w.block_entity_ticks(0, now);
+            while turns.next(w).is_some() {}
+            w.tick(0, &mut Vec::new());
+        };
+        (0..5).for_each(|now| tick(&mut w, now));
+        assert_eq!(w.dims[0].block_entities.idle_count(), 3);
+        assert_eq!(w.speed(0, far), Some(0.0));
+        let turns = w.speed(0, near).unwrap();
+        assert!(turns != 0.0);
+        w.dims[0].kinetics.set_far(near, vec![far]);
+        w.dims[0].kinetics.set_far(far, vec![near]);
+        (5..8).for_each(|now| tick(&mut w, now));
+        assert_eq!(w.speed(0, far), Some(turns));
+        w.dims[0].kinetics.set_far(near, Vec::new());
+        w.dims[0].kinetics.set_far(far, Vec::new());
+        (8..11).for_each(|now| tick(&mut w, now));
+        assert_eq!(w.speed(0, far), Some(0.0));
+        assert_eq!(w.speed(0, near), Some(turns));
+    }
+
     #[test]
     fn pipes_are_walked_in_the_order_of_all_block_entities() {
         const PIPES: [&str; 6] = [

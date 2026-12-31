@@ -66,16 +66,22 @@ thread_local! {
         std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
-/// Engines whose shaft came, went, stopped or set off tell their clients.
+/// Engines whose shaft came, went, stopped or set off tell their clients. One that stands on after
+/// its tank went is looked at no more: it tells them to draw it anew each frame.
 fn send_stands(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     let changed: Vec<([i32; 3], i32)> = super::super::world::with_world(|w| {
         let boilers = w.dims[dim].boilers.values();
-        let now: std::collections::HashMap<[i32; 3], i32> = boilers
+        let mut now: std::collections::HashMap<[i32; 3], i32> = boilers
             .flat_map(|b| &b.engines)
             .map(|engine| (*engine, stands(w.engine_shaft(dim, *engine))))
             .collect();
         STANDS.with_borrow_mut(|told| {
+            for (_, p) in told.keys().filter(|(d, _)| *d == dim) {
+                if !now.contains_key(p) && w.engine_at(dim, *p).is_some() {
+                    now.insert(*p, TURNS);
+                }
+            }
             told.retain(|(d, p), _| *d != dim || now.contains_key(p));
             (now.into_iter())
                 .filter(|(p, v)| told.get(&(dim, *p)) != Some(v))
@@ -94,7 +100,8 @@ fn send_stands(lv: &mut ServerLevel<'_>) {
 }
 
 /// Whether what a client draws of the engine at `pos` can be kept until its `data` changes: its
-/// shaft is at rest or there is none, and the engine's own data tells so too.
+/// shaft is at rest or there is none, and the engine's own data tells so too. One off its tank may
+/// have copied data, which nobody changes.
 pub(crate) fn rests(
     host: &dyn ClientHost,
     pos: [i32; 3],
@@ -104,7 +111,20 @@ pub(crate) fn rests(
     let Some(Tag::Int(told)) = data.get(&SHAFT_STANDS.into()) else {
         return false;
     };
-    *told != TURNS && *told == stands(shaft(host, pos, info).map(|s| (s.axis, s.speed)))
+    *told != TURNS
+        && on_tank(host, pos, info)
+        && *told == stands(shaft(host, pos, info).map(|s| (s.axis, s.speed)))
+}
+
+fn on_tank(host: &dyn ClientHost, pos: [i32; 3], info: &StateInfo) -> bool {
+    let tank = || {
+        let facing = create_engine::steam::connected_direction(info.face?, info.facing?);
+        let o = facing.opposite().offset();
+        let at = [pos[0] + o[0], pos[1] + o[1], pos[2] + o[2]];
+        let state = host.level(host.dimension())?.block_state(host, at)?;
+        Some(super::super::client_state(host, state)?.0)
+    };
+    matches!(tank(), Some(Block::FluidTank | Block::CreativeFluidTank))
 }
 
 /// The way the engine that drives the powered shaft with `data` faces, once one does.

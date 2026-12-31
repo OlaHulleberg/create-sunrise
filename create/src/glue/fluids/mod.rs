@@ -1369,7 +1369,14 @@ mod steam_tests {
                     "create:powered_shaft[axis=z,waterlogged=false]",
                     "create:powered_shaft[axis=x,waterlogged=false]",
                 ];
-                let extra = [(ENGINE, 0), (HANGING, 1), (SHAFTS[0], 0), (SHAFTS[1], 1)];
+                const TANK: &str = "create:fluid_tank[bottom=true,shape=plain,top=true]";
+                let extra = [
+                    (ENGINE, 0),
+                    (HANGING, 1),
+                    (SHAFTS[0], 0),
+                    (SHAFTS[1], 1),
+                    (TANK, 0),
+                ];
                 let (mut server, world) = TestServer::with_extra_states(
                     &[],
                     &extra,
@@ -1388,6 +1395,8 @@ mod steam_tests {
                     };
                     place(&mut server, below, ENGINE);
                     place(&mut server, above, HANGING);
+                    server.place([0, 63, 0], TANK);
+                    server.place([0, 69, 0], TANK);
                     with_world(|w| {
                         let boiler = w.dims[0].boilers.entry([0, 63, 0]).or_default();
                         boiler.engines = vec![below, above];
@@ -1431,6 +1440,16 @@ mod steam_tests {
                     assert!(!kept(&server, below), "gone");
                     engine::tick(&mut server.level());
                     assert!(kept(&server, below));
+                    // Its tank goes and it stays: nobody tells it of a shaft from here on.
+                    with_world(|w| w.dims[0].boilers.clear());
+                    engine::tick(&mut server.level());
+                    assert!(!kept(&server, below), "it has no boiler");
+                    let copied = server.entity_data.get_mut(&below).unwrap();
+                    copied.insert(engine::SHAFT_STANDS.into(), Tag::Int(4));
+                    assert!(kept(&server, below));
+                    server.place([0, 63, 0], "minecraft:air");
+                    assert!(!kept(&server, below), "a copy off a tank");
+                    server.place([0, 63, 0], TANK);
                     let told = &mut server.entity_data.get_mut(&below).unwrap();
                     told.insert(engine::SHAFT_STANDS.into(), Tag::Int(3));
                     assert!(!kept(&server, below), "told that it turns");

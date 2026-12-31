@@ -41,7 +41,17 @@ runs). A build machine shared with others. Measured on earlier builds of the sam
 - **Unit tests**: two worlds changed alike at random, one of them walking every block entity in full, end the same after each tick (200 more seeds by hand); a line that loads a column
   at a time writes nothing; pipes are walked in the order of all; an engine is drawn anew when its shaft comes, turns or goes; a ghost's faces are shaded and hidden as a block's.
 
-Not played: a real graphics card, more than one player.
+**In review**, on the same commit, main beside it. Two faults were found and are fixed here:
+
+- A steam engine whose tank was broken was drawn frozen, its crank still while the shaft turned, and both still shown once the shaft was gone. Such an engine is
+  now drawn anew each frame, as on main. Played in survival in single player and on a server with a joined client.
+- `refresh` didn't bring back Create's keys that an addon had dropped from its block entity's data. Unit test only.
+
+25 changes to running lines (clutch, gearshift, cut, `/data`, crusher, clone, wrench, items and dye on the belt, chunks away and back) end as on main. Ghosts look as on main from all
+sides, turned, by night, in the rain, after F3+T, 30,000 and 10 million blocks out (creative, single player). Six belts with 60 diamonds in survival, killed and opened, in both modes. Speeds measured again: a
+ghost of 50,000 blocks 165 and 203 ms a frame on main, 8 and 16 here; 1,000 running belts 36 to 41 ms a tick and 7 to 16; 20 small factories no slower.
+
+Not played: a real graphics card, more than one player, shader packs, a resized window, engines on moving structures, an addon in game.
 
 ## Leftovers of addon edge points (branch `fix/edge-point-leftovers`, #1238), in game on Dev `814d486`
 

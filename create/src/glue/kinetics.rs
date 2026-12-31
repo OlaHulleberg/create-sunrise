@@ -1297,6 +1297,7 @@ thread_local! {
 /// Writes the kinetic keys of the block entity at `pos` again at the level's next publication,
 /// whatever another mod or copied data made of them.
 pub(crate) fn republish(w: &mut create_engine::world::CreateWorld, dim: usize, pos: [i32; 3]) {
+    w.data_given(dim, pos);
     w.dims[dim].kinetics.mark_saved_changed(pos);
     REPUBLISH.with_borrow_mut(|r| r.push((dim, pos)));
 }
@@ -3209,6 +3210,12 @@ mod saved_state_tests {
                     super::publish_saved(&mut s.level());
                     assert!(s.entity_data[&kept].contains_key(&super::SPEEDS.into()));
                     assert!(!s.entity_data[&other].contains_key(&super::SPEEDS.into()));
+                    // Its mod replaced the data without Create's keys: they come back on `refresh`.
+                    let data = s.entity_data.get_mut(&kept).unwrap();
+                    data.remove(&super::SAVED_KINETICS.into());
+                    with_world(|w| super::republish(w, 0, kept));
+                    super::publish_saved(&mut s.level());
+                    assert!(s.entity_data[&kept].contains_key(&super::SAVED_KINETICS.into()));
                     {
                         let mut lv = s.level();
                         for pos in [kept, other] {
