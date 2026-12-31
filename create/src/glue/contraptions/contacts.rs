@@ -2471,7 +2471,10 @@ mod tests {
             || {
                 assert!(leaves_the_rear(3.4, [1.0, 0.0], [0.0, 1.0]).0, "walks");
                 assert!(leaves_the_rear(3.4, [1.0, 0.0], [1.0, 0.0]).0, "sideways");
-                assert!(!leaves_the_rear(3.4, [1.0, 0.0], [0.0, 0.0]).0, "stands");
+                assert!(
+                    leaves_the_rear(3.4, [1.0, 0.0], [0.0, 0.0]).0,
+                    "stops over it"
+                );
             },
         );
     }

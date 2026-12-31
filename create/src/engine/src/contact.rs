@@ -4006,9 +4006,12 @@ mod tests {
         }
     }
 
+    /// Where a structure is and how it is turned at a time in ticks.
+    type Pose = dyn Fn(f64) -> (V, [f64; 4]);
+
     /// Where in each tick a client's player is on a floor posed by `pose`, who comes onto it with
     /// its speed (as after a jump) and presses jump once in tick `jump`, and whether they stand.
-    fn comes_onto(pose: &dyn Fn(f64) -> (V, [f64; 4]), jump: Option<u32>) -> Vec<(V, bool)> {
+    fn comes_onto(pose: &Pose, jump: Option<u32>) -> Vec<(V, bool)> {
         let at = |t: u32| pose(f64::from(t));
         let floor = |t: u32| Structure {
             boxes: &WIDE,
@@ -4074,7 +4077,7 @@ mod tests {
                 ([gone * out, gone * up, 0.0], [0.0, 0.0, sin, cos])
             }
         };
-        let mut floors: Vec<(String, Box<dyn Fn(f64) -> (V, [f64; 4])>)> = Vec::new();
+        let mut floors: Vec<(String, Box<Pose>)> = Vec::new();
         for turned in [-80.0, -30.0, 0.0, 30.0] {
             for rpm in [2.0, 4.0, 8.0] {
                 let name = format!("cabin at {rpm} rpm from {turned}");
