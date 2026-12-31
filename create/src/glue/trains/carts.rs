@@ -44,8 +44,8 @@ use crate::platform::{
     EntityMoveEvent, EntityPart, EntityRef, EntitySpawn, EntityUuid, Flow, GeneralEntityCategory,
     GeneralEntityTickEvent, GeneralSavePolicy, Hand, Holder, Host, HostSide, HostTransaction,
     InteractionResult, ItemKey, ItemPart, ItemStack, LoopContext, LoopSide, MinecartPassEvent,
-    MoveCause, Registrar, RegistrationContext, RemovalReason, ServerHost, SoundSource, SpawnBody,
-    SubmitCustomGeometryEvent, Tag, Text, UseItemOnEvent, UseOnEvent,
+    MoveCause, PlayerRef, Registrar, RegistrationContext, RemovalReason, ServerHost, SoundSource,
+    SpawnBody, SubmitCustomGeometryEvent, Tag, Text, UseItemOnEvent, UseOnEvent,
 };
 use create_engine::Block;
 use create_engine::actors::{Actor, Kind};
@@ -2472,6 +2472,7 @@ fn rider_turn(host: &mut dyn ServerHost, rider: EntityRef) {
         return;
     }
     let Some(on) = payload(lv.host, rider) else {
+        colliders::not_handed_over(lv.host, CONTRAPTION, rider);
         rider.remove(lv.host, RemovalReason::Discarded);
         return;
     };
@@ -3079,6 +3080,28 @@ fn item_contraption(stack: &ItemStack) -> Option<Compound> {
     }
 }
 
+/// Whether Create for Java's structure is in `stack`, in its component or, before the game had
+/// those, its tag.
+fn holds_javas_contraption(stack: &ItemStack) -> bool {
+    let Some(components) = stack.components() else {
+        return false;
+    };
+    let components = components.as_nbt();
+    components.contains_key(&mounted::DATA_KEY.into())
+        || matches!(
+            components.get(&"minecraft:custom_data".into()),
+            Some(Tag::Compound(c)) if c.contains_key(&"Contraption".into())
+        )
+}
+
+/// Tells `player` why the cart of `stack` isn't put down, if that is for its structure.
+fn tell_of_javas(host: &mut dyn ServerHost, player: PlayerRef, stack: &ItemStack) {
+    if item_contraption(stack).is_none() && holds_javas_contraption(stack) {
+        let line = Text::translate(crate::glue::lang::CART_OF_JAVA, Vec::new());
+        super::action_bar(host, player, line);
+    }
+}
+
 /// `MinecartContraptionItem.useOn`: on a rail, a cart of the item's kind with its contraption,
 /// facing the player's way; elsewhere nothing (`FAIL`).
 struct ContraptionItem;
@@ -3113,6 +3136,7 @@ impl ItemPart for ContraptionItem {
         let facing = create_engine::place::horizontal_direction(yaw);
         let at = mounted::placed_cart(event.pos, Some(shape));
         let Some(placed) = place_item_cart(&mut lv, event.stack, at, facing) else {
+            tell_of_javas(lv.host, player, event.stack);
             return Some(InteractionResult::Fail);
         };
         if !crate::glue::items::use_one(lv.host, player, event.hand) {
@@ -3219,6 +3243,13 @@ fn place_item_cart(
         Some(c) => Some(contraption_of(&*lv.host, &c, |name| {
             super::car_of_text(&*lv.host, name)
         })?),
+        None if holds_javas_contraption(stack) => {
+            log::warn!(
+                "create: a minecart's structure of Create for Java can't be placed yet; its item keeps \
+                 all it holds"
+            );
+            return None;
+        }
         None => None,
     };
     let yaw = mounted::y_rot(facing);
@@ -8194,6 +8225,38 @@ mod tests {
                     let new = cart_log::entry(placed.cart.uuid).unwrap();
                     assert_eq!((new.id, new.at), (on.change, (0, ASSEMBLER_POS)));
                     assert_eq!(new.carried, Some(saved_payload(s, &on)));
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_structure_of_java_s_stays_in_its_item() {
+        isolated_assembly(
+            "glue::trains::carts::tests::a_structure_of_java_s_stays_in_its_item",
+            || {
+                riding(STONE, |s, nc, rider| {
+                    let (item, _) = in_a_chest(s, &nc, rider);
+                    let blocks = || Tag::compound([("Blocks", Tag::Byte(1))]);
+                    let tag = Tag::compound([("Contraption", blocks())]);
+                    const PLAYER: u128 = 7;
+                    s.join(PLAYER);
+                    let player = s.player(PLAYER).unwrap();
+                    tell_of_javas(s, player, &item);
+                    assert!(s.action_bars.is_empty(), "the port's own");
+                    for (key, data) in [
+                        (mounted::DATA_KEY, blocks()),
+                        ("minecraft:custom_data", tag),
+                    ] {
+                        let mut java = item.clone();
+                        java.set_components(Compound::from([(key.into(), data)]))
+                            .unwrap();
+                        let at = [4.5, 64.0, 0.5];
+                        assert!(place_item_cart(&mut s.level(), &java, at, Dir::East).is_none());
+                        tell_of_javas(s, player, &java);
+                        let line = Text::translate(crate::glue::lang::CART_OF_JAVA, Vec::new());
+                        assert_eq!(std::mem::take(&mut s.action_bars), [(PLAYER, line)]);
+                    }
                 });
             },
         );

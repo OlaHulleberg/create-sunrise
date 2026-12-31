@@ -91,6 +91,8 @@ Native mods run with your rights, which is why the launcher asks for `--trust-na
 > [!WARNING]
 > Back up a world of Create for Java before you open it here. Its blocks are read once and saved as the port's; what
 > the game has no place for (another mod's items, say) is left out, named once in the log, and can't be brought back.
+> Take moving structures apart in Create for Java first (on pistons, bearings, gantries, elevators and minecarts): one
+> that is assembled as you open the world here is lost. A minecart's structure kept as an item stays whole, but can't be placed here yet.
 > What isn't read yet, its railway above all, is listed in [#1493](https://github.com/OlaHulleberg/create-sunrise/issues/1493).
 
 > The pin is the interim Sunrise Dev build `814d486` (a test build with no stable mod API). Its official signed SDK

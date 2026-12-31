@@ -9,6 +9,39 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Worlds of Create for Java: what was still lost (branch `fix/java-contents-3`), in game on Dev `814d486`
+
+Data made by hand after Create's code, written into the saved world's files (blocks, a chest, the player's inventory, a structure on a bearing and
+one on a minecart, `data/create_logistics.dat`), beside `main` with the same script. Built in creative, dug and counted in survival with 20
+health, after the world had been opened twice. "Server" is a dedicated server with a separate client; both gave the same.
+
+| | `main` | Branch |
+| --- | --- | --- |
+| An ejector's stacks in the air (5 emeralds, 70 gold ingots) | gone | all there |
+| The same with an unknown item, a negative place and an entry without an item (4 coal) | coal gone | coal there, the unknown item named in the log |
+| A schematicannon's blocks in flight | gone | a block and stairs land; an armour stand and 7 emeralds with no block drop at the cannon |
+| Shopping list and clipboard in a depot, a placed clipboard | list and copied settings gone | kept |
+| Shopping list, clipboard with copied settings and filter in the inventory, or taken into it from a chest | not read | read |
+| A locked logistics network, clicked with a stock link by someone else | "Tuned to this network" | "Logistics Network is Protected"; owner and promises kept |
+| A minecart's structure as an item, used on a rail | an empty minecart, the structure gone | nothing is placed, the item stays whole and the player is told why |
+| The same item on a depot, and inside a toolbox item there | the structure gone | whole in both |
+| A package in a crafter's grid, taken out and hit (single player) | empty | its 9 coal |
+| Anything else in a crafter's grid, a millstone's wheat, a brass tunnel's stack | kept | kept |
+| A structure on a bearing and one on a minecart | gone, nothing said | gone, the log says where |
+| A structure of the port's own on a bearing, over a restart | goes on | goes on, nothing in the log |
+
+Single player only: a world first opened and saved with `main` isn't read again as Java's (the branch counts what `main` did), but for stacks as they come into the
+inventory; a world in the folders of 1.21.1 keeps its network's lock after the game has moved its files.
+
+- **Tests:** thirteen new tests fail with their fix taken out.
+
+**After review:** using such a minecart item on a rail says "Saved by Create for Java: it can't be placed yet" (played on the server; in single
+player with an earlier wording). Also played: the item through a dispenser, hopper, vault, depot, packager and toolbox on the server, whole each
+time; a print under way in single player, which opens paused as in Java and goes on when play is pressed; a world of 0.2.13, which opens as 0.2.13
+opens it itself. What drops at the cannon is lost if the game is killed before its first full save (4 of 4). The log names the first 100 places or so.
+
+Not played: a world saved by Create for Java itself, several players at a time, the Nether and the End.
+
 ## Carts, printing, loops and packages after a crash or restart (branch `fix/safe-carts-d5`), in game on Dev `814d486`
 
 Survival with 20 health and no effects, scenes built in creative and with commands; single player and a dedicated server with a joined client, main

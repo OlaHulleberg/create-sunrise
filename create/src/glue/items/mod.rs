@@ -27,6 +27,8 @@ pub(crate) mod gadget_gui;
 pub(crate) mod gadgets;
 // The filter slots' helpers, for the subsystems whose blocks hold one.
 pub(crate) mod filters;
+mod javas;
+pub(crate) use javas::inventory_changed;
 mod legacy;
 mod nugget;
 // The potato cannon: a subsystem of its own (its projectiles' flight and hits).
@@ -620,6 +622,7 @@ impl Subsystem for Items {
         if let crate::platform::HostSide::Server(host) = host {
             crate::glue::close_dead_players_menu(host, event.player);
             filters::player_tick(host, event.player);
+            javas::player_tick(host, event.player);
         }
     }
 

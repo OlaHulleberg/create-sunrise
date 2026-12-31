@@ -3236,6 +3236,12 @@ fn open(lv: &mut ServerLevel<'_>) {
     }
 }
 
+/// `LogisticsNetworkSavedData.load` of the world as Create for Java saved it.
+fn javas_networks(host: &dyn ServerHost) -> Option<Compound> {
+    let data = super::world_data::read_javas(host, "create_logistics")?;
+    super::schematics::javas_networks(host, &data)
+}
+
 /// `GlobalLogisticsManager.levelLoaded`: the networks back from the overworld's saved data.
 /// Their links count as unloaded until their columns load (a link already loaded is not).
 /// False while they can't be read.
@@ -3243,7 +3249,14 @@ fn level_load(lv: &mut ServerLevel<'_>) -> bool {
     let now = now(lv);
     let data = match NETWORKS.load(lv) {
         Some(Some(data)) => data,
-        Some(None) => return true,
+        Some(None) => match javas_networks(&*lv.host) {
+            Some(data) => {
+                // The port's own file is what tells that Java's was read.
+                mark_dirty();
+                data
+            }
+            None => return true,
+        },
         None => return false,
     };
     let host: &dyn crate::platform::Host = &*lv.host;

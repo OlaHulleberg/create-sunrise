@@ -77,6 +77,11 @@ API, and remove it once the API has it and the port uses it.
   `814d486`: a column loaded and ticking in the first tick, its neighbours told of, it never). The port looks for a cart by loading
   the column it was written in with a ticket. If that was loaded already, it takes its entities as there after 5 seconds
   of ticking. The hook for those chunks too, or a way to ask, would do. sunrise-org/sunrise#8667.
+- **A saved entity of the port's type without the port's data**: a structure under way in a world of Create for Java is an entity
+  `create:stationary_contraption`, `create:gantry_contraption` or `create:contraption` with its blocks and their contents in
+  `Contraption`. The game hands the port such an entity with an empty payload, drops its other fields before any hook and saves it
+  without them (tried on Dev `814d486`), and leaves out a `create:super_glue`. So those structures and Java's glue are lost, and the port
+  can only say where in the log. The raw record handed over once as it loads, or kept on disk, would do. sunrise-org/sunrise#9021.
 - **Slowing a dropped item**: `make_stuck_in_block` answers true for a dropped item, and its next move is not slowed: asked to
   slow one to 0.25, 0.05, 0.25 at y 224.4927, the item stood at 224.1327 a tick later, the full 0.36 it was falling at (seen on
   Dev `814d486`; the same call slows a mob or a player). `CrushingWheelControllerBlock.entityInside` holds items this way, so the
