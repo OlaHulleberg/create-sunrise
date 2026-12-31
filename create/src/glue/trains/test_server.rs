@@ -3459,7 +3459,8 @@ impl KeysHost for TestServer {
             Identifier::parse(registry).ok()?,
             Identifier::parse(id).ok()?,
         );
-        let gone = id == "minecraft:hide_additional_tooltip";
+        let gone = id == "minecraft:hide_additional_tooltip"
+            || registry == "minecraft:data_component_type" && id.starts_with("create:");
         (!gone && !id.starts_with("made:")).then_some(entry)
     }
     fn item_keys(&self) -> Vec<ItemKey> {

@@ -4,8 +4,11 @@
 //! ([`schematic_java::adopt`] alone).
 
 use crate::schematic::{Nbt, PaletteState};
+use crate::schematicannon::{BeltPart, BeltPiece, BeltSlope};
 use crate::vault::SLOTS;
-use crate::{Block, controller, depot, dye, filter, package, schematic_java, stock, worldshaper};
+use crate::{
+    Block, controller, depot, dye, filter, mounted, package, schematic_java, stock, worldshaper,
+};
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 
@@ -180,8 +183,7 @@ impl Read<'_> {
                 }
             }
             Block::CopperBacktank | Block::NetheriteBacktank => self.backtank(),
-            // The settings made it of what Java kept among the block's components.
-            Block::Clipboard => self.shown_as("ClipboardItem", "ClipboardItem"),
+            Block::Clipboard => self.clipboard(),
             Block::Depot | Block::TrackStation => self.depot(),
             Block::WeightedEjector => {
                 self.depot();
@@ -202,6 +204,7 @@ impl Read<'_> {
             Block::MechanicalCrafter => {
                 let items = self.handler("Inventory", 1);
                 self.fill(items);
+                self.grid();
             }
             Block::Millstone => {
                 let mut items = self.handler("InputInventory", 1);
@@ -372,11 +375,92 @@ impl Read<'_> {
         if self.own.iter().any(|k| k == "EjectorState") {
             return;
         }
+        let launched = self.take_list("LaunchedItems");
+        let early = self.early_target();
+        let mut flying = Vec::new();
+        for t in &launched {
+            let Some(item) = self.item(t.get("Item")) else {
+                continue;
+            };
+            let time = t.get("Location").and_then(Nbt::int).unwrap_or(0).max(0);
+            let mut left = item.get("count").and_then(Nbt::int).unwrap_or(1);
+            while left > 0 {
+                flying.push((time, left.min(64), item.clone()));
+                left -= 64;
+            }
+        }
         if let Some(Nbt::Compound(c)) = self.c.get_mut("EjectorState")
             && let Some(Nbt::IntArray(v)) = c.get_mut("v")
             && let [_, _, _, _, _, s, l, p, ..] = &mut v[..]
         {
             (*s, *l, *p) = (state, lid.to_bits() as i32, powered);
+            v.extend(flying.iter().flat_map(|f| [f.0, f.1]));
+            if !flying.is_empty() {
+                let items = flying.into_iter().map(|f| f.2).collect();
+                c.insert("flying".into(), Nbt::List(items));
+            }
+            c.extend(early.map(|early| ("early".to_owned(), early)));
+        }
+    }
+
+    /// Where an obstacle ends the throw (`earlyTarget`), if that is on its way: a block saved
+    /// elsewhere throws at nothing there.
+    fn early_target(&self) -> Option<Nbt> {
+        let block = schematic_java::place(self.c.get("EarlyTargetPos")?)?;
+        let at = self.c.get("EarlyTarget")?;
+        let here = [self.int("x")?, self.int("y")?, self.int("z")?];
+        let reach = self.int("HorizontalDistance")?.max(1);
+        let off = |i: usize| block[i].abs_diff(here[i]);
+        let within = |i: usize| off(i) <= reach.unsigned_abs();
+        let near = (0..3).all(|i| (at.doubles3()[i] - f64::from(block[i])).abs() <= 2.0);
+        (within(0) && within(2) && near).then(|| {
+            let time = float(self.c.get("EarlyTargetTime")).max(0.0).to_bits();
+            Nbt::compound([
+                ("pos", Nbt::IntArray(block.to_vec())),
+                ("at", at.clone()),
+                ("time", Nbt::Float(time)),
+            ])
+        })
+    }
+
+    /// `MechanicalCrafterBlockEntity.write`'s `GroupedItems`, whose keys are the port's too.
+    fn grid(&mut self) {
+        let up = self.up;
+        if let Some(Nbt::Compound(grouped)) = self.c.get_mut("GroupedItems")
+            && let Some(Nbt::List(cells)) = grouped.get_mut("Grid")
+        {
+            cells.retain_mut(|cell| {
+                let Nbt::Compound(cell) = cell else {
+                    return false;
+                };
+                let Some(read) = cell.get("item").and_then(|i| item(i, up)) else {
+                    // The port's older ones have an `id` instead.
+                    return !cell.contains_key("item");
+                };
+                cell.insert("item".into(), read);
+                true
+            });
+        }
+    }
+
+    /// The settings made it of what Java kept among the block's components, but for the settings
+    /// copied from another block.
+    fn clipboard(&mut self) {
+        let copied = self.c.get("components");
+        let copied = copied.and_then(|c| c.get(CLIPBOARD)?.get(COPIED));
+        let copied = copied.map(|v| copied_values(v, self.up));
+        self.shown_as("ClipboardItem", "ClipboardItem");
+        if self.own.iter().all(|k| k != "ClipboardItem")
+            && let Some(copied) = copied
+            && let Some(item) = self.c.get_mut("ClipboardItem")
+        {
+            each_custom(item, &mut |custom| {
+                if let Nbt::Compound(custom) = custom
+                    && let Some(Nbt::Compound(content)) = custom.get_mut(CLIPBOARD)
+                {
+                    content.insert(COPIED.into(), copied.clone());
+                }
+            });
         }
     }
 
@@ -635,9 +719,25 @@ impl Read<'_> {
         }
     }
 
-    /// `BrassTunnelBlockEntity.write`'s stack, which looks for its way again.
+    /// `BrassTunnelBlockEntity.write`'s stack and where it is going.
     fn tunnel(&mut self) {
         let stack = self.take_map("StackToDistribute");
+        let mut ways = Vec::new();
+        for key in ["FilteredTargets", "Targets"] {
+            let targets: Vec<i32> = (self.take_list(key).iter())
+                .filter_map(|t| {
+                    let [x, y, z] = schematic_java::place(t.get("Pos")?)?;
+                    let face = t.get("Face")?.int()?;
+                    (0..6).contains(&face).then_some([x, y, z, face])
+                })
+                .flatten()
+                .collect();
+            if !targets.is_empty() {
+                ways.push((key.to_owned(), Nbt::IntArray(targets)));
+            }
+        }
+        let left = float(self.c.get("DistributionProgress")).clamp(-1.0, 1200.0);
+        let last = self.int("PreviousIndex").map(|n| Nbt::Int(n.max(0)));
         let Some(item) = self.item(stack.as_ref()) else {
             return;
         };
@@ -651,6 +751,11 @@ impl Read<'_> {
             item.get("count").cloned().unwrap_or(Nbt::Int(1)),
         );
         more.insert("Item".into(), item.clone());
+        more.extend(last.map(|n| ("PreviousIndex".to_owned(), n)));
+        if !ways.is_empty() {
+            more.insert("DistributionProgress".into(), Nbt::Int(left as i32));
+            more.extend(ways);
+        }
         self.add("BrassTunnel", more);
         self.fill([(0, item)]);
     }
@@ -831,7 +936,8 @@ impl Read<'_> {
         self.add("StockTicker", more);
     }
 
-    /// `SchematicannonBlockEntity.write` but for a print under way.
+    /// `SchematicannonBlockEntity.write` but for where its printer stood: Create starts every
+    /// print over as it loads, and passes what stands already.
     fn cannon(&mut self) {
         let items = self.handler("Inventory", 5);
         self.fill(items);
@@ -844,12 +950,65 @@ impl Read<'_> {
             option("replace_mode"),
             option("skip_missing"),
             option("replace_block_entities"),
-            0,
-            0,
+            self.int("AmountPlaced").unwrap_or(0).max(0),
+            self.int("AmountToPlace").unwrap_or(0).max(0),
             float(self.c.get("DefaultYaw")).to_bits() as i32,
         ];
-        let own = Nbt::compound([("Nums", Nbt::IntArray(nums))]);
-        self.put("Schematicannon", Nbt::List(vec![own]));
+        let mut own = vec![("Nums", Nbt::IntArray(nums))];
+        for key in ["State", "Status"] {
+            own.extend(self.text(key).map(|v| (key, Nbt::String(v.to_owned()))));
+        }
+        let mut back = Vec::new();
+        let flying: Vec<Nbt> = (self.take_list("FlyingBlocks").iter())
+            .filter_map(|t| {
+                let shot = self.shot(t);
+                if shot.is_none() {
+                    back.extend(self.item(t.get("Stack")));
+                }
+                shot
+            })
+            .collect();
+        if !flying.is_empty() {
+            own.push(("FlyingBlocks", Nbt::List(flying)));
+        }
+        self.put("Schematicannon", Nbt::List(vec![Nbt::compound(own)]));
+        if !back.is_empty() {
+            self.put(SPILL, Nbt::List(back));
+        }
+    }
+
+    /// `LaunchedItem.serializeNBT` of a block or a belt. None for an entity, and for a block this
+    /// game doesn't have.
+    fn shot(&self, t: &Nbt) -> Option<Nbt> {
+        let state = PaletteState::saved(t.get("BlockState")?)?;
+        let [x, y, z] = schematic_java::place(t.get("Target")?)?;
+        let ticks = |key| t.get(key).and_then(Nbt::int).unwrap_or(0).max(0);
+        let target = vec![x, y, z, ticks("TicksLeft"), ticks("TotalTicks")];
+        let mut out = vec![("Target", Nbt::IntArray(target))];
+        if t.get("Length").is_some() {
+            let Some(Nbt::IntArray(casings)) = t.get("Casing") else {
+                return None;
+            };
+            let casings = &casings[..casings.len().min(LONGEST_BELT)];
+            let to = belt_end([x, y, z], &state, casings.len() as i32 - 1)?;
+            out.push(("BeltTo", Nbt::IntArray(to.to_vec())));
+            out.push(("Casing", Nbt::IntArray(casings.to_vec())));
+        } else if let Some(item) = self.item(t.get("Stack")) {
+            let count = item.get("count").and_then(Nbt::int).unwrap_or(1);
+            let id = item.get("id")?.clone();
+            let stack = [("id", id), ("count", Nbt::Long(i64::from(count)))];
+            out.push(("Stack", Nbt::compound(stack)));
+        }
+        if let Some(data @ Nbt::Compound(_)) = t.get("Data") {
+            let mut data = data.clone();
+            if let Some(block) = state.name().strip_prefix(OURS).and_then(Block::from_name) {
+                filters(block, &mut data, self.up);
+                schematic_java::adopt(block, &mut data);
+            }
+            out.push(("Data", data));
+        }
+        out.push(("BlockState", Nbt::String(state.text())));
+        Some(Nbt::compound(out))
     }
 
     /// The one stack, `Item`, the settings left as it was under `key`.
@@ -910,6 +1069,64 @@ impl Read<'_> {
 }
 
 const NAME: &str = "minecraft:custom_name";
+/// More than any belt has (`maxBeltLength`).
+const LONGEST_BELT: usize = 256;
+
+/// The other end of the belt that `LaunchedItem.ForBelt` lays from `at` over `more` blocks.
+fn belt_end(at: [i32; 3], state: &PaletteState, more: i32) -> Option<[i32; 3]> {
+    let property = |key: &str| state.property(key).unwrap_or_default();
+    let piece = BeltPiece {
+        facing: match property("facing") {
+            "north" => [0, 0, -1],
+            "south" => [0, 0, 1],
+            "west" => [-1, 0, 0],
+            "east" => [1, 0, 0],
+            _ => return None,
+        },
+        slope: match property("slope") {
+            "upward" => BeltSlope::Upward,
+            "downward" => BeltSlope::Downward,
+            "vertical" => BeltSlope::Vertical,
+            "sideways" => BeltSlope::Sideways,
+            _ => BeltSlope::Horizontal,
+        },
+        part: match property("part") {
+            "start" => BeltPart::Start,
+            _ => BeltPart::End,
+        },
+        shaft: 0,
+    };
+    let step = piece.next([0; 3], piece.part == BeltPart::Start)?;
+    let mut to = at;
+    for (to, step) in to.iter_mut().zip(step) {
+        *to = to.checked_add(step * more.max(1))?;
+    }
+    Some(to)
+}
+
+/// `ClipboardCloneable.writeToClipboard`'s settings by their keys, the stacks among them as here.
+fn copied_values(values: &Nbt, up: Upgrade<'_>) -> Nbt {
+    let mut values = values.clone();
+    let Nbt::Compound(all) = &mut values else {
+        return Nbt::Compound(Map::new());
+    };
+    let stacks = [
+        ("Filtering", "Filter"),
+        ("Frequencies", "First"),
+        ("Frequencies", "Last"),
+    ];
+    for (key, stack) in stacks {
+        if let Some(Nbt::Compound(own)) = all.get_mut(key)
+            && let Some(stack) = own.get_mut(stack)
+        {
+            *stack = item(stack, up).unwrap_or_else(|| Nbt::Compound(Map::new()));
+        }
+    }
+    values
+}
+
+const CLIPBOARD: &str = "create:clipboard_content";
+const COPIED: &str = "copied_values";
 
 /// An enum constant's place among `names` (`NBTHelper.writeEnum`).
 fn index(name: Option<&str>, names: &[&str]) -> Option<i32> {
@@ -1139,13 +1356,21 @@ pub const HOLDS: [&str; 3] = [
 
 /// The list of one of [`HOLDS`]. Its stacks are brought up to this game's with the one they are in.
 fn held(list: &[Nbt], up: Upgrade<'_>) -> Nbt {
+    // The game writes no count of 1 here.
+    let stack = |s: &Nbt| {
+        let mut out = ported(s, up)?.0;
+        if let (Nbt::Compound(out), None, None) = (&mut out, s.get("count"), s.get("Count")) {
+            out.remove("count");
+        }
+        Some(out)
+    };
     let read = |e: &Nbt| match (e, e.get("item")) {
         (Nbt::Compound(slot), Some(inside)) => {
             let mut slot = slot.clone();
-            slot.insert("item".into(), ported(inside, up)?.0);
+            slot.insert("item".into(), stack(inside)?);
             Some(Nbt::Compound(slot))
         }
-        _ => Some(ported(e, up)?.0),
+        _ => stack(e),
     };
     Nbt::List(list.iter().filter_map(read).collect())
 }
@@ -1168,40 +1393,7 @@ fn ported(tag: &Nbt, up: Upgrade<'_>) -> Option<(Nbt, bool)> {
     }
     out.push(("count", Nbt::Int(count)));
     if let Some(Nbt::Compound(components)) = tag.get("components") {
-        let mut kept = Map::new();
-        let mut custom = Map::new();
-        custom.extend(old_clipboard(components));
-        for (key, value) in components {
-            if let Some(name) = key.strip_prefix(OURS) {
-                if name == "auto_request_data" {
-                    kept.insert(GLINT.into(), Nbt::Byte(1));
-                }
-                custom.extend(ours(name, value, up));
-            } else if key == CUSTOM {
-                if let Nbt::Compound(c) = value {
-                    custom.extend(c.clone());
-                }
-            } else if key == "minecraft:block_entity_data"
-                && let Some(Nbt::IntArray(freq)) = value.get("Freq")
-                && let Ok(freq) = <&[i32; 4]>::try_from(freq.as_slice())
-            {
-                // `LogisticallyLinkedBlockItem.networkFromStack`.
-                let network = freq
-                    .iter()
-                    .fold(0, |id, part| id << 32 | u128::from(*part as u32));
-                custom.insert("Freq".into(), Nbt::String(stock::network_text(network)));
-                kept.insert(GLINT.into(), Nbt::Byte(1));
-            } else if let Nbt::List(list) = value
-                && HOLDS.contains(&key.as_str())
-            {
-                kept.insert(key.clone(), held(list, up));
-            } else {
-                kept.insert(key.clone(), value.clone());
-            }
-        }
-        if !custom.is_empty() {
-            kept.insert(CUSTOM.into(), Nbt::Compound(custom));
-        }
+        let kept = kept(components, up);
         if !kept.is_empty() {
             out.push(("components", Nbt::Compound(kept)));
         }
@@ -1209,13 +1401,87 @@ fn ported(tag: &Nbt, up: Upgrade<'_>) -> Option<(Nbt, bool)> {
     Some((Nbt::compound(out), false))
 }
 
+/// A stack's components with Create's own where the port keeps them, but for a minecart's structure,
+/// which stays.
+fn kept(components: &Map, up: Upgrade<'_>) -> Map {
+    let mut kept = Map::new();
+    let mut custom = Map::new();
+    custom.extend(old_clipboard(components, up));
+    for (key, value) in components {
+        if let Some(name) = key.strip_prefix(OURS) {
+            if name == "auto_request_data" {
+                kept.insert(GLINT.into(), Nbt::Byte(1));
+            }
+            if key == mounted::DATA_KEY {
+                kept.insert(key.clone(), value.clone());
+            }
+            custom.extend(ours(name, value, up));
+        } else if key == CUSTOM {
+            if let Nbt::Compound(c) = value {
+                custom.extend(c.clone());
+            }
+        } else if key == "minecraft:block_entity_data"
+            && let Some(Nbt::IntArray(freq)) = value.get("Freq")
+            && let Ok(freq) = <&[i32; 4]>::try_from(freq.as_slice())
+        {
+            // `LogisticallyLinkedBlockItem.networkFromStack`.
+            let network = freq
+                .iter()
+                .fold(0, |id, part| id << 32 | u128::from(*part as u32));
+            custom.insert("Freq".into(), Nbt::String(stock::network_text(network)));
+            kept.insert(GLINT.into(), Nbt::Byte(1));
+        } else if let Nbt::List(list) = value
+            && HOLDS.contains(&key.as_str())
+        {
+            kept.insert(key.clone(), held(list, up));
+        } else {
+            kept.insert(key.clone(), value.clone());
+        }
+    }
+    if !custom.is_empty() {
+        kept.insert(CUSTOM.into(), Nbt::Compound(custom));
+    }
+    kept
+}
+
+/// The components of a stack the game has brought up to its own, with what Create for Java keeps in
+/// them where the port keeps it. None where it keeps nothing there that the port reads.
+pub fn carried(components: &Nbt, up: Upgrade<'_>) -> Option<Nbt> {
+    let Nbt::Compound(all) = components else {
+        return None;
+    };
+    let mut read = kept(all, up);
+    for (key, value) in all {
+        if let Some(name) = key.strip_prefix(OURS)
+            && !name.starts_with("clipboard_")
+            && ours(name, value, up).is_none()
+        {
+            read.insert(key.clone(), value.clone());
+        }
+    }
+    (javas(&read) < javas(all)).then_some(Nbt::Compound(read))
+}
+
+/// How many of Create's own components `components` have, the stacks in them too.
+fn javas(components: &Map) -> usize {
+    let inside = |e: &Nbt| match e.get("item").unwrap_or(e).get("components") {
+        Some(Nbt::Compound(components)) => javas(components),
+        _ => 0,
+    };
+    let of = |(key, value): (&String, &Nbt)| match value {
+        _ if key.starts_with(OURS) => 1,
+        Nbt::List(list) if HOLDS.contains(&key.as_str()) => list.iter().map(inside).sum(),
+        _ => 0,
+    };
+    components.iter().map(of).sum()
+}
+
 const GLINT: &str = "minecraft:enchantment_glint_override";
 
 /// `ItemStackMixin.create$migrateOldClipboardComponents`: a clipboard's components of before
 /// `clipboard_content`, as that.
-fn old_clipboard(components: &Map) -> Option<(String, Nbt)> {
-    const KEY: &str = "create:clipboard_content";
-    if components.contains_key(KEY) {
+fn old_clipboard(components: &Map, up: Upgrade<'_>) -> Option<(String, Nbt)> {
+    if components.contains_key(CLIPBOARD) {
         return None;
     }
     let old = |key: &str| components.get(&format!("create:clipboard_{key}")).cloned();
@@ -1224,8 +1490,9 @@ fn old_clipboard(components: &Map) -> Option<(String, Nbt)> {
         content.extend(old(key).map(|v| (key.to_owned(), v)));
     }
     content.extend(old("read_only").map(|_| ("read_only".to_owned(), Nbt::Byte(1))));
+    content.extend(old(COPIED).map(|v| (COPIED.to_owned(), v)));
     let content = (!content.is_empty()).then_some(Nbt::Compound(content))?;
-    Some((KEY.to_owned(), schematic_java::clipboard_content(&content)))
+    ours("clipboard_content", &content, up)
 }
 
 /// Create's own component `name` (`AllDataComponents`) as the port keeps it in the item's custom
@@ -1244,7 +1511,15 @@ fn ours(name: &str, value: &Nbt, up: Upgrade<'_>) -> Option<(String, Nbt)> {
             (key, Nbt::Compound(c))
         }
         "banktank_air" => (crate::equipment::AIR_KEY.to_owned(), value.clone()),
-        "clipboard_content" => (key, schematic_java::clipboard_content(value)),
+        "clipboard_content" => {
+            let mut content = schematic_java::clipboard_content(value);
+            if let (Nbt::Compound(c), Some(copied)) = (&mut content, value.get(COPIED)) {
+                c.insert(COPIED.into(), copied_values(copied, up));
+            }
+            (key, content)
+        }
+        "shopping_list" => (key, shopping_list(value)?),
+        "shopping_list_address" => (key, Nbt::String(value.text()?.to_owned())),
         "linked_controller_items" => {
             let Nbt::List(list) = value else { return None };
             (
@@ -1302,6 +1577,65 @@ fn ours(name: &str, value: &Nbt, up: Upgrade<'_>) -> Option<(String, Nbt)> {
         }
         _ => return None,
     })
+}
+
+/// `LogisticsNetworkSavedData.save` of the world, as the port saves the networks.
+pub fn networks(data: &Nbt, up: Upgrade<'_>) -> Nbt {
+    let list = |tag: Option<&Nbt>| match tag {
+        Some(Nbt::List(list)) => list.clone(),
+        _ => Vec::new(),
+    };
+    let one = |tag: Option<&Nbt>| Some(Nbt::IntArray(vec![tag?.int()?]));
+    let promise = |p: &Nbt| {
+        let stack = p.get("promised_stack")?;
+        let stack = [
+            ("item_stack", item(stack.get("item_stack")?, up)?),
+            ("count", one(stack.get("count"))?),
+        ];
+        Some(Nbt::compound([
+            ("ticks_existed", one(p.get("ticks_existed"))?),
+            ("promised_stack", Nbt::compound(stack)),
+        ]))
+    };
+    let network = |n: &Nbt| {
+        let promises = list(n.get("Promises").and_then(|p| p.get("List")));
+        let promises = promises.iter().take(MOST).filter_map(promise).collect();
+        let mut own = vec![
+            ("Id", n.get("Id")?.clone()),
+            ("Links", Nbt::List(list(n.get("Links")))),
+            ("Promises", Nbt::compound([("List", Nbt::List(promises))])),
+        ];
+        own.extend(n.get("Owner").map(|owner| ("Owner", owner.clone())));
+        own.extend(one(n.get("Locked")).map(|locked| ("Locked", locked)));
+        Some(Nbt::compound(own))
+    };
+    const MOST: usize = 1 << 16;
+    let all = list(data.get("LogisticsNetworks"));
+    let all = all.iter().take(MOST).filter_map(network).collect();
+    Nbt::compound([("LogisticsNetworks", Nbt::List(all))])
+}
+
+/// `ShoppingList.CODEC`, its purchases `IntAttached`: how many, then of which cloth.
+fn shopping_list(list: &Nbt) -> Option<Nbt> {
+    let Some(Nbt::List(purchases)) = list.get("purchases") else {
+        return None;
+    };
+    let purchase = |e: &Nbt| {
+        let cloth = schematic_java::place(e.get("second")?)?;
+        let amount = e.get("first")?.int().filter(|n| *n > 0)?;
+        Some(Nbt::compound([
+            ("pos", Nbt::IntArray(cloth.to_vec())),
+            ("amount", Nbt::Int(amount)),
+        ]))
+    };
+    Some(Nbt::compound([
+        (
+            "purchases",
+            Nbt::List(purchases.iter().filter_map(purchase).collect()),
+        ),
+        ("shop_owner", list.get("shop_owner")?.clone()),
+        ("shop_network", list.get("shop_network")?.clone()),
+    ]))
 }
 
 /// `ToolboxInventory.BACKWARDS_COMPAT_CODEC`.
@@ -2480,6 +2814,312 @@ mod tests {
 
     /// A schematicannon prints the settings a block saved, never what it held.
     #[test]
+    fn an_ejector_keeps_what_it_has_in_the_air() {
+        let up = |n| {
+            Nbt::compound([
+                ("Item", stack("minecraft:diamond", n)),
+                ("Location", Nbt::Int(7)),
+            ])
+        };
+        let of = |x: i32, launched: Vec<Nbt>| {
+            let at = [3.5, 70.0, 0.75].map(|v: f64| Nbt::Double(v.to_bits()));
+            let fields = vec![
+                ("x", Nbt::Int(x)),
+                ("y", Nbt::Int(70)),
+                ("z", Nbt::Int(0)),
+                ("HorizontalDistance", Nbt::Int(4)),
+                ("VerticalDistance", Nbt::Int(0)),
+                ("State", text("LAUNCHING")),
+                ("LaunchedItems", Nbt::List(launched)),
+                ("EarlyTarget", Nbt::List(at.to_vec())),
+                ("EarlyTargetPos", ints(&[3, 70, 0])),
+                ("EarlyTargetTime", Nbt::Float(5f32.to_bits())),
+            ];
+            read_as(Block::WeightedEjector, fields)
+        };
+        let none = Nbt::compound([("Location", Nbt::Int(2))]);
+        let data = of(0, vec![up(5), none, Nbt::Int(1), up(70)]);
+        let state = data.get("EjectorState").unwrap();
+        let want = [0, 0, 0, 4, 0, 1, 0, 0, 0, 7, 5, 7, 64, 7, 6];
+        assert_eq!(state.get("v"), Some(&ints(&want)));
+        let item = |n| stack("minecraft:diamond", n);
+        let flying = Nbt::List(vec![item(5), item(70), item(70)]);
+        assert_eq!(state.get("flying"), Some(&flying));
+        assert!(data.get("LaunchedItems").is_none());
+        let early = state.get("early").unwrap();
+        assert_eq!(early.get("pos"), Some(&ints(&[3, 70, 0])));
+        let far = of(9000, vec![up(5)]);
+        assert!(far.get("EjectorState").unwrap().get("early").is_none());
+    }
+
+    #[test]
+    fn a_crafter_keeps_the_grid_it_is_at_work_on() {
+        let deny = || Nbt::compound([("create:filter_items_blacklist", Nbt::Byte(1))]);
+        let cell =
+            |x, item| Nbt::compound([("x", Nbt::Int(x)), ("y", Nbt::Int(0)), ("item", item)]);
+        let filter = |components| with(stack("create:filter", 1), vec![("components", components)]);
+        let grid = vec![
+            cell(0, stack("minecraft:diamond", 1)),
+            cell(1, Nbt::compound([])),
+            cell(-1, filter(deny())),
+        ];
+        let grouped = Nbt::compound([("Grid", Nbt::List(grid))]);
+        let fields = vec![("GroupedItems", grouped), ("Phase", text("CRAFTING"))];
+        let data = read_as(Block::MechanicalCrafter, fields);
+        let own = Nbt::compound([(CUSTOM, deny())]);
+        let want = vec![
+            cell(0, stack("minecraft:diamond", 1)),
+            cell(-1, filter(own)),
+        ];
+        let grouped = data.get("GroupedItems").unwrap();
+        assert_eq!(grouped.get("Grid"), Some(&Nbt::List(want)));
+        assert_eq!(data.get("Phase"), Some(&text("CRAFTING")));
+    }
+
+    #[test]
+    fn a_tunnel_goes_on_sending_its_stack_where_it_was_going() {
+        let to = |x, face| Nbt::compound([("Pos", ints(&[x, 70, 0])), ("Face", Nbt::Int(face))]);
+        let fields = vec![
+            ("StackToDistribute", stack("minecraft:diamond", 8)),
+            ("Targets", Nbt::List(vec![to(1, 3), to(2, 9), Nbt::Int(4)])),
+            ("FilteredTargets", Nbt::List(vec![])),
+            ("DistributionProgress", Nbt::Float(6f32.to_bits())),
+            ("PreviousIndex", Nbt::Int(2)),
+        ];
+        let data = read_as(Block::BrassTunnel, fields);
+        let own = data.get("BrassTunnel").unwrap();
+        assert_eq!(own.get("Targets"), Some(&ints(&[1, 70, 0, 3])));
+        assert_eq!(own.get("FilteredTargets"), None);
+        assert_eq!(own.get("DistributionProgress"), Some(&Nbt::Int(6)));
+        assert_eq!(own.get("PreviousIndex"), Some(&Nbt::Int(2)));
+    }
+
+    #[test]
+    fn a_cannon_s_blocks_in_flight_land_and_what_has_no_block_comes_back() {
+        let state = |name: &str, props: &[(&str, &str)]| {
+            let props = props.iter().map(|(k, v)| (*k, text(v)));
+            Nbt::compound([("Name", text(name)), ("Properties", Nbt::compound(props))])
+        };
+        let shot = |item: Nbt, more: Vec<(&str, Nbt)>| {
+            let mut all = vec![
+                ("TotalTicks", Nbt::Int(40)),
+                ("TicksLeft", Nbt::Int(12)),
+                ("Stack", item),
+                ("Target", ints(&[5, 71, 6])),
+            ];
+            all.extend(more);
+            Nbt::compound(all)
+        };
+        let belt = |slope, part, facing| {
+            let props = [("slope", slope), ("part", part), ("facing", facing)];
+            let more = vec![
+                ("BlockState", state("create:belt", &props)),
+                ("Length", Nbt::Int(i32::MAX)),
+                ("Casing", ints(&[0, 2, 0])),
+            ];
+            shot(stack("create:belt_connector", 1), more)
+        };
+        let stone = ("BlockState", state("minecraft:stone", &[]));
+        let flying = vec![
+            shot(stack("minecraft:stone", 1), vec![stone]),
+            belt("upward", "end", "east"),
+            belt("horizontal", "start", "west"),
+            shot(
+                stack("minecraft:armor_stand", 1),
+                vec![("Entity", Nbt::compound([]))],
+            ),
+            Nbt::Int(3),
+        ];
+        let fields = vec![
+            ("Options", Nbt::compound([("replace_mode", Nbt::Int(3))])),
+            ("State", text("RUNNING")),
+            ("Status", text("placing")),
+            ("AmountPlaced", Nbt::Int(12)),
+            ("AmountToPlace", Nbt::Int(30)),
+            ("FlyingBlocks", Nbt::List(flying)),
+        ];
+        let data = read_as(Block::Schematicannon, fields);
+        let Some(Nbt::List(own)) = data.get("Schematicannon") else {
+            panic!("{data:?}");
+        };
+        assert_eq!(own[0].get("Nums"), Some(&ints(&[0, 3, 0, 0, 12, 30, 0])));
+        assert_eq!(own[0].get("State"), Some(&text("RUNNING")));
+        let Some(Nbt::List(flying)) = own[0].get("FlyingBlocks") else {
+            panic!("{own:?}");
+        };
+        assert_eq!(flying.len(), 3);
+        assert_eq!(flying[0].get("Target"), Some(&ints(&[5, 71, 6, 12, 40])));
+        assert_eq!(flying[0].get("BlockState"), Some(&text("minecraft:stone")));
+        let held = Nbt::compound([("id", text("minecraft:stone")), ("count", Nbt::Long(1))]);
+        assert_eq!(flying[0].get("Stack"), Some(&held));
+        assert_eq!(flying[1].get("BeltTo"), Some(&ints(&[3, 69, 6])));
+        assert_eq!(flying[2].get("BeltTo"), Some(&ints(&[3, 71, 6])));
+        let back = Nbt::List(vec![stack("minecraft:armor_stand", 1)]);
+        assert_eq!(data.get(SPILL), Some(&back));
+    }
+
+    #[test]
+    fn a_shopping_list_and_the_settings_on_a_clipboard_are_kept() {
+        let component = |id, name: &str, value: Nbt| {
+            let of = Nbt::compound([(name, value)]);
+            let read = item(&with(stack(id, 1), vec![("components", of)]), &as_is).unwrap();
+            read.get("components").and_then(|c| c.get(CUSTOM)).cloned()
+        };
+        let bought = |n, cloth| Nbt::compound([("first", Nbt::Int(n)), ("second", cloth)]);
+        let list = Nbt::compound([
+            (
+                "purchases",
+                Nbt::List(vec![
+                    bought(3, ints(&[4, 70, 5])),
+                    bought(-3, ints(&[4, 70, 5])),
+                    bought(1, text("x")),
+                ]),
+            ),
+            ("shop_owner", ints(&[1, 2, 3, 4])),
+            ("shop_network", ints(&[5, 6, 7, 8])),
+        ]);
+        let own = component("create:shopping_list", "create:shopping_list", list).unwrap();
+        let cloth = Nbt::compound([("pos", ints(&[4, 70, 5])), ("amount", Nbt::Int(3))]);
+        let own = own.get("create:shopping_list").unwrap();
+        assert_eq!(own.get("purchases"), Some(&Nbt::List(vec![cloth])));
+        assert_eq!(own.get("shop_network"), Some(&ints(&[5, 6, 7, 8])));
+
+        let deny = || Nbt::compound([("create:filter_items_blacklist", Nbt::Byte(1))]);
+        let filter = |own| with(stack("create:filter", 1), vec![("components", own)]);
+        let settings = |filter| {
+            let filtering = [
+                ("Value", Nbt::Int(16)),
+                ("Row", Nbt::Int(0)),
+                ("Filter", filter),
+            ];
+            let speed = Nbt::compound([("Value", Nbt::Int(32)), ("Row", Nbt::Int(1))]);
+            Nbt::compound([("Filtering", Nbt::compound(filtering)), ("Speed", speed)])
+        };
+        let want = settings(filter(Nbt::compound([(CUSTOM, deny())])));
+        let content = || {
+            Nbt::compound([
+                ("type", text("editing")),
+                (COPIED, settings(filter(deny()))),
+            ])
+        };
+        for own in [
+            component("create:clipboard", CLIPBOARD, content()),
+            component(
+                "create:clipboard",
+                "create:clipboard_copied_values",
+                settings(filter(deny())),
+            ),
+        ] {
+            let own = own.unwrap();
+            assert_eq!(own.get(CLIPBOARD).unwrap().get(COPIED), Some(&want));
+        }
+        let placed = Nbt::compound([(CLIPBOARD, content())]);
+        let data = read_as(Block::Clipboard, vec![("components", placed.clone())]);
+        let own = data
+            .get("ClipboardItem")
+            .and_then(|i| i.get("components")?.get(CUSTOM));
+        assert_eq!(
+            own.unwrap().get(CLIPBOARD).unwrap().get(COPIED),
+            Some(&want)
+        );
+        let mut print = Nbt::compound([("components", placed)]);
+        filters(Block::Clipboard, &mut print, &as_is);
+        schematic_java::adopt(Block::Clipboard, &mut print);
+        assert!(!format!("{:?}", print.get("ClipboardItem")).contains(COPIED));
+    }
+
+    #[test]
+    fn a_carried_stack_is_read_once_and_keeps_what_isn_t_read() {
+        let deny = || ("create:filter_items_blacklist", Nbt::Byte(1));
+        let other = || ("create:of_an_addon", text("kept"));
+        let own = || (CUSTOM, Nbt::compound([deny()]));
+        let slot = |more| {
+            let inside = Nbt::compound([("id", text("create:filter")), ("components", more)]);
+            Nbt::compound([("slot", Nbt::Int(2)), ("item", inside)])
+        };
+        let boxed = |more| ("minecraft:container", Nbt::List(vec![slot(more)]));
+        let java = Nbt::compound([deny(), other(), boxed(Nbt::compound([deny()]))]);
+        let want = Nbt::compound([own(), other(), boxed(Nbt::compound([own()]))]);
+        assert_eq!(carried(&java, &as_is), Some(want.clone()));
+        assert_eq!(carried(&want, &as_is), None);
+        assert_eq!(carried(&text("no components"), &as_is), None);
+    }
+
+    #[test]
+    fn a_minecart_s_structure_stays_in_its_item() {
+        let blocks = Nbt::compound([("Blocks", Nbt::compound([("Palette", Nbt::Int(1))]))]);
+        let all = Nbt::compound([(mounted::DATA_KEY, blocks)]);
+        let cart = with(
+            stack("create:minecart_contraption", 1),
+            vec![("components", all.clone())],
+        );
+        let vault = vec![("Inventory", handler(20, vec![at(3, cart)]))];
+        let data = read_as(Block::ItemVault, vault);
+        let Some(Nbt::List(items)) = data.get("Items") else {
+            panic!("{data:?}")
+        };
+        assert_eq!(items[0].get("components"), Some(&all));
+    }
+
+    #[test]
+    fn a_network_keeps_its_owner_its_lock_and_what_is_promised() {
+        let promised = |id: &str, count| {
+            Nbt::compound([
+                ("ticks_existed", Nbt::Int(70)),
+                (
+                    "promised_stack",
+                    Nbt::compound([("item_stack", stack(id, 1)), ("count", count)]),
+                ),
+            ])
+        };
+        let link = Nbt::compound([
+            ("Pos", ints(&[1, 2, 3])),
+            ("Dim", text("minecraft:the_nether")),
+        ]);
+        let promises = vec![
+            promised("minecraft:diamond", Nbt::Int(640)),
+            promised("nomod:gone", Nbt::Int(3)),
+            promised("minecraft:diamond", text("many")),
+            Nbt::Int(7),
+        ];
+        let network = Nbt::compound([
+            ("Id", ints(&[1, 2, 3, 4])),
+            ("Promises", Nbt::compound([("List", Nbt::List(promises))])),
+            ("Links", Nbt::List(vec![link.clone()])),
+            ("Owner", ints(&[5, 6, 7, 8])),
+            ("Locked", Nbt::Byte(1)),
+        ]);
+        let bad = Nbt::compound([("Links", Nbt::Int(1))]);
+        let bare = Nbt::compound([("Id", ints(&[9])), ("Promises", Nbt::Int(1))]);
+        let saved = Nbt::List(vec![network, bad, Nbt::Byte(1), bare]);
+        let here = |item: Nbt, _| (item.get("id") != Some(&text("nomod:gone"))).then_some(item);
+        let read = networks(&Nbt::compound([("LogisticsNetworks", saved)]), &here);
+        let Some(Nbt::List(all)) = read.get("LogisticsNetworks") else {
+            panic!("{read:?}");
+        };
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].get("Id"), Some(&ints(&[1, 2, 3, 4])));
+        assert_eq!(all[0].get("Owner"), Some(&ints(&[5, 6, 7, 8])));
+        assert_eq!(all[0].get("Locked"), Some(&ints(&[1])));
+        assert_eq!(all[0].get("Links"), Some(&Nbt::List(vec![link])));
+        let Some(Nbt::List(kept)) = all[0].get("Promises").and_then(|p| p.get("List")) else {
+            panic!("{all:?}");
+        };
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].get("ticks_existed"), Some(&ints(&[70])));
+        let stack = kept[0].get("promised_stack").unwrap();
+        assert_eq!(stack.get("count"), Some(&ints(&[640])));
+        assert_eq!(all[1].get("Locked"), None);
+        for data in [
+            Nbt::Int(1),
+            Nbt::compound([("LogisticsNetworks", Nbt::Int(1))]),
+        ] {
+            let none = Nbt::compound([("LogisticsNetworks", Nbt::List(vec![]))]);
+            assert_eq!(networks(&data, &here), none);
+        }
+    }
+
+    #[test]
     fn a_print_reads_no_contents() {
         let diamonds = || stack("minecraft:diamond", 5);
         let data = || {
@@ -2559,6 +3199,14 @@ mod tests {
             "AddressFilter",
             "InteractionPoints",
             "Lid",
+            "LaunchedItems",
+            "EarlyTarget",
+            "EarlyTargetPos",
+            "GroupedItems",
+            "Targets",
+            "FlyingBlocks",
+            "Options",
+            "components",
         ];
         for value in &odd {
             for block in Block::ALL {

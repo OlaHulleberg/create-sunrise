@@ -2472,6 +2472,7 @@ fn rider_turn(host: &mut dyn ServerHost, rider: EntityRef) {
         return;
     }
     let Some(on) = payload(lv.host, rider) else {
+        colliders::not_handed_over(lv.host, CONTRAPTION, rider);
         rider.remove(lv.host, RemovalReason::Discarded);
         return;
     };
@@ -3079,6 +3080,20 @@ fn item_contraption(stack: &ItemStack) -> Option<Compound> {
     }
 }
 
+/// Whether Create for Java's structure is in `stack`, in its component or, before the game had
+/// those, its tag.
+fn holds_javas_contraption(stack: &ItemStack) -> bool {
+    let Some(components) = stack.components() else {
+        return false;
+    };
+    let components = components.as_nbt();
+    components.contains_key(&mounted::DATA_KEY.into())
+        || matches!(
+            components.get(&"minecraft:custom_data".into()),
+            Some(Tag::Compound(c)) if c.contains_key(&"Contraption".into())
+        )
+}
+
 /// `MinecartContraptionItem.useOn`: on a rail, a cart of the item's kind with its contraption,
 /// facing the player's way; elsewhere nothing (`FAIL`).
 struct ContraptionItem;
@@ -3219,6 +3234,13 @@ fn place_item_cart(
         Some(c) => Some(contraption_of(&*lv.host, &c, |name| {
             super::car_of_text(&*lv.host, name)
         })?),
+        None if holds_javas_contraption(stack) => {
+            log::warn!(
+                "create: a minecart's structure of Create for Java can't be placed yet; its item keeps \
+                 all it holds"
+            );
+            return None;
+        }
         None => None,
     };
     let yaw = mounted::y_rot(facing);
@@ -8194,6 +8216,30 @@ mod tests {
                     let new = cart_log::entry(placed.cart.uuid).unwrap();
                     assert_eq!((new.id, new.at), (on.change, (0, ASSEMBLER_POS)));
                     assert_eq!(new.carried, Some(saved_payload(s, &on)));
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_structure_of_java_s_stays_in_its_item() {
+        isolated_assembly(
+            "glue::trains::carts::tests::a_structure_of_java_s_stays_in_its_item",
+            || {
+                riding(STONE, |s, nc, rider| {
+                    let (item, _) = in_a_chest(s, &nc, rider);
+                    let blocks = || Tag::compound([("Blocks", Tag::Byte(1))]);
+                    let tag = Tag::compound([("Contraption", blocks())]);
+                    for (key, data) in [
+                        (mounted::DATA_KEY, blocks()),
+                        ("minecraft:custom_data", tag),
+                    ] {
+                        let mut java = item.clone();
+                        java.set_components(Compound::from([(key.into(), data)]))
+                            .unwrap();
+                        let at = [4.5, 64.0, 0.5];
+                        assert!(place_item_cart(&mut s.level(), &java, at, Dir::East).is_none());
+                    }
                 });
             },
         );
