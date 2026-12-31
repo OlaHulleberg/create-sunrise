@@ -85,6 +85,7 @@ pub(crate) mod conductor;
 pub(super) mod controls;
 mod coupling_draw;
 pub mod curve_pick;
+pub(crate) mod curve_sections;
 pub(crate) mod doors;
 mod encoded;
 pub(crate) mod fuel;

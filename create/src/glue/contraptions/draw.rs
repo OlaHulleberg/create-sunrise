@@ -4380,6 +4380,7 @@ mod carried_draw_tests {
         TestServer,
         except(
             client_input,
+            client_render,
             client_text,
             client_view,
             config,
@@ -4388,7 +4389,8 @@ mod carried_draw_tests {
             item_particles,
             menus,
             payloads,
-            screens
+            screens,
+            services
         )
     );
     impl ClientHost for TestServer {
