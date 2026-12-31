@@ -444,6 +444,8 @@ pub(in crate::glue) struct TestServer {
     pub(super) carts_in: Option<DimensionKey>,
     /// What the Nether finds by this UUID, besides the carts.
     pub(super) in_nether: Option<(u128, EntityRef)>,
+    /// What a chest minecart itself holds.
+    pub(super) own_items: Option<(EntityRef, Vec<Option<ItemStack>>)>,
     /// The portal cooldowns that were set.
     pub(super) portal_waits: Vec<(EntityRef, i32)>,
     /// The fuel carts were given.
@@ -759,6 +761,7 @@ impl TestServer {
             not_ticking: HashSet::new(),
             carts_in: None,
             in_nether: None,
+            own_items: None,
             refuse_persistent: false,
             crafting: None,
             parked: false,
@@ -3853,9 +3856,9 @@ impl ItemsBackend for TestServer {
         Some(stack.clone())
     }
 
-    /// The fake level's entities are plain minecarts: no inventory of their own.
     fn entity_container_size(&self, entity: u32) -> Option<usize> {
-        ItemsBackend::entity_container_size(&self.fake, entity)
+        let items = self.own_items.as_ref().filter(|(e, _)| e.id() == entity);
+        items.map(|(_, items)| items.len())
     }
 
     fn entity_equipment_size(&self, entity: u32) -> Option<usize> {
@@ -3865,6 +3868,34 @@ impl ItemsBackend for TestServer {
 
 /// An enchanted stack is spared, as if by Unbreaking every time.
 impl ItemsBackendMut for TestServer {
+    fn game_stack(
+        &mut self,
+        place: &crate::platform::ItemPlace,
+        read: &mut dyn for<'a> FnMut(ItemStackView<'a>),
+    ) -> Option<()> {
+        let crate::platform::ItemPlace::EntitySlot { slot, .. } = place else {
+            return self.fake.game_stack(place, read);
+        };
+        let held = self.own_items.as_ref()?.1.get(*slot)?;
+        read(ItemStackView::from_stack(held.as_ref()?));
+        Some(())
+    }
+
+    fn game_extract(
+        &mut self,
+        place: &crate::platform::ItemPlace,
+        resource: &crate::platform::ItemResource,
+        amount: u32,
+        tx: &TransactionContext,
+    ) -> Result<u32, StackWriteError> {
+        let crate::platform::ItemPlace::EntitySlot { slot, .. } = place else {
+            return self.fake.game_extract(place, resource, amount, tx);
+        };
+        let held = self.own_items.as_mut().and_then(|(_, i)| i.get_mut(*slot));
+        let whole = |s: &mut ItemStack| resource.matches(s) && s.count() == amount;
+        Ok(held.and_then(|s| s.take_if(whole)).map_or(0, |s| s.count()))
+    }
+
     /// Through the block's own rule of what goes where (`Container.canPlaceItem`): a basin's.
     fn container_insert(
         &mut self,

@@ -4070,7 +4070,30 @@ fn drop_copy(lv: &mut ServerLevel<'_>, uuid: u128, cart: EntityRef) {
         rider.stop_riding(lv.host);
         rider.remove(lv.host, RemovalReason::Discarded);
     }
+    take_own_items(lv.host, cart);
     cart.discard(lv.host);
+}
+
+/// Empties what `cart` itself holds: a chest minecart that is discarded drops it.
+fn take_own_items(host: &mut dyn ServerHost, cart: EntityRef) {
+    let Some(items) = cart.capability(host, &crate::platform::ENTITY_ITEMS, ()) else {
+        return;
+    };
+    let result = crate::platform::HostTransaction::transaction(host, |h, tx| {
+        for slot in 0..items.size(h) {
+            let Some(item) = items.resource(h, slot) else {
+                continue;
+            };
+            let amount = items.amount(h, slot);
+            items
+                .extract_at(h, tx, slot, &item, amount)
+                .map_err(|_| ())?;
+        }
+        Ok::<(), ()>(())
+    });
+    if let Err(e) = result {
+        crate::create_log!("[create] emptying the older copy of a cart: {e:?}");
+    }
 }
 
 /// The cart `uuid` and the structure on it are nowhere: the game wrote the place they left without
@@ -7328,7 +7351,7 @@ mod tests {
             "glue::trains::carts::tests::a_cart_in_the_files_of_two_levels_stays_in_the_one_written_last",
             || {
                 riding(STONE, |s, nc, rider| {
-                    s.nether = true;
+                    (s.nether, s.whole_transactions) = (true, true);
                     s.carts_in = Some(crate::platform::DimensionKey::OVERWORLD);
                     let nether = level_index("minecraft:the_nether").unwrap();
                     let there = Place::Entities(nether, [3, 4]);
@@ -7345,11 +7368,15 @@ mod tests {
                         assert!(s.removed.is_empty(), "the other may not have it");
                         assert_eq!(cart_log::unread(), [nc.uuid]);
                         s.in_nether = Some((nc.uuid, copy));
+                        let own = vec![None, Some(s.stack(ITEM, 7))];
+                        s.own_items = Some((nc.entity, own));
                         cart_log::looked_at(there);
                         level_tick(&mut s.level());
                         assert_eq!(cart_log::unread(), [nc.uuid], "till there is one");
                         let gone = [rider, nc.entity].map(|e| (e, RemovalReason::Discarded));
                         assert_eq!(s.removed, if goes { &gone[..] } else { &[] });
+                        let (_, own) = s.own_items.take().unwrap();
+                        assert_eq!(own.iter().flatten().count(), usize::from(!goes));
                     }
                     assert!(CARTS.with_borrow(|c| c.known.is_empty()));
                     assert!(!stands(s) && s.dropped.is_empty() && s.summons.is_empty());
