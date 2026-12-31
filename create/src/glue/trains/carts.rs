@@ -960,6 +960,12 @@ struct State {
     /// blocks beside it.
     at_interface: HashMap<u128, (usize, [i32; 2])>,
     couplings: Couplings,
+    /// The carts that left a level, or whose rider did, not by unloading, and when: killed, or on
+    /// their way to another.
+    left_level: HashMap<u128, (Known, i64)>,
+    /// The carts that came into a level this tick, or of which an older copy goes: what leaves of
+    /// them wasn't killed.
+    lives_on: HashSet<u128>,
     /// The players who coupled carts for an item or got it back since the couplings were saved, and
     /// whose own data on disk doesn't say so.
     paying: HashSet<u128>,
@@ -1283,13 +1289,17 @@ impl Subsystem for Carts {
         host: &mut dyn ServerHost,
         event: &mut crate::platform::EntityLeaveLevelEvent<'_>,
     ) {
-        if !event.kind.ends_with("minecart") {
+        let rider = event.kind == CONTRAPTION;
+        if !rider && !event.kind.ends_with("minecart") {
             return;
         }
         let Some(mut lv) = ServerLevel::new(host, event.dimension) else {
             return;
         };
-        cart_left(&mut lv, event.entity);
+        note_left(&lv, event.entity);
+        if !rider {
+            cart_left(&mut lv, event.entity);
+        }
     }
 
     /// A column left the level: its carts are no longer followed until admission. It is written with
@@ -2516,6 +2526,7 @@ fn drop_stale(host: &mut dyn ServerHost, rider: EntityRef, on: &OnCart) -> bool 
     let Some(with_cart) = cart_log::is_stale(on.cart, on.change) else {
         return false;
     };
+    CARTS.with_borrow_mut(|c| c.lives_on.insert(on.cart));
     let cart = rider.vehicle(&*host).filter(|_| with_cart);
     rider.stop_riding(host);
     rider.remove(host, RemovalReason::Discarded);
@@ -3755,6 +3766,7 @@ fn place_cart(lv: &mut ServerLevel<'_>, rider: EntityRef, nc: &Cart, on: &OnCart
 /// length.
 fn level_tick(lv: &mut ServerLevel<'_>) {
     CARTS.with_borrow_mut(|c| c.leaving.clear());
+    killed_in_log(lv);
     keep_through(lv);
     carts_came(lv);
     name_moves(lv);
@@ -3867,11 +3879,11 @@ fn carts_with_structure(goes: impl Fn(&Known) -> bool) -> Vec<(u128, Known)> {
 
 /// The game is about to write the carts that `goes` says: where, for the log.
 fn carts_written(host: &mut dyn ServerHost, goes: impl Fn(&Known) -> bool) {
-    for (uuid, k) in carts_with_structure(goes) {
+    for (uuid, k) in carts_with_structure(&goes) {
         let pos = k.entity.position(host).unwrap_or(k.pos);
         cart_log::is_at(uuid, Place::Entities(k.dim, chunk_of(pos)));
     }
-    whole_now(host, true, |_| true);
+    whole_now(host, true, goes);
 }
 
 /// The carts the log has whole that `which` says are in it as they are now: `all` of each, or only
@@ -4393,6 +4405,8 @@ fn can_add_motion(nc: &Cart, stalled: bool) -> bool {
 /// A cart came into a level.
 fn cart_joined(dim: usize, uuid: u128, entity: EntityRef, pos: [f64; 3]) {
     CARTS.with_borrow_mut(|c| {
+        c.left_level.remove(&uuid);
+        c.lives_on.insert(uuid);
         if c.parted.remove(&uuid).is_some() {
             c.arrived.push((dim, entity, coupling::THROUGH_PORTAL));
         }
@@ -4431,10 +4445,66 @@ fn cart_left(lv: &mut ServerLevel<'_>, entity: u32) {
     if kept || !lv.is_loaded(pos.map(|v| v.floor() as i32)) {
         CARTS.with_borrow_mut(|c| {
             c.known.remove(&uuid);
+            c.left_level.remove(&uuid);
         });
         return;
     }
     killed_cart(lv, uuid, pos);
+}
+
+/// The cart or rider `entity` left level `lv`.
+fn note_left(lv: &ServerLevel<'_>, entity: u32) {
+    let now = lv.game_time();
+    CARTS.with_borrow_mut(|c| {
+        let is = |k: &Known| k.entity.id() == entity || k.rider.is_some_and(|r| r.id() == entity);
+        let mut all = c.known.iter().chain(&c.resting);
+        if let Some((uuid, k)) = all.find(|(_, k)| k.dim == lv.dim && is(k))
+            && !c.lives_on.contains(uuid)
+            && lv.is_loaded(k.pos.map(|v| v.floor() as i32))
+        {
+            c.left_level.insert(*uuid, (*k, now));
+        }
+    });
+}
+
+/// How many ticks after it left a level a cart that is in none counts as killed.
+const IS_GONE: i64 = 2;
+
+/// The log lets go of the carts that were killed, and of those whose structure alone was. A cart
+/// that is in a level again, or in none and still there, is on its way.
+fn killed_in_log(lv: &mut ServerLevel<'_>) {
+    let (Some(keys), dim, now) = (keys(), lv.dim, lv.game_time()) else {
+        return;
+    };
+    let left: Vec<_> = CARTS.with_borrow_mut(|c| {
+        c.lives_on.clear();
+        let due = |_: &u128, (k, at): &mut (Known, i64)| k.dim == dim && now - *at >= IS_GONE;
+        c.left_level.extract_if(due).collect()
+    });
+    let mut all_there = true;
+    for (uuid, (k, _)) in left {
+        let levels = (0..).map_while(level_id);
+        let mut levels = levels.filter_map(|id| lv.host.level(&id));
+        let cart = levels.find_map(|l| {
+            let cart = l.entity_by_uuid(&*lv.host, EntityUuid(uuid))?;
+            Some((l, cart))
+        });
+        let killed = match cart {
+            Some((level, cart)) => level == lv.level && structure_on(lv.host, cart).is_none(),
+            None => {
+                let exists = keys.payload.has(lv.host, Holder::Entity(k.entity.id()));
+                lv.is_loaded(k.pos.map(|v| v.floor() as i32)) && exists.is_err()
+            }
+        };
+        if killed {
+            cart_log::killed(uuid);
+            all_there = false;
+        }
+    }
+    // The place it was saved at may have been written without it already.
+    if !all_there {
+        cart_log::file_first();
+    }
 }
 
 /// A player logs out: the cart they ride, if any, leaves the level with them, not broken.
@@ -7371,6 +7441,116 @@ mod tests {
                     assert!(!stands(s) && cart_log::unread().is_empty());
                     level_tick(&mut s.level());
                     assert_eq!(s.summons.len(), 1, "once");
+                });
+            },
+        );
+    }
+
+    /// A cart that was killed, or whose structure was, stays gone after a crash. One that is only on
+    /// its way, or left with its player, is in the log still.
+    #[test]
+    fn a_killed_cart_is_not_made_again_from_the_log() {
+        isolated_assembly(
+            "glue::trains::carts::tests::a_killed_cart_is_not_made_again_from_the_log",
+            || {
+                riding(STONE, |s, nc, rider| {
+                    use super::super::test_server::GONE;
+                    use crate::glue::contraptions::log;
+                    log::world_opened(s);
+                    follow_rider(&nc, rider, nc.pos);
+                    Carts.world_save_start(&mut s.level());
+                    log::world_saved(true);
+                    let next = [90.5, 64.0, 0.5];
+                    s.carts[0].pos = next;
+                    follow_rider(&nc, rider, next);
+                    level_tick(&mut s.level());
+                    assert!(cart_log::has(nc.uuid), "it left the column that has it");
+                    let level = s.level().level;
+                    let gone = EntityRef::new(level.epoch(), GONE);
+                    let there = s.carts.clone();
+                    // The cart that left and its rider, as `entity_leave_level` names them.
+                    let left = |s: &mut TestServer, cart, on| {
+                        let k = Known {
+                            dim: 0,
+                            entity: cart,
+                            rider: Some(on),
+                            pos: next,
+                            prev: next,
+                        };
+                        CARTS.with_borrow_mut(|c| {
+                            c.known.insert(nc.uuid, k);
+                            c.leaving.clear();
+                        });
+                        s.saves_apart = true;
+                        note_left(&s.level(), GONE);
+                    };
+                    let kept = |s: &mut TestServer| {
+                        for _ in 0..=IS_GONE {
+                            s.game_time += 1;
+                            killed_in_log(&mut s.level());
+                        }
+                        s.saves_apart = false;
+                        cart_log::has(nc.uuid)
+                    };
+                    s.carts.clear();
+                    // With the player on it, who logs out.
+                    left(s, gone, rider);
+                    CARTS.with_borrow_mut(|c| c.leaving.insert(nc.uuid));
+                    cart_left(&mut s.level(), GONE);
+                    assert!(kept(s), "it comes back with its player");
+                    // Through a portal: it joins the other level.
+                    left(s, gone, rider);
+                    cart_joined(1, nc.uuid, gone, next);
+                    assert!(kept(s), "it is in the other level");
+                    // Its rider leaves only then.
+                    cart_joined(1, nc.uuid, gone, next);
+                    left(s, nc.entity, gone);
+                    assert!(kept(s), "it had come over");
+                    // As its column unloads.
+                    left(s, gone, rider);
+                    s.unloaded.insert([5, 0]);
+                    assert!(kept(s), "its column was unloaded");
+                    s.unloaded.clear();
+                    // Its structure alone.
+                    s.carts = there;
+                    let on = s.rider.take();
+                    left(s, nc.entity, gone);
+                    assert!(!kept(s), "its structure was killed");
+                    s.rider = on;
+                    killed(s);
+                    assert!(!cart_log::has(nc.uuid), "nor does the file have it");
+                });
+            },
+        );
+    }
+
+    /// A column that is written makes the log's file anew only for a cart in it.
+    #[test]
+    fn a_column_without_carts_leaves_the_file_of_those_under_way() {
+        isolated_assembly(
+            "glue::trains::carts::tests::a_column_without_carts_leaves_the_file_of_those_under_way",
+            || {
+                riding(STONE, |s, nc, rider| {
+                    crate::glue::contraptions::log::world_opened(s);
+                    follow_rider(&nc, rider, nc.pos);
+                    Carts.world_save_start(&mut s.level());
+                    crate::glue::contraptions::log::world_saved(true);
+                    let next = [90.5, 64.0, 0.5];
+                    s.carts[0].pos = next;
+                    follow_rider(&nc, rider, next);
+                    level_tick(&mut s.level());
+                    Carts.chunk_left_ticking(&mut s.level(), [0, 0]);
+                    let file = crate::glue::world_data::folder(s).unwrap();
+                    let file = file.join("structures.nbt");
+                    assert!(
+                        std::fs::remove_file(&file).is_ok(),
+                        "before its place is written"
+                    );
+                    s.carts[0].pos[0] += 1.0;
+                    Carts.chunk_left_ticking(&mut s.level(), [40, 0]);
+                    assert!(!file.exists());
+                    Carts.chunk_left_ticking(&mut s.level(), [5, 0]);
+                    assert!(file.exists(), "it is written in this one");
                 });
             },
         );

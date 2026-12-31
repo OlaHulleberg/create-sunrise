@@ -167,6 +167,16 @@ impl<R> CartLog<R> {
         }
     }
 
+    /// Cart `cart` or the structure on it was killed. Where it was stays known: one that comes back
+    /// after all has left that.
+    pub fn killed(&mut self, cart: u128) {
+        let lives = |on: &Entry<R>| on.carried.is_some() && !on.picked_up && !on.unread;
+        if self.entries.get(&cart).is_some_and(lives) {
+            self.entries.remove(&cart);
+            self.unfiled = true;
+        }
+    }
+
     pub fn entry(&self, cart: u128) -> Option<&Entry<R>> {
         self.entries.get(&cart)
     }
@@ -564,6 +574,22 @@ mod tests {
         log.changed(CART, Entry::new(6, AT, None));
         assert!(!log.has_left(CART, NEAR));
         assert_eq!(reopened(&log).compare(CART, false, |_| true), Found::Right);
+    }
+
+    #[test]
+    fn a_killed_cart_is_in_the_log_no_more_but_what_became_an_item_is() {
+        let mut log = CartLog::default();
+        log.is_at(CART, NEAR);
+        log.left(CART, 5, AT, ["cart", "barrel"]);
+        log.filed();
+        log.killed(CART);
+        assert!(log.is_empty() && log.is_unfiled() && log.has_left(CART, FAR));
+        log.changed(CART, picked_up(6));
+        log.killed(CART);
+        assert!(!log.is_empty());
+        let mut next = reopened(&log);
+        next.killed(CART);
+        assert!(!next.is_empty(), "not compared yet");
     }
 
     #[test]

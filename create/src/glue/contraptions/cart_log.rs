@@ -260,6 +260,14 @@ pub(crate) fn left(cart: u128, id: i64, at: (usize, [i32; 3]), whole: Compound, 
     with(|s| s.log.left(cart, id, at, [whole, carried]));
 }
 
+/// The cart `cart` or the structure on it was killed.
+pub(crate) fn killed(cart: u128) {
+    with(|s| {
+        s.log.killed(cart);
+        s.cargo.gone(cart);
+    });
+}
+
 /// The carts the log has whole.
 pub(crate) fn travelling() -> Vec<u128> {
     with(|s| s.log.travelling().collect())
@@ -313,9 +321,9 @@ pub(crate) fn moved(
 ) {
     let with_columns = columns.iter().map(|c| (dim, *c)).collect();
     let now = Held::new(since, with_columns, Cargo(now));
-    with(|s| s.cargo.moved(cart, (was.0, || Cargo(was.1())), now));
-    for c in columns {
-        log::names(dim, *c, since);
+    let named = with(|s| s.cargo.moved(cart, (was.0, || Cargo(was.1())), now));
+    for (at, c) in named {
+        log::names(at, c, since);
     }
 }
 

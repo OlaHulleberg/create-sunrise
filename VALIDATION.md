@@ -38,7 +38,18 @@ deployer's, and six more random rounds, were played again on the last build, wit
   Of 20,000 random lines with restarts nine broke a part before and one does now. `tools/create-fuzz` allows eight of its nine cases by name; the ninth needs no allowance.
   The Java side wasn't run: the engine of before #1483 stood in for it on those nine.
 
+**In review** three faults were found and are fixed here, each played before and after with main beside it:
+
+- A machine that rode off and was killed (`/kill`, its structure alone, the void) came back after a crash. It stays gone, both modes.
+- With carts under way, each chunk column a player left behind had the log written anew: 200 carts, a player flying 40 s on the server, longest tick 3.7 s (main 87 and 113 ms).
+  Now 200 and 148 ms, the log written once.
+- With interfaces in two columns taking turns the log grew with every move: 280 s without a save and 24 full barrels made one save of 3.0 s (main 0.15). Now 0.2 s.
+
+Survival, both modes: 20 quits and joins with a cart trading and two under way, 5 blocks and 33 items each time. An older, cut, senseless or deleted `structures.nbt` gives nothing twice
+and takes nothing. Random kills with the fixes, 28 rounds: 82 of 84 machines right; one was an item in two files as above, one there twice after a trip to the Nether.
+
 Not played: two players at one cart, addons' stores, a real power cut (the game was killed, the machine wasn't).
+
 ## Leftovers of addon edge points (branch `fix/edge-point-leftovers`, #1238), in game on Dev `814d486`
 
 Played with a throwaway addon (not committed): a directional point that answers `None` while its `on` property is `false`, beside one

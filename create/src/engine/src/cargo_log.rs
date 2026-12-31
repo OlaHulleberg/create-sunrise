@@ -73,19 +73,33 @@ impl<R> Default for CargoLog<R> {
 
 impl<R: Contents> CargoLog<R> {
     /// Move `since` with the columns `with` left `now` on cart `cart`, which held `before` since
-    /// move `was`.
-    pub fn moved(&mut self, cart: u128, was: (i64, impl FnOnce() -> R), now: State<R>) {
+    /// move `was`. The columns that are to name it: those of the moves it covers too, as columns that
+    /// take turns would add a state with every move.
+    pub fn moved(
+        &mut self,
+        cart: u128,
+        was: (i64, impl FnOnce() -> R),
+        mut now: State<R>,
+    ) -> BTreeSet<Column> {
         self.unfiled = true;
         let cargo = self.carts.entry(cart).or_insert_with(|| Cargo {
             states: vec![State::new(was.0, BTreeSet::new(), was.1())],
             unread: false,
             unmet: false,
         });
-        match cargo.states[1..].last_mut() {
-            // No file names the move before it.
-            Some(last) if !last.written && last.with == now.with => *last = now,
-            _ => cargo.states.push(now),
+        // The moves no file names.
+        let open = |s: &State<R>| !s.written && s.with.is_empty() == now.with.is_empty();
+        let named = cargo.states[1..].iter().rposition(|s| !open(s));
+        let from = named.map_or(1, |i| i + 2);
+        let again = |s: &State<R>| s.with == now.with || !s.with.is_disjoint(&now.with);
+        if let Some(i) = cargo.states[from..].iter().position(again) {
+            for covered in cargo.states.drain(from + i..) {
+                now.with.extend(covered.with);
+            }
         }
+        let with = now.with.clone();
+        cargo.states.push(now);
+        with
     }
 
     /// Column `column` is about to be written. Whether the log has to be on disk first.
@@ -310,6 +324,30 @@ mod tests {
         let mut both = CargoLog::default();
         moved(&mut both, 5, &[A, B], &[8, 0], &[0, 40]);
         assert_eq!(opened(&both, &[(A, 5), (B, 0)], 0, &[8, 0]), [0, 0]);
+    }
+
+    #[test]
+    fn columns_that_take_turns_name_the_last_move_and_add_no_states() {
+        let mut log = CargoLog::default();
+        let mut names = BTreeMap::new();
+        for since in 1..=3000 {
+            let at = if since % 2 == 0 { A } else { B };
+            let state = State::new(since, BTreeSet::from([at]), vec![3000 - since, since]);
+            let with = log.moved(CART, (0, || vec![3000, 0]), state);
+            names.extend(with.into_iter().map(|c| (c, since)));
+        }
+        assert!(log.carts().next().unwrap().1.len() <= 3);
+        let has = [names[&A], names[&B]];
+        let holds = |a, b| opened(&log, &[(A, a), (B, b)], 3000, &[0, 3000]);
+        assert_eq!(holds(has[0], has[1]), [0, 3000]);
+        assert_eq!(holds(0, 0), [3000, 0]);
+        assert_eq!(holds(has[0], 0), [0, 0]);
+        log.column_written(A);
+        moved(&mut log, 3001, &[A], &[0, 3000], &[7, 7]);
+        assert!(
+            log.carts().next().unwrap().1.len() <= 4,
+            "A names the one before"
+        );
     }
 
     #[test]
