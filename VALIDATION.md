@@ -66,6 +66,38 @@ One is a gap that stays: an interface emptied a cart, the cart was taken apart, 
 
 Not played: two players at one cart, addons' stores, three interfaces or a deployer beside them in one kill, a real power cut (the game was killed, the machine wasn't).
 
+## Riders on what goes up and sideways (branch `fix/riding-r1`), in game on Dev `814d486`
+
+Who comes onto a floor that rises gets its speed, as in Create; the port carried them up with it as well, so they left it and landed blocks away. The next carriage of
+a train did the same to who was over the gap between two. Survival, 20 health; "server" is a dedicated server with a joined client; main ran the same scripts.
+
+| | main | now |
+| --- | --- | --- |
+| Standing in the open cabin of a wheel, 8 blocks out, server: 16 rpm | on it, moved 1.3 blocks | not moved |
+| 32 rpm, server and single player | thrown 15 blocks up, both | not moved, both |
+| 64 rpm, server and single player | thrown 30 to 40 blocks up, 3 of 3 | not moved, 3 of 3 |
+| 65 rpm; 128 rpm, server | not moved; thrown off | not moved; thrown off |
+| Walking to and fro near a carriage's end up a slope, server, 18 walks | 8 slid 2.5 to 10 blocks, one of them off the train | none slid |
+| The same with 100 ms of delay, 9 walks | not run | none slid |
+| Two players close together on a carriage, 150 ms, up and down | within 0.13 blocks, 16 of 16 | the same, 8 of 8 |
+| Jumping on a wheel (2 to 8 rpm), bearing, piston, gantry, pulley and elevator (4 to 256 rpm) | as Create's own collider on the same poses | the same, elevator not run |
+| Holding the jump key; sprint-jumping (height and time in the air) | not compared | as Create's |
+| Sneaking along on a wheel, piston and gantry, standing on all of those | on it | the same |
+| Elevator at 256 rpm, server at 6 to 8 ticks a second, 8 rides | on it, 20 health | the same |
+| Elevator and gantry at 256 rpm, `/tick rate` 10 and 40, 16 rides | on it, 20 health | the same; at 40 the ride surges twice a second |
+| Vertical gantry at 256 rpm, the client frozen 0.5 to 2 s now and then, 10 rides | on it | on it |
+| The same frozen 1 to 5 s, 8 rides up | not run | 4 on it, 4 kicked for floating (`API_GAPS.md`), none hung in the air |
+| A sliding door on an elevator, server at 6 to 8 ticks a second, 6 rides | not run | shut on the way, open at the floor |
+| `/tick sprint` 200 on an elevator | kicked for floating | kicked for floating (`API_GAPS.md`) |
+
+- **A jump** takes nobody along: a wheel at 2 rpm goes 0.2 to 0.7 blocks away under each jump, a piston at 64 rpm 1.25, just as in `ContraptionCollider.collideEntities`. Create's
+  collider was compiled from its Java and run on the poses logged in game. Down faster than 0.316 blocks a tick a jump is taken back
+  (`saveClientPlayerFromClipping`).
+- **A gap of a block between two carriages on a slope:** who stops over it falls in, as on a train that stands there.
+- **Tests:** five new or changed ones; each fails without its part of the fix.
+
+Not played: mobs and items (nothing of theirs changed), seats, a train in single player, a train through a portal, a real network.
+
 ## Several settings on one block, also a hinge (branch `feat/api-several-settings`), in game on Dev `814d486`
 
 An addon block can have several value boxes, each with its own data key, and a hinge can have them too. Played with a throwaway addon (not
