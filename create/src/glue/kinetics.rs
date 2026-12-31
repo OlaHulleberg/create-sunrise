@@ -276,6 +276,7 @@ fn own_types(lv: &mut ServerLevel<'_>) {
             let own = super::schematics::from_java(&*lv.host, block, &data);
             let mut data = own.unwrap_or(data);
             data.insert(super::entity_data::MARKER.into(), Tag::Byte(1));
+            spill(lv, pos, &mut data);
             super::entity_data::merged(lv, pos, block, &data);
             let _ = entity.replace_data(&mut *lv.host, data.clone());
             claim_slots(lv, pos, &data);
@@ -3503,6 +3504,119 @@ mod saved_state_tests {
         assert!(holds_javas(Block::Schematicannon, &java));
         let own = Compound::from([("Schematicannon".into(), Tag::List(vec![]))]);
         assert!(!holds_javas(Block::Schematicannon, &own));
+    }
+
+    #[test]
+    fn a_cannon_s_shot_without_its_block_here_comes_back_as_its_item() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+        use crate::platform::__private::{block_entity_type_key, resolve_block_entity_types};
+        use crate::platform::{Compound, Tag};
+
+        isolated_assembly(
+            "glue::kinetics::saved_state_tests::a_cannon_s_shot_without_its_block_here_comes_back_as_its_item",
+            || {
+                const CANNON: &str = "create:schematicannon";
+                const DEPOT: &str = "create:depot[waterlogged=false]";
+                let states = [(CANNON, 0), (DEPOT, 0)];
+                let (mut s, world) = TestServer::with_create(&states, &["minecraft:diamond"]);
+                s.saves_apart = true;
+                resolve_block_entity_types([CANNON], |_| Some(())).unwrap();
+                let kind = block_entity_type_key(CANNON).unwrap();
+                let stack = |count| {
+                    let id = ("id", Tag::String("minecraft:diamond".into()));
+                    Tag::compound([id, ("count", Tag::Int(count))])
+                };
+                let shot = |name: &str, count| {
+                    let props = [("waterlogged", "false"), ("shape", "bent")];
+                    let props = props.map(|(k, v)| (k, Tag::String(v.into())));
+                    let state = [
+                        ("Name", Tag::String(name.into())),
+                        ("Properties", Tag::compound(props)),
+                    ];
+                    Tag::compound([
+                        ("BlockState", Tag::compound(state)),
+                        ("Stack", stack(count)),
+                        ("Target", Tag::IntArray(vec![5, 71, 6])),
+                        ("TicksLeft", Tag::Int(12)),
+                        ("TotalTicks", Tag::Int(40)),
+                    ])
+                };
+                let flying = vec![shot("create:depot", 1), shot("made:gone", 7)];
+                let options = Tag::compound([("replace_mode", Tag::Int(3))]);
+                let data = Compound::from([
+                    ("Options".into(), options),
+                    ("FlyingBlocks".into(), Tag::List(flying)),
+                ]);
+                let at = [0, 64, 0];
+                s.with_entity(at, CANNON, kind, data.clone());
+                with_test_world(world, || {
+                    crate::glue::world::note_level(s.level().level, 0);
+                    crate::glue::told::tests::load(&s, at, kind, &data);
+                    super::own_types(&mut s.level());
+                    super::own_types(&mut s.level());
+                    let dropped: Vec<_> = (s.summons.iter())
+                        .map(|(_, _, nbt)| nbt.get(&"Item".into()).cloned())
+                        .collect();
+                    assert_eq!(dropped, [Some(stack(7))], "once");
+                    let own = &s.entity_data[&at];
+                    let left = create_engine::java_contents::SPILL;
+                    assert!(!own.contains_key(&left.into()), "{own:?}");
+                    let Some(Tag::List(cannons)) = own.get(&"Schematicannon".into()) else {
+                        panic!("{own:?}");
+                    };
+                    let Tag::Compound(cannon) = &cannons[0] else {
+                        panic!("{own:?}");
+                    };
+                    let Some(Tag::List(flying)) = cannon.get(&"FlyingBlocks".into()) else {
+                        panic!("{own:?}");
+                    };
+                    assert_eq!(flying.len(), 1);
+                    let Tag::Compound(shot) = &flying[0] else {
+                        panic!("{own:?}");
+                    };
+                    let state = shot.get(&"BlockState".into());
+                    assert_eq!(state, Some(&Tag::String(DEPOT.into())));
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn what_a_block_of_the_port_s_still_has_of_java_s_is_not_read_again() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+        use crate::platform::__private::{block_entity_type_key, resolve_block_entity_types};
+        use crate::platform::{Compound, Tag};
+
+        isolated_assembly(
+            "glue::kinetics::saved_state_tests::what_a_block_of_the_port_s_still_has_of_java_s_is_not_read_again",
+            || {
+                const CANNON: &str = "create:schematicannon";
+                let (mut s, world) = TestServer::with_create(&[(CANNON, 0)], &[]);
+                resolve_block_entity_types([CANNON], |_| Some(())).unwrap();
+                let kind = block_entity_type_key(CANNON).unwrap();
+                let shot = Tag::compound([("Target", Tag::IntArray(vec![5, 71, 6]))]);
+                let java = Compound::from([
+                    (
+                        "Options".into(),
+                        Tag::compound([("replace_mode", Tag::Int(3))]),
+                    ),
+                    ("FlyingBlocks".into(), Tag::List(vec![shot])),
+                ]);
+                let mut own = java.clone();
+                own.insert(crate::glue::entity_data::MARKER.into(), Tag::Byte(1));
+                let at = [0, 64, 0];
+                s.with_entity(at, CANNON, kind, java.clone());
+                with_test_world(world, || {
+                    crate::glue::world::note_level(s.level().level, 0);
+                    crate::glue::told::tests::load(&s, at, kind, &own);
+                    assert!(!super::is_unmarked(0, at));
+                    crate::glue::told::tests::load(&s, at, kind, &java);
+                    assert!(super::is_unmarked(0, at));
+                });
+            },
+        );
     }
 
     #[test]

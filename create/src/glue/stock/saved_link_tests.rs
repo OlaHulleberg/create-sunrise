@@ -20,6 +20,10 @@ const NEW: Network = 9;
 const POS: [i32; 3] = [4, 64, 4];
 
 fn in_world(test: &str, run: impl FnOnce(&mut TestServer)) {
+    fn register(r: &mut dyn Registrar) {
+        register_kinetics(r);
+        NETWORKS.register(r);
+    }
     isolated_assembly(&format!("glue::stock::saved_link_tests::{test}"), || {
         let extra = [
             (LINK, 0),
@@ -30,7 +34,7 @@ fn in_world(test: &str, run: impl FnOnce(&mut TestServer)) {
             (PACKAGER, 0),
             (LINKED, 1),
         ];
-        let (mut s, world) = TestServer::with_extra_states(&[], &extra, register_kinetics);
+        let (mut s, world) = TestServer::with_extra_states(&[], &extra, register);
         with_test_world(world, || {
             note_level(s.level().level, 0);
             run(&mut s);
@@ -1119,5 +1123,62 @@ fn a_gauge_keeps_what_the_game_does_not_know() {
         gauge::set_filter(&mut s.level(), (POS, 1), None);
         assert_eq!(field(s, "Filter"), None);
         assert!(matches!(field(s, "Craft"), Some(Tag::List(l)) if l[0] == gone));
+    });
+}
+
+#[test]
+fn the_networks_of_a_world_of_java_s_are_read_once() {
+    in_world("the_networks_of_a_world_of_java_s_are_read_once", |s| {
+        const OWNER: u128 = 3;
+        let java = |locked| {
+            let link = Tag::compound([("Pos", Tag::IntArray(POS.to_vec()))]);
+            let network = Tag::compound([
+                ("Id", uuid_tag(NET)),
+                ("Links", Tag::List(vec![link])),
+                ("Owner", uuid_tag(OWNER)),
+                ("Locked", Tag::Byte(locked)),
+            ]);
+            let wrong = Tag::compound([
+                ("Id", Tag::String("a".into())),
+                ("Links", Tag::List(vec![Tag::Int(1)])),
+                ("Owner", Tag::Int(2)),
+                ("Promises", Tag::Byte(1)),
+            ]);
+            let all = vec![Tag::Compound(Compound::new()), wrong, network];
+            let data = Tag::compound([("LogisticsNetworks", Tag::List(all))]);
+            let root = [
+                ("data".into(), data),
+                ("DataVersion".into(), Tag::Int(3955)),
+            ];
+            crate::glue::world_data::tests::javas("", Compound::from(root))
+        };
+        let world = s.world.as_ref().unwrap().path().to_owned();
+        let own = world.join("sunrise-mod-data/create/logistics_networks.nbt");
+        let of = |net| OWNERS.with_borrow(|o| o.get(&net).map(|o| (o.owner, o.locked)));
+        let overworld = world.join("dimensions/minecraft/overworld");
+        for dir in [&world, &overworld] {
+            let file = dir.join("data").join("create_logistics.dat");
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, java(1)).unwrap();
+            assert!(level_load(&mut s.level()));
+            assert_eq!(of(NET), Some((Some(OWNER), true)));
+            assert_eq!(with(0, |n| n.unloaded.get(&NET).cloned()), Some(vec![POS]));
+            assert!(DIRTY.get(), "saved as the port's");
+            level_save(&mut s.level());
+            assert!(own.is_file());
+            // Read again, it is what the port saved, not Java's file.
+            std::fs::write(&file, java(0)).unwrap();
+            Stock.world_closed();
+            assert!(level_load(&mut s.level()));
+            assert_eq!(of(NET), Some((Some(OWNER), true)));
+            assert!(!DIRTY.get());
+            std::fs::remove_file(&own).unwrap();
+            std::fs::write(&file, b"damaged").unwrap();
+            Stock.world_closed();
+            assert!(level_load(&mut s.level()));
+            assert_eq!(of(NET), None);
+            std::fs::remove_file(&file).unwrap();
+            Stock.world_closed();
+        }
     });
 }

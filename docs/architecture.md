@@ -136,7 +136,8 @@ ambience), packages, stock, schematics, decor, copycats, items and equipment, ad
    (`create_engine::java_contents`), and the game brings each stack up to its own version. The port's own keys win. A
    cannon's print reads the filters alone. Data of the port's types with Java's ids (a toolbox) waits for the same tick
    (`kinetics::unmarked`), since a loading block entity has no server to bring stacks up with. A world of Create for Java
-   takes the same way.
+   takes the same way. Its logistics networks are read from its own file in the world's folder (`world_data::read_javas`), once, where the
+   port has none, and a stack's components as it comes into a player's inventory (`items::javas`).
    What a block entity holds as it comes is not written back to it: its speeds, its kinetic state and a belt segment's
    place in its chain are written only where they differ from what was read (`kinetics::CAME`,
    `CreateWorld::take_kinetic_changes`, `take_belt_records`). Data that a command gives it ends that knowledge

@@ -441,16 +441,21 @@ impl Subsystem for Colliders {
             && let Some(dim) = level_index(event.dimension)
         {
             let entity = event.subject;
-            let owner = carrying()
+            let saved = carrying()
                 .and_then(|key| {
                     key.get_existing(host, Holder::Entity(entity.id()), |value| value.copied())
                         .ok()
                 })
-                .flatten()
                 .flatten();
+            let owner = saved.flatten();
             let stray = match owner {
                 Some(owner) => LOADED.with_borrow_mut(|l| l.insert((dim, owner), entity)),
-                None => Some(entity),
+                None => {
+                    if saved.is_none() && event.kind != CARRIAGE {
+                        not_handed_over(host, event.kind, entity);
+                    }
+                    Some(entity)
+                }
             };
             if let Some(stray) = stray {
                 STRAYS.with_borrow_mut(|s| s.push((dim, stray)));
@@ -518,6 +523,17 @@ impl Subsystem for Colliders {
             contacts::set_seats(&mut *lv.host, carrier, seats);
         }
     }
+}
+
+/// Says that `entity`, of a `kind` Create for Java has too, came without anything of the port's: the
+/// game keeps no other data of such an entity, so the blocks Java's Create saved in it are gone.
+pub fn not_handed_over(host: &dyn ServerHost, kind: &str, entity: EntityRef) {
+    let at = entity.position(host).unwrap_or_default().map(f64::floor);
+    log::warn!(
+        "create: the moving structure ({kind}) at {at:?} was saved by Create for Java and can't be \
+         read here. It is gone from this world: take it apart in a copy of the world with Create \
+         for Java, then open that"
+    );
 }
 
 /// The carriers of level `dim`'s structures, by what clients draw each structure by.

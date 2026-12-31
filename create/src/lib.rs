@@ -433,6 +433,14 @@ impl Hooks for Create {
         glue::trains::send_coming(&mut lv);
     }
 
+    fn player_inventory_changed(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut crate::platform::PlayerInventoryChangedEvent<'_>,
+    ) {
+        glue::items::inventory_changed(&*host, event.player, event.stacks);
+    }
+
     fn player_logged_in(&self, host: &mut dyn ServerHost, event: &mut PlayerLoggedInEvent<'_>) {
         joined(host, event.player);
     }

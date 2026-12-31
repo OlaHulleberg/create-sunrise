@@ -325,8 +325,16 @@ impl PaletteState {
         }
     }
 
+    pub fn properties(&self) -> &BTreeMap<String, String> {
+        &self.properties
+    }
+
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    pub(crate) fn property(&self, key: &str) -> Option<&str> {
+        self.properties.get(key).map(String::as_str)
     }
 
     /// `name[key=value,...]`.
