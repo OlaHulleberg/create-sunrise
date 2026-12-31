@@ -972,6 +972,11 @@ impl Body {
         self.position = add(self.position, by);
         self.bounds = [0, 1, 2, 3, 4, 5].map(|i| self.bounds[i] + by[i % 3]);
     }
+
+    /// Whether it gets faster on its way up, which no floor made it do.
+    fn levitates(&self) -> bool {
+        self.velocity[1] > self.moved[1].max(0.0)
+    }
 }
 
 /// What the structure does to the body this tick.
@@ -1360,7 +1365,8 @@ pub fn take_along(
     } else {
         step[1].max(given) + SLOWS
     };
-    let rose = !hopped && rise > 0.0 && rise <= most;
+    let levitates = sideways && body.levitates();
+    let rose = !hopped && !levitates && rise > 0.0 && rise <= most;
     if rose {
         body.shift([0.0, -rise, 0.0]);
     }
@@ -1406,7 +1412,7 @@ pub fn take_along(
 /// of its own and along its ladder. A train that goes would keep the gap under them. Off its side or
 /// its last end, and off anything else, they fall. Who stops over the gap goes along as well: a train
 /// going uphill would throw them back over its floor. `given` is the speed up the last tick left them
-/// with ([`take_along`]): who rises by more jumped.
+/// with ([`take_along`]): who rises by more jumped, who gets faster levitates.
 pub fn take_over(
     s: &Structure<'_>,
     body: &mut Body,
@@ -1416,7 +1422,8 @@ pub fn take_over(
     train: Option<&[Structure<'_>]>,
     sweep: &mut dyn FnMut(Aabb, V) -> V,
 ) -> bool {
-    let Some(train) = train.filter(|_| body.moved[1] <= given.max(0.0) + STILL) else {
+    let rises = body.moved[1] > given.max(0.0) + STILL || body.levitates();
+    let Some(train) = train.filter(|_| !rises) else {
         return false;
     };
     let mut way = Structure { before: left, ..*s }.contact_point_motion(body.position);
@@ -4010,8 +4017,9 @@ mod tests {
     type Pose = dyn Fn(f64) -> (V, [f64; 4]);
 
     /// Where in each tick a client's player is on a floor posed by `pose`, who comes onto it with
-    /// its speed (as after a jump) and presses jump once in tick `jump`, and whether they stand.
-    fn comes_onto(pose: &Pose, jump: Option<u32>) -> Vec<(V, bool)> {
+    /// its speed (as after a jump) and presses jump once in tick `jump` or is under a levitation of
+    /// `lifts` blocks a tick from tick 20 on, and whether they stand.
+    fn comes_onto(pose: &Pose, jump: Option<u32>, lifts: Option<f64>) -> Vec<(V, bool)> {
         let at = |t: u32| pose(f64::from(t));
         let floor = |t: u32| Structure {
             boxes: &WIDE,
@@ -4035,7 +4043,10 @@ mod tests {
             }
             b.moved = b.velocity;
             b.shift(b.moved);
-            b.velocity[1] = (b.velocity[1] - 0.08) * 0.98;
+            b.velocity[1] = match lifts {
+                Some(to) if t >= 20 => (b.velocity[1] + (to - b.velocity[1]) * 0.2) * 0.98,
+                _ => (b.velocity[1] - 0.08) * 0.98,
+            };
             let s = floor(t);
             let mut on = Stood {
                 left: at(t),
@@ -4088,7 +4099,7 @@ mod tests {
             floors.push((format!("train at {speed}"), Box::new(slope(speed))));
         }
         for (name, pose) in floors {
-            let way = comes_onto(&*pose, None);
+            let way = comes_onto(&*pose, None, None);
             let first = 1 + way.iter().position(|(_, on)| *on).unwrap();
             for (t, (at, on)) in way.iter().enumerate().skip(first) {
                 let slid = at[0] - way[first].0[0];
@@ -4108,7 +4119,7 @@ mod tests {
             (8.0, 48.0, 1.353, 0.387),
         ] {
             let pose = cabin(rpm, 8.0, turned - rpm * 6.0);
-            let way = comes_onto(&pose, Some(20));
+            let way = comes_onto(&pose, Some(20), None);
             let from = way[19].0;
             let lands = 21 + way[21..].iter().position(|(_, on)| *on).unwrap();
             let high = way[20..].iter().map(|(at, _)| at[1] - 0.5);
@@ -4116,6 +4127,16 @@ mod tests {
             let went = way[lands].0[0] - from[0];
             assert!((went - drift).abs() < 0.02, "{rpm} rpm: {went}");
             assert!((high - peak).abs() < 0.03, "{rpm} rpm: {high}");
+        }
+    }
+
+    #[test]
+    fn who_levitates_leaves_a_floor_that_goes_sideways() {
+        let goes = |up: f64| move |t: f64| ([0.3 * t, up * t, 0.0], [0.0, 0.0, 0.0, 1.0]);
+        for (up, lifts) in [(0.0, 0.05), (0.0, 0.25), (0.12, 0.25), (-0.12, 0.05)] {
+            let way = comes_onto(&goes(up), None, Some(lifts));
+            let (at, on) = way[59];
+            assert!(way[19].1 && !on && at[1] > 1.5, "{up} {lifts}: {at:?} {on}");
         }
     }
 
@@ -4514,11 +4535,16 @@ mod tests {
         };
         let from = stands([10.13, -0.21, 0.0], -23.53);
         let s = carriage(stands([9.43, -0.12, 0.0], -20.04));
-        let ahead = carriage(stands([0.0, 0.0, 0.0], 0.0));
-        let mut b = Walker::at([8.655, 1.958, 0.0]).body;
-        b.moved = [-0.1, 0.2, 0.0];
-        let took = take_over(&s, &mut b, from, false, 0.2, Some(&[ahead]), &mut |_, d| d);
-        assert!(took && b.position[0] < 8.0, "{:?}", b.position);
+        let takes = |up: f64| {
+            let mut b = Walker::at([8.655, 1.958, 0.0]).body;
+            (b.moved, b.velocity[1]) = ([-0.1, 0.2, 0.0], up);
+            let train = [carriage(stands([0.0, 0.0, 0.0], 0.0))];
+            let took = take_over(&s, &mut b, from, false, 0.2, Some(&train), &mut |_, d| d);
+            took.then_some(b.position)
+        };
+        let there = takes(-0.0784).expect("is over the gap");
+        assert!(there[0] < 8.0, "{there:?}");
+        assert_eq!(takes(0.21), None, "levitates");
     }
 
     #[test]

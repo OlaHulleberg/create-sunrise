@@ -94,9 +94,14 @@ a train did the same to who was over the gap between two. Survival, 20 health; "
   collider was compiled from its Java and run on the poses logged in game. Down faster than 0.316 blocks a tick a jump is taken back
   (`saveClientPlayerFromClipping`).
 - **A gap of a block between two carriages on a slope:** who stops over it falls in, as on a train that stands there.
-- **Tests:** five new or changed ones; each fails without its part of the fix.
+- **After review:** levitation lifts riders off a floor that goes sideways, as on main (gantry at 16 rpm: 2.5 blocks at level I, 13 at V, server and single player).
+  The reviewer's wheels held their riders at 8 to 64 rpm in both modes, on a fresh wheel at 128 rpm 2 of 2 on a server and 0 of 2 in single player; main threw riders
+  about 11 blocks up at 32 rpm, 30 to 32 at 64. Create's own collider doesn't hold a rider at 128 rpm either.
+- **More walkers fall into the gap:** near a carriage's end uphill 10 of the reviewer's 58 walks ended in the gap or off the train, 1 of 18 on main; 2 of 58 slid 3.5
+  blocks or more, 7 of 18 on main, where the next carriage pushed whoever was over the gap back along the floor.
+- **Tests:** seven new or changed ones; each fails without its part of the fix.
 
-Not played: mobs and items (nothing of theirs changed), seats, a train in single player, a train through a portal, a real network.
+Not played: mobs and items (nothing of theirs changed), seats, a train through a portal, slime, bubble columns, a real network.
 
 ## Several settings on one block, also a hinge (branch `feat/api-several-settings`), in game on Dev `814d486`
 

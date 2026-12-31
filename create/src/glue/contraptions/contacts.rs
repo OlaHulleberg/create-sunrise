@@ -660,7 +660,8 @@ thread_local! {
     /// Whether the player's own tick started where their server has them, not where the last one
     /// left them.
     static HOPPED: Cell<bool> = const { Cell::new(false) };
-    /// The client's: the speed up the last tick left its player with, or the vehicle they steer.
+    /// The client's: any speed up the last tick left its player with, or the vehicle they steer,
+    /// whoever gave it.
     static GIVEN: Cell<f64> = const { Cell::new(0.0) };
     /// The server's: the bodies touching each level's structures, or about to land on them,
     /// whose next fall is not counted (Create zeroes `fallDistance` on each tick of contact).
