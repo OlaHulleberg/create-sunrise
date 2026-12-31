@@ -48,7 +48,10 @@ pub(super) fn tick(lv: &ServerLevel<'_>) {
                 station: t.train.at_station.and_then(|p| r.stations.get(&p).cloned()),
                 destination: t.train.nav.as_ref().and_then(|n| {
                     Some((
-                        r.stations.get(&n.station)?.clone(),
+                        n.gone
+                            .as_ref()
+                            .or_else(|| r.stations.get(&n.station))?
+                            .clone(),
                         n.distance,
                         n.started_at,
                     ))

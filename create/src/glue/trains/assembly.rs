@@ -237,7 +237,7 @@ fn carriage_refused(lv: &ServerLevel<'_>, pos: [i32; 3], e: Exception, carriage:
     FAILURES.with_borrow_mut(|f| f.insert((dim, pos), failure));
 }
 
-fn clear_failure(dim: usize, pos: [i32; 3]) {
+pub(super) fn clear_failure(dim: usize, pos: [i32; 3]) {
     FAILURES.with_borrow_mut(|f| f.remove(&(dim, pos)));
 }
 
@@ -1331,6 +1331,27 @@ pub(super) mod tests {
             assert_eq!(s.glue_at_write, vec![Some(vec![apart]); 4]);
             assert_eq!(with_world(|w| w.dims[0].glue.clone()), Some(glue_standing));
             assert_eq!(s.blocks, standing);
+        });
+    }
+
+    #[test]
+    fn a_station_that_goes_takes_its_failure_with_it() {
+        let _state = AssemblyState::new();
+        let AssemblyFixture {
+            world,
+            server: mut s,
+            ..
+        } = assembly_fixture();
+        let station = TARGET.station;
+        with_test_world(world, || {
+            let run = |lv: &mut ServerLevel<'_>| {
+                crate::glue::Subsystem::idle_tick(&crate::glue::trains::railway::Trains, lv);
+            };
+            run(&mut s.level());
+            assert!(failure(0, station).is_some());
+            with_world(|w| w.railway.removed_stations.push(at(station)));
+            run(&mut s.level());
+            assert!(failure(0, station).is_none());
         });
     }
 

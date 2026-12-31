@@ -47,6 +47,16 @@ pub struct Nav {
     /// It stands where trains wait for a signal, red or green.
     pub at_signal: bool,
     pub ticks_waiting: i32,
+    /// The name of its station, once that is gone from the track: the train drives on to where it
+    /// was and stops 10 blocks past it (`Navigation.destination` still holds the station then).
+    pub gone: Option<String>,
+}
+
+impl Nav {
+    /// The station it is on its way to, while there is one.
+    pub fn bound_for(&self) -> Option<Place> {
+        self.gone.is_none().then_some(self.station)
+    }
 }
 
 /// A path walked to its station: how far that is, the edges to take at the junctions there are, and
@@ -518,7 +528,7 @@ impl Train {
                     }
                     Mark::Observer(_) => {}
                     Mark::Station(i) => {
-                        if net.stations[i].0 == nav.station {
+                        if nav.bound_for() == Some(net.stations[i].0) {
                             break 'walk;
                         }
                     }
@@ -641,6 +651,13 @@ impl Train {
         let Some(nav) = self.nav.as_mut() else {
             return false;
         };
+        if nav.gone.is_some() {
+            nav.path = (nav.route.iter())
+                .map_while(|[from, to]| net.edges_between(*from, *to).next())
+                .collect();
+            self.reserved.retain(|p| net.signal_side(*p).is_some());
+            return true;
+        }
         let edges = (nav.route.iter()).map(|[from, to]| net.edges_between(*from, *to).next());
         let Some(path) = edges.collect::<Option<Vec<_>>>() else {
             return false;
@@ -736,6 +753,7 @@ impl Train {
             cross: false,
             at_signal: false,
             ticks_waiting: 0,
+            gone: None,
         });
     }
 }
@@ -852,7 +870,7 @@ impl Railway {
     pub fn closes(&mut self, pos: Place, known: Known) {
         for i in 0..self.trains.len() {
             let t = &mut self.trains[i];
-            if t.train.nav.as_ref().is_none_or(|n| n.station != pos) {
+            if t.train.nav.as_ref().and_then(Nav::bound_for) != Some(pos) {
                 continue;
             }
             let conductor = t.has_conductor(true) || t.has_conductor(false);

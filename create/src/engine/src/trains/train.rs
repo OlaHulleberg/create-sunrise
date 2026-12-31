@@ -831,6 +831,10 @@ impl Train {
         }
         // Always overshoots a little, so the point crosses the target.
         let target = stop.unwrap_or(nav.distance) + 0.25;
+        if nav.gone.is_some() && target < -10.0 {
+            self.reserved.clear();
+            return Run::Moving;
+        }
         if target > 1.0 / 32.0 && self.at_station.is_some() {
             // Doesn't leave until the signal ahead is green.
             if seen.signal.is_some_and(|d| d < look_ahead) {
@@ -884,9 +888,9 @@ impl Train {
         if !blocked && self.derail_by_stress(stress) {
             return Run::Derailed;
         }
-        if nav.distance <= 0.0 {
+        if let Some(station) = nav.bound_for().filter(|_| nav.distance <= 0.0) {
             self.speed = 0.0;
-            self.at_station = Some(nav.station);
+            self.at_station = Some(station);
             self.reserved.clear();
             return Run::Arrived;
         }
