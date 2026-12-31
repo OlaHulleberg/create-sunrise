@@ -2967,6 +2967,35 @@ pub(super) fn carry_contact(dim: usize, pos: [i32; 3]) -> Option<Tag> {
     Some(Tag::List(vec![Tag::Compound(contact_to_tag(&names))]))
 }
 
+/// The keys of `ElevatorContactBlockEntity.write`, as a command, a structure or an item's data
+/// gives them.
+pub(super) const GIVEN: [&str; 4] = [
+    "ShortName",
+    "LongName",
+    "LastReportedCurrentFloor",
+    "DoorControl",
+];
+
+/// `ElevatorContactBlockEntity.read`: the contact at `pos` takes what `tag` gives of [`GIVEN`].
+pub(super) fn contact_given(lv: &mut ServerLevel<'_>, pos: [i32; 3], tag: &Compound) {
+    let given = |k: &&str| Some(((*k).into(), tag.get(&(*k).into())?.clone()));
+    let given: Vec<_> = GIVEN.iter().filter_map(given).collect();
+    if given.is_empty() {
+        return;
+    }
+    let dim = lv.dim;
+    let mut contact = with_world(|w| {
+        let held = w.dims[dim].lifts.contacts.get(&pos);
+        contact_to_tag(&held.cloned().unwrap_or_default())
+    })
+    .unwrap_or_default();
+    contact.extend(given);
+    contact.insert("Pos".into(), Tag::IntArray(pos.to_vec()));
+    let list = Tag::List(vec![Tag::Compound(contact)]);
+    contacts_load(lv, &Compound::from([("create_contacts".into(), list)]));
+    with_world(|w| w.dims[dim].lifts.contacts_changed.push(pos));
+}
+
 /// What `contacts_save` wrote.
 pub(super) fn contacts_load(lv: &mut ServerLevel<'_>, data: &Compound) {
     let Some(Tag::List(list)) = data.get(&"create_contacts".into()) else {
@@ -3306,6 +3335,45 @@ mod tests {
                     sorted.sort();
                     assert_eq!(saved.len(), 12);
                     assert_eq!(saved, sorted);
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_contact_takes_what_its_data_gives() {
+        use crate::glue::contraptions::Contraptions;
+        use crate::glue::subsystem::Subsystem;
+        use crate::glue::trains::test_server::isolated_assembly;
+        use crate::glue::world::with_test_world;
+
+        isolated_assembly(
+            "glue::contraptions::lifts::tests::a_contact_takes_what_its_data_gives",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                with_test_world(world, || {
+                    let mut lv = s.level();
+                    let (pos, block) = ([1, 64, 2], Block::ElevatorContact);
+                    let held = || {
+                        with_world(|w| w.dims[0].lifts.contacts.get(&pos).cloned())
+                            .flatten()
+                            .unwrap()
+                    };
+                    let text = |s: &str| Tag::String(s.into());
+                    let none = Compound::from([("DoorControl".into(), text("NONE"))]);
+                    let name = Compound::from([("ShortName".into(), text("7"))]);
+                    Contraptions.load_placed(&mut lv, pos, block, &none);
+                    Contraptions.load_entity(&mut lv, pos, block, &name);
+                    assert_eq!((held().door, held().short), (5, "7".to_owned()));
+                    // Its column has it as it was last set, whatever a command once gave.
+                    let kept = create_engine::lifts::ContactNames { door: 2, ..held() };
+                    let list = Tag::List(vec![Tag::Compound(contact_to_tag(&kept))]);
+                    let mut saved = none.clone();
+                    saved.insert("ElevatorContact".into(), list);
+                    Contraptions.load_saved(&mut lv, pos, block, &saved);
+                    assert_eq!(held(), kept);
+                    let keys = Contraptions.saved_keys(block);
+                    assert!(GIVEN.iter().all(|k| keys.contains(k)));
                 });
             },
         );

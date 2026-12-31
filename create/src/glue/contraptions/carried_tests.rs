@@ -1250,6 +1250,17 @@ const ELSEWHERE: &[(&[&str], &[&str], &str)] = &[
         &["CrusherState"],
         "unmovable",
     ),
+    // Create's own, which the port reads and saves as "ElevatorContact".
+    (
+        &["elevator_contact"],
+        &[
+            "ShortName",
+            "LongName",
+            "LastReportedCurrentFloor",
+            "DoorControl",
+        ],
+        "lifts::tests::a_contact_takes_what_its_data_gives",
+    ),
     // How far work is, and what is worked out anew.
     (
         &[],
