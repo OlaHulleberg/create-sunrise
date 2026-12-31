@@ -542,7 +542,7 @@ API, and remove it once the API has it and the port uses it.
   geometry, so every meshed section is walked block by block for a girder, about 65 µs each on the mesher's threads, most of
   them without one. Create does it as each girder is meshed
   ([`ConnectedGirderModel.java`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/decoration/girder/ConnectedGirderModel.java)).
-  To ask for: whether the section's palette may have one of some blocks, from the geometry hook. Not asked yet.
+  To ask for: whether the section's palette may have one of some blocks, from the geometry hook. sunrise-org/sunrise#9030.
 
 ## Blocks and world
 

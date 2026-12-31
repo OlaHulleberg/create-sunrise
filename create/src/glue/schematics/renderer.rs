@@ -20,9 +20,8 @@ use crate::glue::pipelines::{
 };
 use crate::platform::{
     BakedQuad, BlockState, ClientHost, Compound, Direction, DrawBindings, HostBlockStates,
-    LevelRef, LightCoords, LightLayer, MeshBufferInit, MeshDescriptor, MeshDraw, MeshRef,
-    ModelInstance, ModelRef, Overlay, PipelineDrawError, SubmitCustomGeometryEvent, Tag,
-    TextureSource, WorldRenderView,
+    LightCoords, MeshBufferInit, MeshDescriptor, MeshDraw, MeshRef, ModelInstance, ModelRef,
+    Overlay, PipelineDrawError, SubmitCustomGeometryEvent, Tag, TextureSource, WorldRenderView,
 };
 use create_engine::Block;
 use create_engine::belt::CASING_SPRITE;
@@ -183,13 +182,8 @@ impl Standing {
         since: i64,
         before: Option<Standing>,
     ) -> Self {
-        let level = host.level(host.dimension());
-        let lights: Vec<LightCoords> = (looks.lit.iter())
-            .map(|&(of, emission)| {
-                let centre = frame.apply(of.map(|v| f64::from(v) + 0.5));
-                sample_light(host, level, centre, emission)
-            })
-            .collect();
+        // `SchematicLevel.getBrightness`: a ghost asks the world for no light.
+        let lights = vec![LightCoords::FULL_BRIGHT; looks.lit.len()];
         let coloured = (lights, normal_turn(&frame));
         if looks.coloured != coloured {
             for sheaf in &mut looks.faces {
@@ -482,9 +476,8 @@ impl<'a> Sorted<'a> {
         let keys = assets.block_state_models(state).ok();
         let models =
             (keys.iter().flat_map(|k| k.iter())).filter_map(|k| assets.baked_model(k).ok());
-        let quads: Rc<[Quad]> = models
-            .flat_map(|m| m.quads().map(|q| self.quad(state, &q)).collect::<Vec<_>>())
-            .collect();
+        let quads: Vec<_> = models.flat_map(|m| m.quads()).collect();
+        let quads: Rc<[Quad]> = textured(&quads).map(|q| self.quad(state, q)).collect();
         self.quads.insert(state, quads.clone());
         quads
     }
@@ -694,6 +687,14 @@ fn face_frame(frame: &Pose, camera: [f64; 3]) -> Vec<u8> {
         .collect()
 }
 
+/// `quads` without those of no material, which the game doesn't draw: `mechanical_roller/wheel.obj`
+/// has boxes of them many blocks wide. A model with no texture at all keeps its faces.
+fn textured<'a>(quads: &'a [BakedQuad<'a>]) -> impl Iterator<Item = &'a BakedQuad<'a>> {
+    let bare = |q: &BakedQuad<'_>| q.sprite == "minecraft:missingno";
+    let all = quads.iter().all(bare);
+    quads.iter().filter(move |q| all || !bare(q))
+}
+
 /// The rows of what turns a face's normal along with `frame`.
 fn normal_turn(frame: &Pose) -> [[f32; 3]; 3] {
     let (_, linear) = frame.parts();
@@ -773,22 +774,6 @@ fn hidden_face_mask(local: [i32; 3], solid_cells: &HashSet<[i32; 3]>) -> u8 {
         }
     }
     hidden
-}
-
-fn sample_light(
-    host: &dyn ClientHost,
-    level: Option<LevelRef>,
-    at: [f64; 3],
-    emission: u8,
-) -> LightCoords {
-    let pos = at.map(|v| v.floor() as i32);
-    level
-        .and_then(|l| {
-            let b = l.brightness(host, LightLayer::Block, pos)?;
-            let s = l.brightness(host, LightLayer::Sky, pos)?;
-            LightCoords::new((b.clamp(0, 15) as u8).max(emission), s.clamp(0, 15) as u8)
-        })
-        .unwrap_or(LightCoords::FULL_BRIGHT)
 }
 
 fn is_air(host: &dyn ClientHost, state: BlockState) -> bool {
@@ -907,6 +892,50 @@ mod tests {
         assert_eq!(variant_index(1.0, -1.0), 2);
         // Both negative is a 180-degree rotation of the unmirrored variant.
         assert_eq!(variant_index(-1.0, -1.0), 0);
+    }
+
+    #[test]
+    fn faces_of_no_material_are_left_out() {
+        let quad = |sprite| {
+            crate::platform::__private::built::baked_quad(
+                &[[0.0; 3]; 4],
+                &[[0.0; 2]; 4],
+                sprite,
+                Direction::Up,
+                None,
+                -1,
+                None,
+                true,
+                0,
+            )
+        };
+        let (wheel, bare) = (
+            quad("create:block/roller_wheel"),
+            quad("minecraft:missingno"),
+        );
+        let left = |quads: &[BakedQuad<'_>]| textured(quads).count();
+        assert_eq!(left(&[bare, wheel, bare]), 1);
+        assert_eq!(left(&[bare, bare]), 2);
+    }
+
+    /// `SchematicLevel.getBrightness`: a block standing in the ghost's place makes it no darker.
+    #[test]
+    fn a_ghost_is_fully_lit() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        isolated_assembly(
+            "glue::schematics::renderer::tests::a_ghost_is_fully_lit",
+            || {
+                let (s, world) = TestServer::with_create(&[], &[]);
+                crate::glue::world::with_test_world(world, || {
+                    let mut looks = Looks {
+                        lit: vec![([0; 3], 0), ([1, 0, 0], 7)],
+                        ..Looks::default()
+                    };
+                    let _ = Standing::new(&s, &mut looks, Pose::at([0.0, 64.0, 0.0]), 0, None);
+                    assert_eq!(looks.coloured.0, [LightCoords::FULL_BRIGHT; 2]);
+                });
+            },
+        );
     }
 
     /// Issue #1652: a ghost's curves are where the print lays them.
