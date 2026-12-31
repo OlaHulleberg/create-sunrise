@@ -103,6 +103,45 @@ ghost of 50,000 blocks 165 and 203 ms a frame on main, 8 and 16 here; 1,000 runn
 
 Not played: a real graphics card, more than one player, shader packs, a resized window, engines on moving structures, an addon in game.
 
+## Stations that go, and trains in curves (branch `fix/stations-t1`, #1640, #1517, #1504), in game on Dev `814d486`
+
+Survival, 20 health, no damage resistance; scenes were built in creative. "Server" is a dedicated server with a joined client. "Main" is
+`18379c64`, played beside this branch with the same script. A train belonged to its station's place; now it belongs to the station,
+as in Create.
+
+| #1640, single player and server | Main | This branch |
+| --- | --- | --- |
+| A station broken by hand (survival and creative), taken with the wrench or replaced by a command, and put back beside a standing train | has the train at once and takes it apart | idle: no train, flag down, comparator off |
+| The same by `/clone` away and back | still has it | no train |
+| A station broken 70 blocks before its train gets there | the train gives up at once and rolls out | it drives on to where the station was, creeps on, gives up 10 blocks past it and asks its schedule again |
+| The same with a new station at that place | no arrival | no arrival, the train passes it |
+| The track under a station taken out and laid again | the train is there again | the same |
+| A structure moving the block a station is glued to | the station stays | the same (`BlockMovementChecks`: stations don't move) |
+| World closed and opened; server killed; columns unloaded and loaded | standing trains keep their station, one under way arrives | the same |
+
+- **The way out:** a train without its station drives off by its controls and back in with space held; then it has its station, its icon on
+  the screen and comes apart. Played for a standing train, one that arrived by schedule, one that drove past and one stopped at the end of the track 3 blocks
+  on, each in both modes. The new station has to face the way the train comes, as in Create. A train past the
+  place comes by itself when a station with the name its schedule asks for is on its way.
+- **A display board** still names the station while its train drives on (picture). A station's failed assembly goes with it (test only).
+- **A world of 0.2.13**, single player and server: a train standing at its station, one at a station put back, one whose station is gone and two under way open here
+  and go on, open in 0.2.13 again and here once more. One without its station stands at none; one put back in 0.2.13 keeps its train.
+- **Mobs in curves (#1517)**, zombies pinned to the track in the middle of a curve: 134 of 144 hit in single player and 56 of 72 on the server. Create's
+  rule worked out on the logged ticks gives the same for every one on the ground; the rest were in mid-jump, and Create spares those
+  too (`entity.onGround()`). They hop without a train as well: 9 of 24 cows in the air with the train parked, 15 of 24 hit; none in the air, 24 of 24, twice. 0.3 to 1.2 blocks beside the middle: 66 of 96; Create's rule differs for six, 0.80 to
+  0.85 away, at the very edge of being touched, which it spares. Nothing changed.
+- **Walking on a deck in a curve (#1517)**: a standing player drifts less than 0.1 blocks through the curve; a walking one goes on the way they
+  look while the deck turns under them, 0.20 to 0.22 blocks a tick (measured in single player; the same path on the server), which is Create's contact motion plus vanilla's step. Nothing changed.
+- **An addon's sliding door on an elevator (#1504)**, a throwaway addon with four kinds of door beside Create's own: all open at a floor, shut between
+  floors and follow the floor's door setting chosen on the contact's screen, as Create's does.
+- **Sounds far from the start (#1504)**, by a log of each: a chest, barrel, lever and gate on an elevator 110 blocks below its pulley and
+  98 above where it was taken up, its door and the floor's chime; chest, lever, bell, note block, wheels, engine and a run-over cow on a train 170 blocks on. Each
+  plays where the structure is at that moment. No sound device here: nobody listened.
+- **Tests:** six new and one extended fail without their part of the change; another new one keeps the train when only the track goes.
+
+Not played: another dimension, several players, computers on stations, signals and junctions past a station that went, and the message to the
+train's owner that no station has the name (test only).
+
 ## Trains on very close wheels (branch `fix/close-wheels`, #1266), in game on Dev `814d486`
 
 A train on another mod's bogey with its wheels 1/16 apart, the closest allowed, could land on the far side of its station when taken

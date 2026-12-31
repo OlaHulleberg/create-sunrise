@@ -212,6 +212,14 @@ impl Railway {
         if old != target {
             self.dirty = true;
         }
+        let moved = |(a, b): (crate::network::Target, crate::network::Target)| {
+            (a.track, a.bezier) != (b.track, b.bezier)
+        };
+        if old.zip(target).is_some_and(moved)
+            && let Some(name) = self.stations.get(&pos).cloned()
+        {
+            self.station_gone(pos, &name);
+        }
     }
 
     /// The way the pick at `pos` points, for a structure taking it: the way it was turned to

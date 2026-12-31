@@ -89,11 +89,13 @@ pub(super) fn train_to_nbt(t: &TrainOnTrack, riders: impl FnOnce() -> Riders) ->
     // two nodes come the station it stands at and the one it navigates to (-1: none).
     let mut palette = Palette::default();
     let mut dims: Vec<i32> = Vec::with_capacity(t.train.placed.len() * 2 + 2);
+    // `Navigation.read`: a station that's gone is no destination.
+    let nav = t.train.nav.as_ref().filter(|n| n.gone.is_none());
     for p in &t.train.placed {
         dims.push(palette.index(p.from.dim)?);
         dims.push(palette.index(p.to.dim)?);
     }
-    for station in [t.train.at_station, t.train.nav.as_ref().map(|n| n.station)] {
+    for station in [t.train.at_station, nav.map(|n| n.station)] {
         dims.push(match station {
             Some(s) => palette.index(s.dim)?,
             None => -1,
@@ -171,13 +173,13 @@ pub(super) fn train_to_nbt(t: &TrainOnTrack, riders: impl FnOnce() -> Riders) ->
         double_ended: t.train.double_ended,
         heading: t.heading,
         at_station: t.train.at_station.map(|p| p.pos),
-        nav: t.train.nav.as_ref().map(|n| n.station.pos),
-        behind: t.train.nav.as_ref().is_some_and(|n| n.behind),
+        nav: nav.map(|n| n.station.pos),
+        behind: nav.is_some_and(|n| n.behind),
         throttle: t.train.throttle,
     };
     c.insert("motion".into(), Tag::IntArray(motion.encode()));
     // `Navigation.write`: nothing without a destination.
-    if let Some(nav) = &t.train.nav {
+    if let Some(nav) = nav {
         // `AnnounceArrival`.
         if t.train.announce != Announce::No {
             c.insert("announce".into(), Tag::Byte(1));
@@ -1153,6 +1155,7 @@ pub fn trains_from_nbt(
                 cross: false,
                 at_signal: false,
                 ticks_waiting: trip.map_or(0, |t| t[2]),
+                gone: None,
             });
             let derailed = matches!(c.get(&"derailed".into()), Some(Tag::Byte(1)));
             let conductor_count = carriages.len();
@@ -1422,6 +1425,9 @@ impl Palette {
     }
 }
 
+/// The railway file's stations, by level.
+pub(super) const STATIONS: &str = "Stations";
+
 /// The track, signals, observers, other mods' edge points, stations and curves of every level, as
 /// the railway keeps them (`RailGraphs`; the port builds its graph from them). Levels are named
 /// once, in `Dimensions`.
@@ -1589,7 +1595,7 @@ pub fn structure_to_nbt(w: &CreateWorld) -> Compound {
             ])))
         })
         .collect();
-    data.insert("Stations".into(), Tag::List(stations));
+    data.insert(STATIONS.into(), Tag::List(stations));
 
     let curves = w
         .dims
@@ -1778,7 +1784,7 @@ pub fn structure_from_nbt(w: &mut CreateWorld, levels: &[Option<usize>], data: &
             })
             .collect()
     };
-    for (dim, c) in levelled("Stations") {
+    for (dim, c) in levelled(STATIONS) {
         w.railway
             .load_stations(dim, stations_of(c.get(&"Stations".into())));
     }
@@ -2017,6 +2023,7 @@ mod tests {
             cross: false,
             at_signal: false,
             ticks_waiting: 37,
+            gone: None,
         }
     }
 
@@ -2062,6 +2069,13 @@ mod tests {
                     let nav = read.train.nav.unwrap();
                     assert_eq!((nav.station, nav.behind), (trip().station, true));
                     assert!(nav.route.is_empty() && read.train.reserved.is_empty());
+                    // Nor to a station that's gone.
+                    t.train.nav.as_mut().unwrap().gone = Some("A".into());
+                    let read = trains_from_nbt(&*lv.host, 0, &saved(&t, &*lv.host))
+                        .remove(0)
+                        .0;
+                    assert_eq!(read.runtime.state, State::PreTransit);
+                    assert_eq!(read.train.nav, None);
                     // None without a destination.
                     t.train.nav = None;
                     let read = trains_from_nbt(&*lv.host, 0, &saved(&t, &*lv.host));

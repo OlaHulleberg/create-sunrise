@@ -1123,6 +1123,9 @@ fn run_trains(lv: &mut ServerLevel<'_>) {
     let removed =
         with_world(|w| std::mem::take(&mut w.railway.removed_stations)).unwrap_or_default();
     super::station_map::stations_removed(lv, &removed);
+    for station in &removed {
+        super::assembly::clear_failure(station.dim, station.pos);
+    }
     // A player who joined before the first overworld tick was sent an empty table and no
     // trains; tell everyone what the load put back.
     if loaded {

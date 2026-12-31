@@ -194,7 +194,7 @@ pub fn trains() -> Option<Vec<Train>> {
                 schedule: t.schedule.as_ref().map(|sc| schedule(sc, &t.runtime)),
                 station: at(t.train.current_station()),
                 destination: at((t.train.bound && !t.train.crashed)
-                    .then(|| t.train.nav.as_ref().map(|n| n.station))
+                    .then(|| t.train.nav.as_ref().and_then(|n| n.bound_for()))
                     .flatten()),
             })
             .collect::<Vec<_>>()
@@ -2474,6 +2474,7 @@ mod tests {
                     cross: false,
                     at_signal: false,
                     ticks_waiting: 0,
+                    gone: None,
                 }),
                 at_station: at,
                 manual: None,

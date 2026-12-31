@@ -194,7 +194,8 @@ fn train(
     if let Some(at) = t.train.current_station() {
         say(format!("├─Waiting at: {}", station(&at)), BLUE);
     } else if let Some(nav) = &t.train.nav {
-        let (to, far) = (station(&nav.station), nav.distance.floor());
+        let to = nav.gone.as_deref().unwrap_or_else(|| station(&nav.station));
+        let far = nav.distance.floor();
         say(format!("├─Travelling to {to} ({far}m away)"), DARK_BLUE);
     }
     if t.schedule.is_some() {

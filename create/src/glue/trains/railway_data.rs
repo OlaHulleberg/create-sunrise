@@ -102,6 +102,9 @@ pub fn open(lv: &mut ServerLevel<'_>) -> bool {
         let before = w.railway_stale();
         saved::structure_from_nbt(w, &levels, &data);
         let ids = put_trains(w, saved_trains, key_salt);
+        if data.contains_key(&saved::STATIONS.into()) {
+            w.railway.leave_lost_stations();
+        }
         w.ensure_railway();
         w.railway.points_loaded();
         (ids, before)
