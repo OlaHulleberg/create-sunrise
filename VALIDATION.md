@@ -50,6 +50,117 @@ and takes nothing. Random kills with the fixes, 28 rounds: 82 of 84 machines rig
 
 Not played: two players at one cart, addons' stores, a real power cut (the game was killed, the machine wasn't).
 
+## Large ghosts, engines, many belts (branch `fix/speed-f2`), in game on Dev `814d486`
+
+Speeds: single player, the player in creative or spectator, a software renderer, main beside this branch with the same scripts, run in turn, median of three runs (range of the
+runs). A build machine shared with others. Measured on earlier builds of the same changes; on the last one only the loading belts again, and 1,000 running belts right after it: 12.5 ms twice.
+
+| | Main | This branch |
+| --- | --- | --- |
+| Ghost of 50,000 blocks, a frame (without it: 4 to 11 ms) | 314 ms (150 to 318) | 8.1 ms (8.0 to 8.8) |
+| 250 steam engines without a shaft, a frame | 1.56 ms (1.49 to 1.81); 0.2.12: 0.79 (2 runs) | 0.83 ms (0.78 to 0.83) |
+| The same, a shaft at rest | 3.22 ms (3.21 to 3.26); 0.2.12: 1.52 | 1.54 ms (1.53 to 1.55) |
+| The same, a turning shaft | 3.47 ms (3.45 to 4.74); 0.2.12: 2.97 | 3.69 ms (3.43 to 4.39) |
+| 1,000 running belts of 64 blocks, a tick | 37 ms (36 to 43) | 14 ms (13 to 15) |
+| 100 and 4,000 such belts, a tick (one run) | 5.1 and 264 ms | 3.2 and 41 ms |
+| 1,000 belts loading together, server CPU time | 6.4 s (6.3 to 6.9) | 3.6 s (3.5 to 4.9) |
+| The longest tick of it | 1.99 s (1.95 to 2.42) | 1.92 s (1.80 to 3.13) |
+
+- **Belts loading**: main writes all 64,000 segments again two ticks after the first, about 0.8 s; this branch doesn't. The first load after the belts were built still
+  writes once (two more runs on the last build: longest tick 1.74 and 1.66 s, 3.2 and 3.1 s of server time): the saved size of the network is the one last told, as `KineticBlockEntity.networkSize`.
+- **Loose items (#1525)**: unchanged. 1,000 on 50 platforms take main 15.9 to 37 ms a tick; the 139 ms of the issue never came back. Asking for less of each item was tried, gave
+  nothing beyond the noise of the machine and was left out; the survival play below still had it in.
+- **Girders**: 0.92 ms a frame with 0.90 without on main, one run; 0.2.12 no faster.
+- **Pictures**, single player, same world seed: 29 of a ghost (from all sides, turned, mirrored, by night) and 12 of engines whose shaft comes, goes and is pushed away. They differ
+  from main's only in the clouds, a toast, specks on the swaying item in the hand (as between two runs of this branch) and the flicker of the real nixie tubes (as between two runs of main). On the server the same script's pictures were looked at. After three resource reloads the ghost is there as before.
+- **World data**: 100 small factories (belts, presses, millstones, clutches, gearshifts) stepped 1,400 ticks with the clock stopped: 3,000 block entities, three runs of main and two of
+  this branch. They differ only in what chance decides (crushing and milling yields, where an item lies on a depot, a seed that fell on one), and in the same places as
+  two runs of main.
+- **Survival with 20 health** (building in creative), single player and a dedicated server with a joined client, main and this branch: six belts over chunk borders with 60 diamonds, a
+  turning platform with 20 loose gold ingots, three engines. Counted, the game killed, opened and counted again: all there, all belts whole and turning, the ingots picked up by
+  walking over them. A world made by 0.2.12, opened here and then by 0.2.12 again, likewise.
+- **Unit tests**: two worlds changed alike at random, one of them walking every block entity in full, end the same after each tick (200 more seeds by hand); a line that loads a column
+  at a time writes nothing; pipes are walked in the order of all; an engine is drawn anew when its shaft comes, turns or goes; a ghost's faces are shaded and hidden as a block's.
+
+**In review**, on the same commit, main beside it. Two faults were found and are fixed here:
+
+- A steam engine whose tank was broken was drawn frozen, its crank still while the shaft turned, and both still shown once the shaft was gone. Such an engine is
+  now drawn anew each frame, as on main. Played in survival in single player and on a server with a joined client.
+- `refresh` didn't bring back Create's keys that an addon had dropped from its block entity's data. Unit test only.
+
+25 changes to running lines (clutch, gearshift, cut, `/data`, crusher, clone, wrench, items and dye on the belt, chunks away and back) end as on main. Ghosts look as on main from all
+sides, turned, by night, in the rain, after F3+T, 30,000 and 10 million blocks out (creative, single player). Six belts with 60 diamonds in survival, killed and opened, in both modes. Speeds measured again: a
+ghost of 50,000 blocks 165 and 203 ms a frame on main, 8 and 16 here; 1,000 running belts 36 to 41 ms a tick and 7 to 16; 20 small factories no slower.
+
+Not played: a real graphics card, more than one player, shader packs, a resized window, engines on moving structures, an addon in game.
+
+## Trains on very close wheels (branch `fix/close-wheels`, #1266), in game on Dev `814d486`
+
+A train on another mod's bogey with its wheels 1/16 apart, the closest allowed, could land on the far side of its station when taken
+apart: it stops up to 0.04 past the middle of the station's track, and then its other end is the nearer one. It now lies the way its
+station assembles trains (`getAssemblyDirection`), as in Create. Played with a throwaway addon (not committed): one carriage, sent by
+schedule to a station that picked its track, some 40 to 70 blocks on. "Main" is `4605161c`.
+
+| The bogey's middle past the station's | Main, single player | This branch, single player | This branch, dedicated server and one client |
+| --- | --- | --- | --- |
+| more than 0.004 | 3 of 3 on the wrong side | 3 of 3 right | 2 of 2 right |
+| less than -0.004 | not played | 2 of 2 right | not played |
+| more than 0.004, the world closed and opened before it is taken apart | not played | right | not played |
+
+- **Still so:** a station that picked no track (placed by a command, or saved before stations kept their pick) has no way of its own, and
+  trains stop at it from either side. There such a train still lands by its nearer end: past the middle, on the wrong side (played).
+- **Tests** for what #1266 lists as untested: a bogey's block put back as a save is read, its cell not drawn in the carriage as well,
+  the client's course stopping by the bogey's own wheel spacing, the drawn state's name sent to clients, an unregistered style not drawn
+  by the default style's renderer, and only the wheels' loop taking the style's sound. Thirteen deliberate breaks each fail one test.
+
+**After review** (branch `fix/close-wheels-long`): only a train of one carriage takes the station's way. Longer ones took it too: with the
+station broken, picked from the other side and put back under a standing train, their carriages landed in each other and knocked blocks out,
+in single player and on a server; now they land where they lie, as on main before. Built in creative; the station broken, picked and placed in
+survival. In the same review 84 trips of one carriage on wheels 1/16, 1/8 and 1/4 apart, along x and z, single player and a server with a
+joined client, all on the right side, each with 84 items and a pig on board. Create's own trains move and land as on main.
+
+Not played: relocating such a train, curves, slopes, another dimension.
+
+## Moving structures, last part (#1622, #1624, #1464, #1542, #1504, #1563), in game on Dev `814d486`
+
+Survival, 20 health, no damage resistance; scenes were built in creative. "Server" is a dedicated server with a joined client.
+Main (`9cd88452`) played beside this branch with the same script where it is named.
+
+- **Banners and other blocks without a collision shape (#1622)**, 21 of them on pistons, once with glue set on the block
+  itself and once with a glue box around it and its casing, single player and server, main too: the same on both. Direct glue is
+  refused as in Create, so a banner stays and drops as one item. In a glue box standing and wall banners ride 8 blocks and
+  land with their patterns.
+- **A motor turned round or made faster while the bearing's chunk is away (#1624)**, server: main goes on at 1 rpm, this branch takes
+  over -1 and 3. The arm held by a drill on obsidian breaks a block about every 2,300 ticks at 4 rpm, as in Create.
+- **A villager on a train through a portal (#1464)**, server, four crossings: five seat entities on main, one on this branch.
+- **Mobs in moving seats, the server killed 0 to 5 seconds after the start (#1563)**: 15 of 42 pigs dead on main on
+  a server and 20 of 42 in single player, none of 42 on this branch in either.
+  Structures on minecarts aren't covered.
+- **A cart turned round at its interface (#1563)**, both ways, taken up forwards and backwards, server: it connects each time, on
+  main too.
+- **Cabins (#1563)**, main thread a frame on a busy machine: 20 cabins of 200 blocks 6.6 ms on main and 4.7 here, with 100
+  deployers 9.6 and 5.7; without cabins 2.8. A cart with cabins broken by hand leaves one cart, its blocks and a barrel with
+  all it held.
+- **Untried until now (#1504, #1542)**, on the server, this branch: 100 pistons and 100 bearings started together (1200 of 1200 items);
+  a cart unloading with its menu open (1728 of 1728) and sitting down on a train at full speed, 6 of 6 (both on main and in single
+  player too); two players clicking in a train's
+  chest, 480 clicks; a display board and a chest 86 blocks out; a pulley 119 blocks down; an elevator with Create's
+  door 98 blocks up and down; two carts from one assembler with pipes and packagers; packages on seats on and beside a
+  bearing's axis; a player on a cart's structure; a villager as conductor given a schedule and asked for it back.
+- **A seated player in the End (#1504)**, 15 readings over 5 trips: client and server agree each time.
+- **A world of 0.2.12** with a windmill, a clock, two bearings, one held by its drill and a train on its way, single player and
+  server, opened here, in 0.2.12 again and here once more: all go on from the angle and place they had, and the bearings and the clock
+  land with every block.
+
+**In review**, main beside it: crashes with mobs in seats on bearings, pistons, gantries and pulleys, 60 of 60 seated and alive (main: 5
+gone, 40 off their seats); a train saved in the very tick of its crossing, no empty seat; the mob on a lead, a block set into the
+seat on a bearing's axis, the settings files and the overlay over a sequenced gearshift's screen, all as they should be; 21 pictures
+of cabins and walls, the structures the same as main's to the pixel. The crashes were played in creative. A comment behind a list over
+several lines in a settings file moved to the setting the port adds; it stays now.
+
+By tests only: a package for a station on another network (in play both builds deliver). Not played: sounds, an addon's door on an
+elevator, printing into claimed land, other mods' storage in a cabin, two joined clients.
+
 ## Leftovers of addon edge points (branch `fix/edge-point-leftovers`, #1238), in game on Dev `814d486`
 
 Played with a throwaway addon (not committed): a directional point that answers `None` while its `on` property is `false`, beside one

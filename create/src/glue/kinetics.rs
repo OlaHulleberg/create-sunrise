@@ -1306,6 +1306,7 @@ thread_local! {
 /// Writes the kinetic keys of the block entity at `pos` again at the level's next publication,
 /// whatever another mod or copied data made of them.
 pub(crate) fn republish(w: &mut create_engine::world::CreateWorld, dim: usize, pos: [i32; 3]) {
+    w.data_given(dim, pos);
     w.dims[dim].kinetics.mark_saved_changed(pos);
     REPUBLISH.with_borrow_mut(|r| r.push((dim, pos)));
 }
@@ -1617,24 +1618,23 @@ pub(in crate::glue) fn publish_saved(lv: &mut ServerLevel<'_>) {
         }
     }
     let changed = with_world(|w| w.take_kinetic_changes(dim)).unwrap_or_default();
+    let mut written = Vec::with_capacity(changed.len());
     for pos in changed {
-        if states::any_alias() && !alias_entity_kept(lv, pos, lv.host.block_entity(lv.level, pos)) {
+        let entity = lv.host.block_entity(lv.level, pos);
+        if states::any_alias() && !alias_entity_kept(lv, pos, entity) {
             continue;
         }
+        let Some((entity, mut data)) = entity.and_then(|e| Some((e, e.data(&*lv.host)?))) else {
+            continue;
+        };
         for (key, value) in saved_fields(dim, pos) {
-            match value {
-                Tag::Compound(value) => {
-                    lv.write_entity_field(pos, key, value);
-                }
-                value => {
-                    if let Some(entity) = lv.host.block_entity(lv.level, pos) {
-                        let data = Compound::from([(key.into(), value)]);
-                        let _ = entity.merge_data(&mut *lv.host, data);
-                    }
-                }
-            }
+            data.insert(key.into(), value);
+        }
+        if entity.replace_data(&mut *lv.host, data).is_ok() {
+            written.push(pos);
         }
     }
+    with_world(|w| w.kinetic_written(dim, &written));
     CAME.with_borrow_mut(|c| {
         if let Some(c) = c.get_mut(dim) {
             *c = HashMap::new();
@@ -2175,6 +2175,8 @@ impl KineticEntity {
             && !systems
                 .iter()
                 .any(|s| s.animated(block, event.pos, event.entity))
+            && (block != Block::SteamEngine
+                || super::fluids::engine::rests(host, event.pos, &info, event.entity.nbt()))
         {
             event.keep();
         }
@@ -3220,6 +3222,12 @@ mod saved_state_tests {
                     super::publish_saved(&mut s.level());
                     assert!(s.entity_data[&kept].contains_key(&super::SPEEDS.into()));
                     assert!(!s.entity_data[&other].contains_key(&super::SPEEDS.into()));
+                    // Its mod replaced the data without Create's keys: they come back on `refresh`.
+                    let data = s.entity_data.get_mut(&kept).unwrap();
+                    data.remove(&super::SAVED_KINETICS.into());
+                    with_world(|w| super::republish(w, 0, kept));
+                    super::publish_saved(&mut s.level());
+                    assert!(s.entity_data[&kept].contains_key(&super::SAVED_KINETICS.into()));
                     {
                         let mut lv = s.level();
                         for pos in [kept, other] {

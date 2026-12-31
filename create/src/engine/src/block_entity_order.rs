@@ -1,4 +1,4 @@
-//! Level.blockEntityTickers registration order, with an indexed chute view.
+//! Level.blockEntityTickers registration order, with indexed views of the chutes and the pipes.
 //! Hash lookups and doubly linked slots make registration/removal O(1) on average;
 //! column unload visits only that column. Walks borrow no world and copy no entries.
 use std::collections::{HashMap, HashSet};
@@ -11,6 +11,8 @@ pub(crate) enum View {
     All,
     /// Chutes and smart chutes (`ChuteBlockEntity.tick`).
     Chute,
+    /// Blocks with a `FluidTransportBehaviour`.
+    Pipe,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -19,12 +21,23 @@ struct Links {
     next: Option<usize>,
 }
 
+/// What is known of an entity with nothing to do of its own at its turn, so that the walk need
+/// not look it up again ([`crate::world::BlockEntityTicks`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Idle {
+    /// Its node in [`crate::kinetics::Kinetics`].
+    pub(crate) node: u32,
+    /// For a belt's segment, [`Segments::changes`] when it was one its belt carries along.
+    pub(crate) belts: Option<u64>,
+}
+
 struct Slot {
     pos: Pos,
+    idle: Option<Idle>,
     sequence: u64,
     live: bool,
     view: Option<View>,
-    links: [Links; 2],
+    links: [Links; 3],
 }
 
 #[derive(Default)]
@@ -39,7 +52,7 @@ pub(crate) struct BlockEntityOrder {
     columns: HashMap<(i32, i32), HashSet<Pos>>,
     slots: Vec<Slot>,
     free: Vec<usize>,
-    lists: [List; 2],
+    lists: [List; 3],
     sequence: u64,
     /// Slots removed during a walk retain their forward links until all walks end.
     /// This lease prevents reuse while a paused walk could still reference them.
@@ -49,7 +62,12 @@ pub(crate) struct BlockEntityOrder {
 impl BlockEntityOrder {
     pub(crate) fn register(&mut self, pos: Pos, view: Option<View>) -> u64 {
         if let Some(&index) = self.positions.get(&pos) {
-            return self.slots[index].sequence;
+            if self.slots[index].view == view {
+                self.slots[index].idle = None;
+                return self.slots[index].sequence;
+            }
+            // Another block's entity.
+            self.remove(pos);
         }
         self.sequence = self
             .sequence
@@ -57,10 +75,11 @@ impl BlockEntityOrder {
             .expect("entity order exhausted");
         let slot = Slot {
             pos,
+            idle: None,
             sequence: self.sequence,
             live: true,
             view,
-            links: [Links::default(); 2],
+            links: [Links::default(); 3],
         };
         let index = if Rc::strong_count(&self.walks) == 1 {
             self.free.pop()
@@ -100,6 +119,27 @@ impl BlockEntityOrder {
         self.positions
             .get(&pos)
             .map(|&index| self.slots[index].sequence)
+    }
+
+    /// What the walk noted of the entity it is at.
+    pub(crate) fn idle(&self, walk: &Walk) -> Option<Idle> {
+        self.slots[walk.at].idle
+    }
+
+    pub(crate) fn note_idle(&mut self, walk: &Walk, idle: Option<Idle>) {
+        self.slots[walk.at].idle = idle;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn forget_idle(&mut self) {
+        self.slots.iter_mut().for_each(|slot| slot.idle = None);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn idle_count(&self) -> usize {
+        (self.slots.iter())
+            .filter(|slot| slot.live && slot.idle.is_some())
+            .count()
     }
 
     pub(crate) fn remove(&mut self, pos: Pos) {
@@ -151,6 +191,7 @@ impl BlockEntityOrder {
 
     pub(crate) fn walk(&self, view: View) -> Walk {
         Walk {
+            at: 0,
             next: self.lists[view as usize].first,
             end: self.sequence,
             view,
@@ -162,6 +203,8 @@ impl BlockEntityOrder {
 /// A resumable walk excludes later registrations and skips entities removed before their turn.
 /// Removed slots keep their successor, so deleting the next entity cannot truncate the walk.
 pub(crate) struct Walk {
+    /// The slot of the entity it gave last.
+    at: usize,
     next: Option<usize>,
     end: u64,
     view: View,
@@ -179,11 +222,64 @@ impl Walk {
             }
             self.next = slot.links[self.view as usize].next;
             if slot.live {
+                self.at = index;
                 return Some(slot.pos);
             }
         }
         self.lease = None;
         None
+    }
+}
+
+/// Belt segments by position, and how often one came, went or changed.
+pub struct Segments<V> {
+    map: HashMap<Pos, V>,
+    changes: u64,
+}
+
+impl<V> Default for Segments<V> {
+    fn default() -> Self {
+        Segments {
+            map: HashMap::new(),
+            changes: 0,
+        }
+    }
+}
+
+impl<V> std::ops::Deref for Segments<V> {
+    type Target = HashMap<Pos, V>;
+    fn deref(&self) -> &HashMap<Pos, V> {
+        &self.map
+    }
+}
+
+impl<V: PartialEq> Segments<V> {
+    pub(crate) fn changes(&self) -> u64 {
+        self.changes
+    }
+
+    pub fn insert(&mut self, pos: Pos, value: V) {
+        if self.map.get(&pos) != Some(&value) {
+            self.map.insert(pos, value);
+            self.changes += 1;
+        }
+    }
+
+    pub fn remove(&mut self, pos: &Pos) -> Option<V> {
+        let gone = self.map.remove(pos);
+        self.changes += u64::from(gone.is_some());
+        gone
+    }
+
+    pub fn retain(&mut self, mut keep: impl FnMut(&Pos, &V) -> bool) {
+        let before = self.map.len();
+        self.map.retain(|pos, value| keep(pos, value));
+        self.changes += u64::from(self.map.len() != before);
+    }
+
+    pub fn clear(&mut self) {
+        self.map.clear();
+        self.changes += 1;
     }
 }
 
@@ -228,6 +324,10 @@ mod tests {
         assert!(order.register(a, Some(View::Chute)) > sequence);
         assert_eq!(positions(&order, View::All), [b, c, a]);
         assert_eq!(positions(&order, View::Chute), [c, a]);
+        order.register(c, Some(View::Pipe));
+        assert_eq!(positions(&order, View::All), [b, a, c]);
+        assert_eq!(positions(&order, View::Chute), [a]);
+        assert_eq!(positions(&order, View::Pipe), [c]);
     }
 
     #[test]

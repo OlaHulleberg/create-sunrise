@@ -266,6 +266,24 @@ mod tests {
         assert_eq!(run(&mut r, 100), [told]);
     }
 
+    #[test]
+    fn a_station_on_other_track_is_none_a_package_goes_to() {
+        let mut r = line("There", [true, true]);
+        let id = r.trains[0].id;
+        let [there, off] = [at([80, 64, 1]), at([5, 80, 1])];
+        r.add_station(off);
+        r.stations.insert(off, "Off".into());
+        for x in 0..10 {
+            r.lay_track(at([x, 80, 0]), crate::track::TrackShape::Xo, None);
+        }
+        r.ensure(std::iter::once((0, &Curves::default())));
+        let on_track = |p| r.net.stations.iter().any(|(s, _)| *s == p);
+        assert!(on_track(there) && on_track(off));
+        assert_eq!(r.stations_of(id, vec![off, there]), [there]);
+        assert_eq!(r.stations_of(id, vec![off, at([1, 2, 3])]), []);
+        assert_eq!(r.stations_of(id + 1, vec![there]), []);
+    }
+
     /// Another mod's instruction that finds no way tells what `DestinationInstruction` tells, once;
     /// one that waits says nothing.
     #[test]

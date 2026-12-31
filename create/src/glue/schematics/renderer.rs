@@ -15,15 +15,20 @@ use super::transform::Placing;
 use crate::glue::contraptions::draw::{Lighting, draw_blocks, drawn_blocks, forget_carried};
 use crate::glue::contraptions::recorded::{Face4, Piece, Recorder, Swapped, What};
 use crate::glue::names::Named as _;
-use crate::glue::pipelines::{self, FACE_LIGHT, FACE_SPRITE, Pose};
+use crate::glue::pipelines::{
+    self, FACE_COLOUR, FACE_FRAME, FACE_LIGHT, FACE_SPRITE, FACE_VERTEX, Pose,
+};
 use crate::platform::{
-    BlockState, ClientHost, Compound, Direction, DrawBindings, HostBlockStates, LevelRef,
-    LightCoords, LightLayer, MeshDraw, ModelInstance, ModelRef, Overlay, SubmitCustomGeometryEvent,
-    Tag, TextureSource, WorldRenderView,
+    BakedQuad, BlockState, ClientHost, Compound, Direction, DrawBindings, HostBlockStates,
+    LevelRef, LightCoords, LightLayer, MeshBufferInit, MeshDescriptor, MeshDraw, MeshRef,
+    ModelInstance, ModelRef, Overlay, PipelineDrawError, SubmitCustomGeometryEvent, Tag,
+    TextureSource, WorldRenderView,
 };
 use create_engine::belt::CASING_SPRITE;
 use create_engine::schematic::{self as sch, Mirror, Rotation, Structure};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 /// A copy of a model: the block it is of, its pose in the schematic and its culled faces.
 struct Copy {
@@ -32,24 +37,45 @@ struct Copy {
     hidden: u8,
     /// Its block's own light, `0..=15`.
     emission: u8,
+    /// Where in [`Looks::lit`] its light is.
+    lit: u32,
 }
 
-/// A lit face, in the schematic's own space.
-struct GhostFace {
-    of: [i32; 3],
-    corners: [[f64; 3]; 4],
-    uv: [[f32; 2]; 4],
-    tint: u32,
-    unlit: bool,
+/// How a face looks, but for its place and its sprite.
+struct FaceLook {
+    tint: [u8; 3],
     shaded: bool,
-    emission: u8,
+    /// The way it looks in the schematic.
+    normal: [f32; 3],
+    /// Where in [`Looks::lit`] its light is, [`UNLIT`] for one that shines.
+    lit: u32,
+}
+
+const UNLIT: u32 = u32::MAX;
+
+/// All faces of one sprite.
+struct Sheaf {
+    sprite: String,
+    faces: Vec<FaceLook>,
+    kept: Kept,
+}
+
+/// Vertices in the schematic's own space and the colour of each, on the graphics card, or here when
+/// it takes no mesh of them.
+enum Kept {
+    Mesh(MeshRef),
+    Loose(Vec<u8>, Vec<u8>),
 }
 
 /// What a variant draws, by model and by sprite.
 #[derive(Default)]
 struct Looks {
     models: Vec<(ModelRef, u32, Vec<Copy>)>,
-    faces: Vec<(String, Vec<GhostFace>)>,
+    faces: Vec<Sheaf>,
+    /// The blocks that light is asked for, each with its own light.
+    lit: Vec<([i32; 3], u8)>,
+    /// The light at each of them, and the turn, that the faces are coloured for.
+    coloured: (Vec<LightCoords>, [[f32; 3]; 3]),
 }
 
 /// A block of a schematic where its variant has it.
@@ -71,50 +97,122 @@ struct Variant {
 /// How long a ghost that stays put is drawn with the light it was given, in ticks.
 const LIGHT_LASTS: i64 = 10;
 
-/// What a variant's [`Looks`] come to where it stands, kept while it stays there.
+/// Where a variant stands, kept while it stays there.
 struct Standing {
     frame: Pose,
     since: i64,
     models: Vec<(ModelRef, Vec<ModelInstance>)>,
-    /// The vertices of each sprite's faces, from where the ghost's own origin is.
-    faces: Vec<Vec<u8>>,
+}
+
+thread_local! {
+    /// The meshes of ghosts put away, to be given back.
+    static GONE: RefCell<Vec<MeshRef>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Gives back the meshes of ghosts put away. One the world or the resources took along is refused.
+pub(super) fn release_gone(host: &dyn ClientHost) {
+    for mesh in GONE.with_borrow_mut(std::mem::take) {
+        let _ = mesh.release(host);
+    }
+}
+
+impl Drop for Kept {
+    fn drop(&mut self) {
+        if let Kept::Mesh(mesh) = self {
+            GONE.with_borrow_mut(|gone| gone.push(*mesh));
+        }
+    }
+}
+
+impl Sheaf {
+    fn new(host: &dyn ClientHost, sprite: String, vertices: Vec<u8>, faces: Vec<FaceLook>) -> Self {
+        let colours = vec![0; faces.len() * 4 * FACE_COLOUR];
+        let buffers = [
+            MeshBufferInit::from_bytes(FACE_VERTEX as u32, &vertices),
+            MeshBufferInit::from_bytes(FACE_COLOUR as u32, &colours),
+        ];
+        let kept = match host.create_mesh(&MeshDescriptor::new(&buffers)) {
+            Ok(mesh) => Kept::Mesh(mesh),
+            Err(_) => Kept::Loose(vertices, colours),
+        };
+        Sheaf {
+            sprite,
+            faces,
+            kept,
+        }
+    }
+
+    fn colour(&mut self, host: &dyn ClientHost, lights: &[LightCoords], turn: &[[f32; 3]; 3]) {
+        let mut bytes = Vec::with_capacity(self.faces.len() * 4 * FACE_COLOUR);
+        for f in &self.faces {
+            bytes.extend([f.colour(lights, turn); 4].iter().flatten());
+        }
+        match &mut self.kept {
+            // Refused by one that is gone, which the draw finds out.
+            Kept::Mesh(mesh) => _ = mesh.write_vertices(host, 1, 0, &bytes),
+            Kept::Loose(_, colours) => *colours = bytes,
+        }
+    }
+}
+
+impl FaceLook {
+    /// Its tint shaded as a block's side is when `turn` turns it, and its light where the shader
+    /// reads it.
+    fn colour(&self, lights: &[LightCoords], turn: &[[f32; 3]; 3]) -> [u8; 4] {
+        let light = match lights.get(self.lit as usize) {
+            Some(light) => light.sky << 4 | light.block,
+            None => 0xFF,
+        };
+        let shade = if self.shaded {
+            let n = turn.map(|row| (0..3).map(|i| row[i] * self.normal[i]).sum());
+            shade(n)
+        } else {
+            1.0
+        };
+        let [r, g, b] = self.tint.map(|c| (f32::from(c) * shade).round() as u8);
+        [r, g, b, light]
+    }
 }
 
 impl Standing {
-    fn new(host: &dyn ClientHost, looks: &Looks, frame: Pose, since: i64) -> Self {
+    fn new(
+        host: &dyn ClientHost,
+        looks: &mut Looks,
+        frame: Pose,
+        since: i64,
+        before: Option<Standing>,
+    ) -> Self {
         let level = host.level(host.dimension());
-        let mut lights: HashMap<([i32; 3], u8), LightCoords> = HashMap::new();
-        let mut light = |of: [i32; 3], emission: u8| {
-            *lights.entry((of, emission)).or_insert_with(|| {
+        let lights: Vec<LightCoords> = (looks.lit.iter())
+            .map(|&(of, emission)| {
                 let centre = frame.apply(of.map(|v| f64::from(v) + 0.5));
                 sample_light(host, level, centre, emission)
             })
-        };
+            .collect();
+        let coloured = (lights, normal_turn(&frame));
+        if looks.coloured != coloured {
+            for sheaf in &mut looks.faces {
+                sheaf.colour(host, &coloured.0, &coloured.1);
+            }
+            looks.coloured = coloured;
+        } else if let Some(before) = before
+            && before.frame == frame
+        {
+            return Standing { since, ..before };
+        }
         let models = looks.models.iter().map(|(model, tint, copies)| {
             let copies = copies.iter().map(|c| {
                 let (at, turned) = frame.then(&c.pose).parts();
-                let light = light(c.of, c.emission);
+                let light = looks.coloured.0[c.lit as usize];
                 ModelInstance::new(at, turned, *tint, light, Overlay::NONE)
                     .with_hidden_faces(c.hidden)
             });
             (*model, copies.collect())
         });
-        let models = models.collect();
-        let origin = frame.apply([0.0; 3]);
-        let faces = looks.faces.iter().map(|(_, faces)| {
-            let mut vertices = Vec::with_capacity(faces.len() * 4 * VERTEX);
-            for f in faces {
-                let corners = f.corners.map(|c| frame.apply(c));
-                put_face(&mut vertices, f, &corners, origin, light(f.of, f.emission));
-            }
-            vertices
-        });
-        let faces = faces.collect();
         Standing {
             frame,
             since,
-            models,
-            faces,
+            models: models.collect(),
         }
     }
 
@@ -218,7 +316,7 @@ impl Variant {
                 out.add(piece, state, emission);
             }
         }
-        out.looks
+        out.finish()
     }
 }
 
@@ -230,6 +328,13 @@ enum Look {
     Faces,
 }
 
+/// A face of a block state's model.
+struct Quad {
+    face: Face4,
+    shaded: bool,
+    emission: u8,
+}
+
 /// Sorts what was recorded by model and sprite.
 struct Sorted<'a> {
     host: &'a dyn ClientHost,
@@ -239,7 +344,11 @@ struct Sorted<'a> {
     /// Where tints are asked for: a ghost moves, and has no biome of its own.
     eye: [i32; 3],
     models: HashMap<(ModelRef, u32), usize>,
+    /// The vertices and the looks of each sprite's faces.
+    faces: Vec<(String, Vec<u8>, Vec<FaceLook>)>,
     sprites: HashMap<String, usize>,
+    quads: HashMap<BlockState, Rc<[Quad]>>,
+    lit: HashMap<([i32; 3], u8), u32>,
 }
 
 impl<'a> Sorted<'a> {
@@ -251,7 +360,10 @@ impl<'a> Sorted<'a> {
             looks: Looks::default(),
             of_state: HashMap::new(),
             models: HashMap::new(),
+            faces: Vec::new(),
             sprites: HashMap::new(),
+            quads: HashMap::new(),
+            lit: HashMap::new(),
         }
     }
 
@@ -263,6 +375,7 @@ impl<'a> Sorted<'a> {
             pose,
             hidden: 0,
             emission,
+            lit: self.lit(of, emission),
         };
         match what {
             What::Block(drawn) => {
@@ -300,6 +413,14 @@ impl<'a> Sorted<'a> {
         }
     }
 
+    fn lit(&mut self, of: [i32; 3], emission: u8) -> u32 {
+        let all = &mut self.looks.lit;
+        *self.lit.entry((of, emission)).or_insert_with(|| {
+            all.push((of, emission));
+            all.len() as u32 - 1
+        })
+    }
+
     fn copy(&mut self, model: ModelRef, tint: u32, copy: Copy) {
         let models = &mut self.looks.models;
         let at = *self.models.entry((model, tint)).or_insert_with(|| {
@@ -322,6 +443,39 @@ impl<'a> Sorted<'a> {
         sprites.into_iter().flatten().any(|s| s.cutout)
     }
 
+    /// The faces of `state`'s model.
+    fn quads(&mut self, state: BlockState) -> Rc<[Quad]> {
+        if let Some(quads) = self.quads.get(&state) {
+            return quads.clone();
+        }
+        let assets = self.host.render_assets();
+        let keys = assets.block_state_models(state).ok();
+        let models =
+            (keys.iter().flat_map(|k| k.iter())).filter_map(|k| assets.baked_model(k).ok());
+        let quads: Rc<[Quad]> = models
+            .flat_map(|m| m.quads().map(|q| self.quad(state, &q)).collect::<Vec<_>>())
+            .collect();
+        self.quads.insert(state, quads.clone());
+        quads
+    }
+
+    fn quad(&self, state: BlockState, q: &BakedQuad<'_>) -> Quad {
+        let tint = q
+            .baked_argb
+            .or_else(|| self.host.block_tint_color(state, q.tint_index, self.eye));
+        Quad {
+            face: Face4 {
+                sprite: q.sprite.to_owned(),
+                corners: *q.positions,
+                uv: *q.uvs,
+                tint: tint.unwrap_or(0xFF_FFFF),
+                unlit: false,
+            },
+            shaded: q.shade,
+            emission: q.light_emission,
+        }
+    }
+
     /// The faces of `state`'s model under `pose`, with a sprite `swapped` if one is. False when
     /// it has none.
     fn faces(
@@ -331,40 +485,30 @@ impl<'a> Sorted<'a> {
         swapped: Option<&Swapped>,
         copy: &Copy,
     ) -> bool {
-        let host = self.host;
-        let assets = host.render_assets();
-        let Ok(keys) = assets.block_state_models(state) else {
-            return false;
-        };
-        let mut any = false;
-        for q in keys
-            .iter()
-            .filter_map(|k| assets.baked_model(k).ok())
-            .flat_map(|m| m.quads().collect::<Vec<_>>())
-        {
-            let s = swapped.filter(|s| s.source == q.sprite);
-            let tint = q
-                .baked_argb
-                .or_else(|| host.block_tint_color(state, q.tint_index, self.eye));
-            let face = Face4 {
-                sprite: s.map_or(q.sprite, |s| &s.target).to_owned(),
-                corners: *q.positions,
-                uv: q.uvs.map(|uv| match s {
-                    Some(s) => [0, 1].map(|i| uv[i] * s.scale[i] + s.offset[i]),
-                    None => uv,
-                }),
-                tint: tint.unwrap_or(0xFF_FFFF),
-                unlit: false,
-            };
-            any = true;
+        let quads = self.quads(state);
+        for q in quads.iter() {
+            let emission = copy.emission.max(q.emission);
             let copy = Copy {
                 pose,
-                emission: copy.emission.max(q.light_emission),
+                emission,
+                lit: self.lit(copy.of, emission),
                 ..*copy
             };
-            self.face(&face, q.shade, &copy);
+            match swapped.filter(|s| s.source == q.face.sprite) {
+                Some(s) => {
+                    let face = Face4 {
+                        sprite: s.target.clone(),
+                        uv: (q.face.uv).map(|uv| [0, 1].map(|i| uv[i] * s.scale[i] + s.offset[i])),
+                        corners: q.face.corners,
+                        tint: q.face.tint,
+                        unlit: false,
+                    };
+                    self.face(&face, q.shaded, &copy);
+                }
+                None => self.face(&q.face, q.shaded, &copy),
+            }
         }
-        any
+        !quads.is_empty()
     }
 
     fn face(&mut self, f: &Face4, shaded: bool, copy: &Copy) {
@@ -372,54 +516,62 @@ impl<'a> Sorted<'a> {
         if on_solid(&corners, copy.of, self.solid) {
             return;
         }
-        let faces = &mut self.looks.faces;
-        let at = *self.sprites.entry(f.sprite.clone()).or_insert_with(|| {
-            faces.push((f.sprite.clone(), Vec::new()));
-            faces.len() - 1
+        let at = match self.sprites.get(&f.sprite) {
+            Some(at) => *at,
+            None => {
+                self.faces.push((f.sprite.clone(), Vec::new(), Vec::new()));
+                (self.sprites).insert(f.sprite.clone(), self.faces.len() - 1);
+                self.faces.len() - 1
+            }
+        };
+        let (_, vertices, faces) = &mut self.faces[at];
+        put_face(vertices, f, &corners);
+        let [_, r, g, b] = f.tint.to_be_bytes();
+        faces.push(FaceLook {
+            tint: [r, g, b],
+            shaded: shaded && !f.unlit,
+            normal: normal(&corners),
+            lit: if f.unlit { UNLIT } else { copy.lit },
         });
-        faces[at].1.push(GhostFace {
-            of: copy.of,
-            corners,
-            uv: f.uv,
-            tint: f.tint,
-            unlit: f.unlit,
-            shaded,
-            emission: copy.emission,
-        });
+    }
+
+    fn finish(self) -> Looks {
+        let host = self.host;
+        let faces = self.faces.into_iter();
+        Looks {
+            faces: faces.map(|(s, v, f)| Sheaf::new(host, s, v, f)).collect(),
+            ..self.looks
+        }
     }
 }
 
 /// The three prebuilt variants of the deployed schematic (`renderers[0..3]` in `SchematicHandler`).
 pub(super) struct Preview {
-    /// `[None, FrontBack, LeftRight]`.
-    variants: [Variant; 3],
+    structure: Structure,
+    /// `[None, FrontBack, LeftRight]`, each made as it is first shown.
+    variants: [Option<Variant>; 3],
 }
 
 impl Preview {
-    /// Load the held schematic's file and build all three mirror variants.
+    /// Load the held schematic's file.
     pub(super) fn load(host: &dyn ClientHost, owner: Option<&str>, file: &str) -> Option<Self> {
         let structure = super::body::preview_structure(host, owner, file)?;
-        if structure.size == [0; 3] {
-            return None;
-        }
-        let variants = [
-            Variant::build(host, &structure, Mirror::None),
-            Variant::build(host, &structure, Mirror::FrontBack),
-            Variant::build(host, &structure, Mirror::LeftRight),
-        ];
-        Some(Self { variants })
+        (structure.size != [0; 3]).then_some(Self {
+            structure,
+            variants: [None, None, None],
+        })
     }
 
     /// The sprites its faces show.
     pub(super) fn sprites(&self) -> HashSet<&str> {
-        let looks = self.variants.iter().filter_map(|v| v.looks.as_ref());
+        let looks = (self.variants.iter().flatten()).filter_map(|v| v.looks.as_ref());
         looks
-            .flat_map(|l| l.faces.iter().map(|f| f.0.as_str()))
+            .flat_map(|l| l.faces.iter().map(|f| f.sprite.as_str()))
             .collect()
     }
 
     pub(super) fn clear_models(&mut self) {
-        for v in &mut self.variants {
+        for v in self.variants.iter_mut().flatten() {
             v.looks = None;
             v.standing = None;
         }
@@ -436,17 +588,24 @@ impl Preview {
     ) {
         let pt = event.view.partial_tick;
         let (fb, lr) = placing.scales(pt);
-        let variant = &mut self.variants[variant_index(fb, lr)];
+        let at = variant_index(fb, lr);
+        let variant = self.variants[at].get_or_insert_with(|| {
+            let mirror = [Mirror::None, Mirror::FrontBack, Mirror::LeftRight][at];
+            Variant::build(host, &self.structure, mirror)
+        });
         if variant.looks.is_none() {
             variant.looks = Some(variant.looks(host, event.view));
         }
-        let Some(looks) = &variant.looks else { return };
+        let Some(looks) = &mut variant.looks else {
+            return;
+        };
 
         let (origin, linear) = placing.block_transform(pt);
         let frame = Pose::of(origin, linear);
         let now = event.view.game_time;
         if !matches!(&variant.standing, Some(s) if s.holds(frame, now)) {
-            variant.standing = Some(Standing::new(host, looks, frame, now));
+            let before = variant.standing.take();
+            variant.standing = Some(Standing::new(host, looks, frame, now, before));
         }
         let Some(standing) = &variant.standing else {
             return;
@@ -463,84 +622,85 @@ impl Preview {
         else {
             return;
         };
-        let camera = event.view.camera.position;
-        let origin = frame.apply([0.0; 3]);
-        let by = [0, 1, 2].map(|i| (origin[i] - camera[i]) as f32);
-        for ((sprite, _), faces) in looks.faces.iter().zip(&standing.faces) {
-            let Some(sheet) = sheets.of(sprite) else {
+        let frame = face_frame(&frame, event.view.camera.position);
+        let mut gone = false;
+        for sheaf in &looks.faces {
+            let Some(sheet) = sheets.of(&sheaf.sprite) else {
                 continue;
             };
-            let vertices = moved(faces, by);
-            let draw = MeshDraw::vertices(0..(vertices.len() / VERTEX) as u32);
             let bindings = DrawBindings::new()
+                .inline_uniform(FACE_FRAME, &frame)
                 .texture(FACE_SPRITE, sheet)
                 .texture(FACE_LIGHT, TextureSource::Lightmap);
-            // Refused in the frame its texture is made in.
-            let _ = event
-                .draw
-                .draw_vertices(pipeline, &[&vertices], None, draw, &bindings);
+            let draw = MeshDraw::vertices(0..sheaf.faces.len() as u32 * 4);
+            // A texture is refused in the frame it is made in.
+            let drawn = match &sheaf.kept {
+                Kept::Mesh(mesh) => event.draw.draw_mesh(pipeline, *mesh, draw, &bindings),
+                Kept::Loose(vertices, colours) => {
+                    let buffers = [vertices.as_slice(), colours.as_slice()];
+                    (event.draw).draw_vertices(pipeline, &buffers, None, draw, &bindings)
+                }
+            };
+            gone |= matches!(drawn, Err(PipelineDrawError::Mesh(_)));
+        }
+        if gone {
+            variant.looks = None;
+            variant.standing = None;
         }
     }
 }
 
-/// The bytes of a vertex (`VertexFormat::position_tex_color`).
-const VERTEX: usize = 24;
-
-/// Appends `f`'s four vertices, its corners in the world being `corners`, told from
-/// `origin`: its tint shaded as a block's side is, and the light where the shader reads it.
-fn put_face(
-    out: &mut Vec<u8>,
-    f: &GhostFace,
-    corners: &[[f64; 3]; 4],
-    origin: [f64; 3],
-    light: LightCoords,
-) {
-    let (shade, light) = if f.unlit {
-        (1.0, 0xFF)
-    } else {
-        let shade = if f.shaded { shade(corners) } else { 1.0 };
-        (shade, light.sky << 4 | light.block)
-    };
-    let [_, r, g, b] = f.tint.to_be_bytes();
-    let color = [r, g, b].map(|c| (f32::from(c) * shade).round() as u8);
-    for (corner, uv) in corners.iter().zip(f.uv) {
-        for i in 0..3 {
-            out.extend(((corner[i] - origin[i]) as f32).to_le_bytes());
-        }
-        out.extend(uv.iter().flat_map(|v| v.to_le_bytes()));
-        out.extend(color);
-        out.push(light);
-    }
+/// What the shader puts the faces in the world by ([`FACE_FRAME`]): the rows of `frame` as seen from
+/// the camera.
+fn face_frame(frame: &Pose, camera: [f64; 3]) -> Vec<u8> {
+    let (at, linear) = frame.parts();
+    let rows = [0, 1, 2].map(|r| {
+        let [x, y, z] = [0, 1, 2].map(|c| linear[r * 4 + c]);
+        [x, y, z, (at[r] - camera[r]) as f32]
+    });
+    rows.iter()
+        .flatten()
+        .flat_map(|v| v.to_le_bytes())
+        .collect()
 }
 
-/// `vertices` with each one's position moved `by`.
-fn moved(vertices: &[u8], by: [f32; 3]) -> Vec<u8> {
-    let mut out = vertices.to_vec();
-    for vertex in out.as_chunks_mut::<VERTEX>().0 {
-        for (at, by) in vertex.as_chunks_mut::<4>().0.iter_mut().zip(by) {
-            *at = (f32::from_le_bytes(*at) + by).to_le_bytes();
-        }
-    }
-    out
+/// The rows of what turns a face's normal along with `frame`.
+fn normal_turn(frame: &Pose) -> [[f32; 3]; 3] {
+    let (_, linear) = frame.parts();
+    let row = |r: usize| [0, 1, 2].map(|c| linear[r % 3 * 4 + c]);
+    [0, 1, 2].map(|r| cross(row(r + 1), row(r + 2)))
 }
 
-/// How a face is shaded by the way it looks: full up, half down, 0.8 along z and 0.6 along x.
-fn shade(corners: &[[f64; 3]; 4]) -> f32 {
-    let [a, b, c, _] = corners;
-    let (u, v) = (
-        [0, 1, 2].map(|i| b[i] - a[i]),
-        [0, 1, 2].map(|i| c[i] - b[i]),
-    );
-    let n = [0, 1, 2].map(|i| {
+fn cross(u: [f32; 3], v: [f32; 3]) -> [f32; 3] {
+    [0, 1, 2].map(|i| {
         let (j, k) = ((i + 1) % 3, (i + 2) % 3);
         u[j] * v[k] - u[k] * v[j]
-    });
-    let long = n.iter().map(|v| v * v).sum::<f64>();
+    })
+}
+
+/// The way a face with `corners` looks.
+fn normal(corners: &[[f64; 3]; 4]) -> [f32; 3] {
+    let [a, b, c, _] = corners;
+    let side = |a: &[f64; 3], b: &[f64; 3]| [0, 1, 2].map(|i| (b[i] - a[i]) as f32);
+    cross(side(a, b), side(b, c))
+}
+
+/// Appends `f`'s four vertices, its corners in the schematic being `corners`.
+fn put_face(out: &mut Vec<u8>, f: &Face4, corners: &[[f64; 3]; 4]) {
+    for (corner, uv) in corners.iter().zip(f.uv) {
+        out.extend(corner.iter().flat_map(|v| (*v as f32).to_le_bytes()));
+        out.extend(uv.iter().flat_map(|v| v.to_le_bytes()));
+    }
+}
+
+/// How a face that looks along `n` is shaded: full up, half down, 0.8 along z and 0.6 along x.
+fn shade(n: [f32; 3]) -> f32 {
+    let long = n.iter().map(|v| v * v).sum::<f32>();
     if long == 0.0 {
         return 1.0;
     }
     let up = if n[1] > 0.0 { 1.0 } else { 0.5 };
-    ((n[0] * n[0] * 0.6 + n[1] * n[1] * up + n[2] * n[2] * 0.8) / long) as f32
+    (n[0] * n[0] * 0.6 + n[1] * n[1] * up + n[2] * n[2] * 0.8) / long
 }
 
 /// Whether a face of the block at `of` lies against a solid block of the schematic.
@@ -681,30 +841,33 @@ mod tests {
             [3.0, 1.0, 0.0],
         ];
         let down = [up[3], up[2], up[1], up[0]];
-        assert!((shade(&east) - 0.6).abs() < 1e-6);
-        assert_eq!((shade(&up), shade(&down)), (1.0, 0.5));
+        assert!((shade(normal(&east)) - 0.6).abs() < 1e-6);
+        assert_eq!((shade(normal(&up)), shade(normal(&down))), (1.0, 0.5));
         let solid = HashSet::from([[3, 0, 0]]);
         assert!(on_solid(&east, of, &solid));
         assert!(!on_solid(&up, of, &solid));
-        let face = GhostFace {
-            of,
-            corners: east,
-            uv: [[0.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0]],
-            tint: 0xFF_FFFF,
-            unlit: false,
+
+        let face = FaceLook {
+            tint: [255; 3],
             shaded: true,
-            emission: 0,
+            normal: normal(&east),
+            lit: 0,
         };
-        let mut out = Vec::new();
-        let light = LightCoords::new(3, 12).unwrap();
-        put_face(&mut out, &face, &east, [3.0, 0.0, 0.0], light);
-        assert_eq!(out.len(), 4 * VERTEX);
-        assert_eq!(&out[4..8], &1.0f32.to_le_bytes());
-        assert_eq!(&out[20..24], &[153, 153, 153, 0xC3]);
-        let on = moved(&out, [2.0, -1.0, 0.5]);
-        assert_eq!(&on[24..28], &2.0f32.to_le_bytes());
-        assert_eq!(&on[28..32], &(-1.0f32).to_le_bytes());
-        assert_eq!((on.len(), &on[36..48]), (out.len(), &out[36..48]));
+        let lights = [LightCoords::new(3, 12).unwrap()];
+        let stands = Pose::at([10.0, 64.0, -20.0]);
+        let colour = |f: &FaceLook, frame: Pose| f.colour(&lights, &normal_turn(&frame));
+        assert_eq!(colour(&face, stands), [153, 153, 153, 0xC3]);
+        // It looks north when the ghost is turned, however thin a flip makes it.
+        let turned = stands.rotate([0.0, 1.0, 0.0], 90.0, [0.0; 3]);
+        assert_eq!(colour(&face, turned), [204, 204, 204, 0xC3]);
+        let thin = turned.scale([0.25, 1.0, 1.0]);
+        assert_eq!(colour(&face, thin), [204, 204, 204, 0xC3]);
+        let shines = FaceLook {
+            shaded: false,
+            lit: UNLIT,
+            ..face
+        };
+        assert_eq!(colour(&shines, turned), [255; 4]);
     }
 
     #[test]

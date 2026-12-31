@@ -354,7 +354,7 @@ pub(super) fn deployer_punches(dim: usize, key: [i32; 3], local: [i32; 3]) -> bo
 /// value box's looks, all written again where it goes back; the last flap of a funnel or tunnel,
 /// which Create sends and never saves (`FunnelFlapPacket`); a powered shaft's engine, which
 /// `PoweredShaftBlockEntity.read` keeps and the port leaves out on purpose (the engine in front
-/// drives the shaft again); a belt segment's chain, which a moved
+/// drives the shaft again) and what an engine was told of its shaft; a belt segment's chain, which a moved
 /// segment does not read (`BeltBlockEntity.read` skips `Controller`, `Index` and `Length` when
 /// `wasMoved`) and `initBelt` writes again; and its item slots, carried as slots (`items_as_slots`:
 /// not for a block of another mod acting as one of Create's whose block entity has no slots,
@@ -365,6 +365,7 @@ fn derived_key(block: Option<Block>, k: &str, items_as_slots: bool) -> bool {
         || kinetics::network_key(k)
         || (block == Some(Block::PoweredShaft)
             && [kinetics::ENGINE, crate::glue::fluids::engine::STEAM].contains(&k))
+        || (block == Some(Block::SteamEngine) && k == crate::glue::fluids::engine::SHAFT_STANDS)
         || [
             kinetics::BRACKET,
             super::draw::KEY,
@@ -10918,6 +10919,8 @@ mod tests {
                         .iter()
                         .any(|k| derived_key(Some(Block::Shaft), k, true))
                 );
+                let stands = crate::glue::fluids::engine::SHAFT_STANDS;
+                assert!(derived_key(Some(Block::SteamEngine), stands, true));
                 with_test_world(world, || {
                     let taken = take_block_data(&mut s.level(), pos, &mut TakenParts::new());
                     assert_eq!(

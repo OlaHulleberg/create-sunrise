@@ -171,6 +171,7 @@ pub mod sticker;
 pub mod stock;
 pub mod structure_log;
 pub mod symmetry;
+pub mod taken_from;
 pub mod tank;
 pub mod told;
 pub mod tool_looks;

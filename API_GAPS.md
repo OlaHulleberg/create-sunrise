@@ -86,6 +86,11 @@ API, and remove it once the API has it and the port uses it.
   tick. They push each other apart and the rear one can go back in; it does so without Create too (Dev `814d486`). The
   port starts the cooldown of two carts that were coupled again each tick for three seconds; plain carts still do it. Letting each
   one in as many ticks after the other as they went in would do. sunrise-org/sunrise#8633
+- **Discarding a vehicle whose rider travels in the same tick**: a mob got off an item display and went to another level with
+  `EntityRef::teleport_to_level`; the display, discarded before or after that call in the same tick, was gone (`discard` true,
+  its handle and UUID found nothing) and stood there again from the next tick on, under the same id, until it was discarded
+  again (Dev `814d486`, each of three tries; one discarded a tick later stays gone). The port's train seats go a tick after
+  their riders. The removal holding would do. sunrise-org/sunrise#8884
 - **A removal's reason on `entity_leave_level`**: the hook is told the dimension, entity and kind, not whether the
   entity was removed or its chunk unloaded (NeoForge's event has no reason either). The cart couplings tell the two
   apart by reading the dead cart's chunk: unloaded means it left with its column; a stopping server is flagged from
@@ -183,6 +188,11 @@ API, and remove it once the API has it and the port uses it.
   that does nothing in the air (named by id, so a new one of the game must be added). With another mod's item there, unless
   it is a block, or one of the game's that finds nothing to do (a bow without arrows, food when full, a brush), the off
   hand does nothing, where Create asks it. Asked in sunrise-org/sunrise#1068
+- **A click on another player**: neither `entity_interact` nor `entity_interact_specific` is called when the entity clicked is
+  a player (Dev `814d486`, dedicated server, two clients; the same clicks on a villager call both). Their docs name no
+  exception, and `Player.interactOn` runs for players too. Create uses: a schedule handed to a player in a conductor's seat
+  ([`ScheduleItem.java:70`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/trains/schedule/ScheduleItem.java#L70)).
+  The hooks called for players as for other entities would do. sunrise-org/sunrise#8885
 - **An entity type's custom-data permission** (`EntityType.onlyOpCanSetNbt`): schematics apply vanilla's built-in
   policy to each entity and passenger. Unprivileged printing omits modded entity data until the SDK
   exposes its type's permission. Game-master actions may use registered modded types. sunrise-org/sunrise#6234

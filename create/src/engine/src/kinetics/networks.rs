@@ -1,6 +1,5 @@
 //! Create's KineticNetwork and TorquePropagator, owned by one dimension.
-use super::Node;
-use std::collections::{HashMap, HashSet};
+use super::{HashMap, HashSet, Node};
 
 /// Generation identity of Create's KineticBlockEntity within this dimension: node slots are
 /// recycled, so a retained member is matched by the entity, not by its slot.
@@ -320,6 +319,11 @@ impl TorquePropagator {
     /// Only this entity's base tick consumes its flag; never drain an entire network.
     pub(super) fn take_entity_dirty(&mut self, id: u32, nodes: &[Node]) -> bool {
         self.dirty.remove(&(id, Entity(nodes[id as usize].entity)))
+    }
+
+    pub(super) fn is_entity_dirty(&self, id: u32, nodes: &[Node]) -> bool {
+        self.dirty
+            .contains(&(id, Entity(nodes[id as usize].entity)))
     }
 
     pub(super) fn has_dirty(&self) -> bool {

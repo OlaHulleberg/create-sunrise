@@ -830,6 +830,8 @@ mod tests {
     const LITTLE: &str = "mymod:little_bogey[axis=x]";
     /// A bogey whose wheels are 1 apart, and one whose are 8 apart.
     const SHORT: &str = "mymod:short_bogey[axis=x]";
+    /// Its wheels as close as they may be.
+    const CLOSE: &str = "mymod:close_bogey[axis=x]";
     const LONG: &str = "mymod:long_bogey[axis=x]";
     const ORPHAN: &str = "mymod:orphan_bogey";
     const TORN: &str = "mymod:torn_bogey";
@@ -837,7 +839,9 @@ mod tests {
     const SMALL_BOGEY: &str = "create:small_bogey[axis=x,waterlogged=false]";
     const TRAIN_CONTROLS: &str =
         "create:controls[facing=east,open=false,virtual=false,waterlogged=false]";
-    const STATES: [(&str, u16); 15] = [
+    const CONTROLS_WEST: &str =
+        "create:controls[facing=west,open=false,virtual=false,waterlogged=false]";
+    const STATES: [(&str, u16); 17] = [
         (WIDE, 0),
         (WIDE_WET, 1),
         (WIDE_Z, 2),
@@ -852,7 +856,9 @@ mod tests {
         (POINT, 0),
         (SMALL_BOGEY, 0),
         (TRAIN_CONTROLS, 0),
+        (CONTROLS_WEST, 1),
         ("mymod:other", 0),
+        (CLOSE, 0),
     ];
 
     static KIND: OnceLock<BlockEntityTypeKey> = OnceLock::new();
@@ -875,6 +881,7 @@ mod tests {
             "mymod:fancy_bogey",
             "mymod:little_bogey",
             "mymod:short_bogey",
+            "mymod:close_bogey",
             "mymod:long_bogey",
             ORPHAN,
             TORN,
@@ -889,6 +896,7 @@ mod tests {
                 "mymod:wide_bogey",
                 "mymod:little_bogey",
                 "mymod:short_bogey",
+                "mymod:close_bogey",
                 "mymod:long_bogey",
                 ORPHAN,
                 TORN,
@@ -910,6 +918,10 @@ mod tests {
         let large = |b: &str| (Size::Large, b.to_owned());
         let point_answer = crate::api::trains::points::register_point(r, POINT, &points, point);
         assert_eq!(point_answer, Ok(()));
+        let close = api::Geometry::new(0.25, api::MIN_GEOMETRY, "mymod:close");
+        api::register_bogey(r, "mymod:close_bogey", &kind, close).unwrap();
+        let close = api::Style::new(vec![small("mymod:close_bogey")], "mymod:lengths");
+        api::register_style(r, "mymod:close", close).unwrap();
         let narrow = TrackTypes::new("mymod:narrow")
             .with_routes(vec!["mymod:narrow".into(), "create:standard".into()]);
         let rack = TrackTypes::new("mymod:rack").with_also(vec!["mymod:narrow".into()]);
@@ -1364,7 +1376,9 @@ mod tests {
             .glue
             .push(Glue::span([15, 65, 0], [19, 66, 0]));
         let kind = *KIND.get().unwrap();
-        for state in [WIDE, WIDE_WET, WIDE_Z, LITTLE, SHORT, LONG, ORPHAN, TORN] {
+        for state in [
+            WIDE, WIDE_WET, WIDE_Z, LITTLE, SHORT, CLOSE, LONG, ORPHAN, TORN,
+        ] {
             s.entity_block(state, kind);
         }
         for state in [FANCY, FANCY_WET, FANCY_Z] {
@@ -1762,6 +1776,34 @@ mod tests {
         );
     }
 
+    /// The block a style draws is in no carriage, so its state is told by its own.
+    #[test]
+    fn clients_are_told_the_name_of_the_state_a_bogey_is_drawn_as() {
+        use super::super::railway::{STATES_CHANNEL, TRAIN_CHANNEL, decode_state_names};
+        isolated_assembly(
+            "glue::trains::bogeys::tests::clients_are_told_the_name_of_the_state_a_bogey_is_drawn_as",
+            || {
+                let (mut s, world) = rig();
+                bogey(&mut s, 15, WIDE_WET, style_data("mymod:fancy", &[]));
+                s.place([15, 66, 0], TRAIN_CONTROLS);
+                s.join(1);
+                s.online = vec![1];
+                with_test_world(world, || {
+                    let fancy_wet = {
+                        let mut lv = s.level();
+                        assert!(assemble(&mut lv, STATION));
+                        super::super::car_id(lv.host.block_state_id(FANCY_WET).unwrap())
+                    };
+                    let on = |channel: &str| s.sent.iter().position(|m| m.1 == channel);
+                    let (names, train) = (on(STATES_CHANNEL), on(TRAIN_CHANNEL));
+                    assert!(names.is_some() && names < train, "{names:?} {train:?}");
+                    let names = decode_state_names(&s.sent[names.unwrap()].2);
+                    assert!(names.contains(&(fancy_wet, FANCY_WET.into())), "{names:?}");
+                });
+            },
+        );
+    }
+
     #[test]
     fn each_bogey_of_a_carriage_lands_the_data_the_train_kept_of_it_and_rides_back_in_a_save() {
         isolated_assembly(
@@ -1803,6 +1845,16 @@ mod tests {
                         assert!(lost.cars[0].contains(&(cell, block)), "{:?}", lost.cars[0]);
                     }
                     assert_eq!(lost.cars[0].len(), t.cars[0].len());
+                    // As its save is read.
+                    let mut unread = t.clone();
+                    unread.cars[0].retain(|(o, _)| *o != [0, 0, 0] && *o != [4, 0, 0]);
+                    let one = std::slice::from_ref(&unread);
+                    let list = trains_to_nbt(&*lv.host, one, &mut |_| Vec::new(), &|_| None);
+                    let saved = Compound::from([("trains".into(), list)]);
+                    let read = trains_from_nbt(&*lv.host, 0, &saved);
+                    for (cell, block) in [([0, 0, 0], wide), ([4, 0, 0], little)] {
+                        assert!(read[0].0.cars[0].contains(&(cell, block)), "{cell:?}");
+                    }
                     // Where the blocks are, nothing is added.
                     super::super::saved::restore_bogey_blocks(&mut lost);
                     assert_eq!(lost.cars[0].len(), t.cars[0].len());
@@ -1864,17 +1916,18 @@ mod tests {
     }
 
     #[test]
-    fn a_train_on_bogeys_spaced_1_or_8_lands_where_it_was_assembled_after_stopping_at_the_station()
+    fn a_train_on_bogeys_of_any_spacing_lands_where_it_was_assembled_after_stopping_at_the_station()
     {
         isolated_assembly(
-            "glue::trains::bogeys::tests::a_train_on_bogeys_spaced_1_or_8_lands_where_it_was_assembled_after_stopping_at_the_station",
+            "glue::trains::bogeys::tests::a_train_on_bogeys_of_any_spacing_lands_where_it_was_assembled_after_stopping_at_the_station",
             || {
                 let (mut s, world) = rig();
                 with_test_world(world, || {
-                    for state in [SHORT, LONG] {
+                    // The one with its wheels closest may stop with both past the middle.
+                    for (state, off) in [(SHORT, 3.0e-4), (LONG, 3.0e-4), (CLOSE, 0.06)] {
                         bogey(&mut s, 15, state, Compound::new());
                         s.place([15, 66, 0], TRAIN_CONTROLS);
-                        for jitter in [-3.0e-4, 0.0, 3.0e-4] {
+                        for jitter in [-off, 0.0, off] {
                             {
                                 let mut lv = s.level();
                                 assert!(assemble(&mut lv, STATION), "{state} {jitter}");
@@ -1903,6 +1956,45 @@ mod tests {
                         s.place([15, 66, 0], AIR);
                     }
                 });
+            },
+        );
+    }
+
+    /// Trains stop from either way at a station that picked none, as one a command placed: a train
+    /// on wheels this close lands where it lies, not the way the port gives the station.
+    #[test]
+    fn a_train_on_close_wheels_lands_where_it_lies_at_a_station_without_a_way() {
+        isolated_assembly(
+            "glue::trains::bogeys::tests::a_train_on_close_wheels_lands_where_it_lies_at_a_station_without_a_way",
+            || {
+                let (mut s, mut world) = rig();
+                world.railway.set_target(at(STATION), None);
+                world.ensure_railway();
+                let way = world.railway.net.bound[&at(STATION)].front;
+                assert!(way, "along x, away from the train");
+                world.railway.assembling.insert(at(STATION), [-1, 0, 0]);
+                let glue = Glue::span([13, 65, 0], [13, 66, 0]);
+                world.dims[0].glue.push(glue);
+                bogey(&mut s, 13, CLOSE, Compound::new());
+                s.place([13, 66, 0], CONTROLS_WEST);
+                with_test_world(world, || {
+                    let mut lv = s.level();
+                    assert!(assemble(&mut lv, STATION));
+                    with_world(|w| {
+                        let r = &mut w.railway;
+                        let g = &r.net.graph;
+                        let t = &mut r.trains[0].train;
+                        // It stops just short of the middle.
+                        let stop = f64::from(STATION[0]) + 0.48;
+                        let mut steer = create_engine::trains::Control::Steer(0);
+                        let front = t.carriage_ends(g, 0).0[0];
+                        t.travel(g, stop - front, &mut steer, false);
+                        let now = t.carriage_ends(g, 0).0[0];
+                        assert!((now - stop).abs() < 1.0e-6, "{now}");
+                    });
+                    assert!(disassemble(&mut lv, STATION, None));
+                });
+                assert_eq!(state_at(&mut s, [13, 65, 0]).as_deref(), Some(CLOSE));
             },
         );
     }
@@ -2110,6 +2202,8 @@ mod tests {
                         Err(RegisterError::UnknownStyle { id: id() })
                     );
                     api::register_renderer(r, "mymod:fancy", Size::Large, broken).unwrap();
+                    // The block's own default style, which a style not registered isn't drawn as.
+                    api::register_renderer(r, "mymod:wide", Size::Large, render).unwrap();
                 });
                 let data = Compound::from([("Paint".into(), Tag::Int(3))]);
                 let told = |style: &str| BogeyLook {
@@ -2136,7 +2230,9 @@ mod tests {
                 let turned = "rotate [1.0, 0.0, 0.0] -30 [0.0, 0.0, 0.0]";
                 assert_eq!(lines, ["push", turned, "pop", "unlit false"]);
                 assert!(!loud.draws(BogeySize::Small));
+                assert!(look(&told("mymod:wide")).draws(BogeySize::Large));
                 assert!(!gone.draws(BogeySize::Large));
+                assert_eq!(drawn(&gone), (false, Vec::new()));
 
                 // On a carriage it stands for the block's model, after the pose.
                 let model = crate::platform::LevelHost::block_state(&host, [0, 0, 0]);

@@ -7,7 +7,8 @@
 
 use crate::platform::{
     ClientHost, Identifier, PipelineBlend, PipelineTexture, RegisterRenderPipelinesEvent,
-    RenderPipeline, RenderPipelineRef, Sampler, SamplerAddress, SamplerFilter, WorldDepth,
+    RenderPipeline, RenderPipelineRef, Sampler, SamplerAddress, SamplerFilter,
+    VertexAttributeFormat, VertexFormat, VertexStepMode, WorldDepth,
 };
 
 /// A sprite-textured pipeline of the glue's.
@@ -111,6 +112,12 @@ const FACES: &str = "create:faces";
 /// The names its shader has for the sprite and the light.
 pub const FACE_SPRITE: &str = "FaceSprite";
 pub const FACE_LIGHT: &str = "FaceLight";
+/// Where it puts its vertices: the rows of their transform, as three `vec4`s.
+pub const FACE_FRAME: &str = "FaceFrame";
+/// The bytes of a vertex: its place and its texture coordinate.
+pub const FACE_VERTEX: usize = 20;
+/// The bytes of a vertex's colour, in a buffer of its own: its alpha is the light.
+pub const FACE_COLOUR: usize = 4;
 
 /// The pipeline of [`FACES`], None when the current resources couldn't build it.
 pub fn faces(host: &dyn ClientHost) -> Option<RenderPipelineRef> {
@@ -171,16 +178,26 @@ pub fn register(event: &mut RegisterRenderPipelinesEvent<'_>) {
                 .optional(),
         );
     }
-    if let (Ok(id), Ok(fragment)) = (
+    if let (Ok(id), Ok(shader)) = (
         Identifier::parse(FACES),
         Identifier::parse("create:core/faces"),
     ) {
+        let vertex = VertexFormat::builder(VertexStepMode::Vertex)
+            .attribute("Position", VertexAttributeFormat::Float32x3)
+            .attribute("UV0", VertexAttributeFormat::Float32x2);
+        let colour = VertexFormat::builder(VertexStepMode::Vertex)
+            .attribute("Color", VertexAttributeFormat::Unorm8x4);
+        let (Ok(vertex), Ok(colour)) = (vertex.build(), colour.build()) else {
+            return;
+        };
         let nearest = Sampler::new(SamplerFilter::Nearest, SamplerAddress::ClampToEdge);
         event.register(
-            RenderPipeline::new(id, fragment, PipelineBlend::Translucent, WorldDepth::Tested)
-                .vertex_shader(vertex.clone())
+            RenderPipeline::new(id, shader, PipelineBlend::Translucent, WorldDepth::Tested)
                 .depth_write(true)
                 .cull(false)
+                .vertex_binding(0, vertex)
+                .vertex_binding(1, colour)
+                .uniform_buffer(FACE_FRAME, 48)
                 .sampler(FACE_SPRITE, nearest)
                 .sampler(FACE_LIGHT, nearest)
                 .optional(),

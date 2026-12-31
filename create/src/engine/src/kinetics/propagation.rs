@@ -1,5 +1,6 @@
 //! Create RotationPropagator and GeneratingKineticBlockEntity lifecycle.
 use super::*;
+use std::collections::HashSet;
 impl Kinetics {
     /// RotationPropagator.getConnectedNeighbours, including non-ratio couplings.
     pub(super) fn get_connected_neighbours(&self, id: u32) -> Vec<u32> {
