@@ -9,6 +9,27 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## A hinge's top turning with its structure (branch `feat/api-hinge-client-angle`), in game on Dev `814d486`
+
+`hinge::client::angle` tells an addon's own drawing the angle a hinge's structure is drawn at. Played with a throwaway addon (not
+committed): a servo by the rules of Crafts & Additions' (MIT), a bar on its front drawn by that angle beside an arm of planks. "Server" is
+a dedicated server with a separate client.
+
+| | Single player | Server |
+| --- | --- | --- |
+| Facing up, east, north and down, on the way and at the target: bar and arm together | right | north right, the others not looked at |
+| From one limit (180) to the other (-180) through 0, at 16 rpm | together in each of six pictures | together |
+| Turned round on the way | right | right |
+| A drill on the arm stalled by obsidian, then let go | both stand, both go on | not played |
+| Landed upside down at a limit and taken up again there | the bar at the new zero | not played |
+| The world closed and opened, or joined again, on the way | goes on, together | together |
+| The game frozen (`/tick freeze`) | not played | together |
+
+- **Tests:** the angle against the one the structure is drawn at, tick by tick and between ticks, both ways through half a turn, held,
+  landed, and with the key gone. Four deliberate breaks each fail it.
+
+Not played: a second player looking on, another dimension.
+
 ## Placed bogeys under the wrench and their looks (branch `feat/api-bogey-wrench`, #1266), in game on Dev `814d486`
 
 Create's wrench takes a placed bogey through the styles of its cycle group, a station's click changes an addon bogey's size, and an addon

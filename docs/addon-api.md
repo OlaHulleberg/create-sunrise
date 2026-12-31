@@ -1480,7 +1480,9 @@ told once per target and interpolate the turn themselves, and an actor stall hol
 `disassemble` puts it back into the world at the nearest quarter turn. `state` reads
 `HingeState { assembled, angle, stalled }`. Create saves the structure under the block entity's
 `HingeContraption`, and lands it when the block goes. A block entity with
-its own update tag puts `hinge::synced_keys` in it. See [Addon hinges](addon-hinge.md) for the
+its own update tag puts `hinge::synced_keys` in it. From the release after `6.0.11-0.2.13`,
+`hinge::client::angle(data, draw)` gives its own drawing the angle the structure is drawn at, for a
+top that turns with it. See [Addon hinges](addon-hinge.md) for the
 example, the errors, turning, persistence and limits.
 
 ---

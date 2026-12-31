@@ -110,6 +110,8 @@ and holds it there:
   target, and goes the short way round: the signed difference falls in `(-180, 180]`, and half a
   turn goes the positive way. `angle` may be any finite number, so `-90` and `270` are the same
   target.
+  To go the long way round (a motor with limits, from `170` back to `-170` through `0`), aim less than half a
+  turn ahead on that side, and further on before it gets there.
 - `rpm` is revolutions per minute, as Create's speeds are: `0.3 * rpm` degrees a tick
   (`convertToAngular`). `0` holds the structure where it stands.
 - It stops at `angle`, as a sequenced gearshift's turn stops (`Turn`'s limit).
@@ -145,7 +147,33 @@ server is not ticking the level, or `pos` is not a loaded registered hinge.
 - `stalled`, whether an actor stalls it.
 
 It is `None` when no world is open, Create is changing it, or `pos` is not a loaded registered
-hinge. Every call is server-thread only.
+hinge. Every call but `hinge::client`'s is server-thread only.
+
+## Drawing what turns with the structure
+
+Create draws the structure, not the block that holds it. From the release after `6.0.11-0.2.13`,
+`hinge::client::angle(data, draw)` gives a block entity's own `block_entity_submit` the angle the
+structure is drawn at in that frame (`IBearingBlockEntity.getInterpolatedAngle`), for a top like a
+bearing's that turns with it:
+
+```rust
+use create::api::contraptions::hinge;
+
+fn block_entity_submit(&self, _: &dyn ClientHost, event: &mut BlockEntitySubmitEvent<'_>) {
+    let angle = hinge::client::angle(event.entity.nbt(), &*event.draw);
+    event.draw.push();
+    // About the axis of the facing it was assembled with, here up.
+    event.draw.rotate_about([0.0, 1.0, 0.0], angle.unwrap_or(0.0), [0.5; 3]);
+    draw_top(event.draw);
+    event.draw.pop();
+}
+```
+
+It is in `(-180, 180]` and measured as `HingeState::angle` is, so about the positive way of the
+axis whichever way the block faces. It is `None` when the data tells of no structure: nothing is
+assembled, or the block entity sends an update tag of its own without `hinge::synced_keys`. The
+angle is of that one frame, so don't keep what is drawn by it (`kinetics::client::keep`) while
+there is one.
 
 ## Saving, syncing and removal
 

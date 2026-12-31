@@ -20,11 +20,11 @@ use crate::glue::world::{
     is_busy, is_open, level_index_for_key, level_of, try_with_world, with_world,
 };
 use crate::platform::{
-    BlockEntityOnLoadEvent, BlockEntityPart, BlockEntityRef, BlockEntityRenderBoundingBoxEvent,
-    BlockEntitySaveAdditionalEvent, BlockEntitySubmitEvent, BlockEntityTypeKey,
-    BlockEntityUpdateTagEvent, BlockEntityViewDistanceEvent, BlockPart, BlockState, ClientHost,
-    CodecContext, Compound, Direction, Host, ItemStack, LevelHost, LevelRef, Registrar, ServerHost,
-    Tag,
+    BlockEntityDrawContext, BlockEntityOnLoadEvent, BlockEntityPart, BlockEntityRef,
+    BlockEntityRenderBoundingBoxEvent, BlockEntitySaveAdditionalEvent, BlockEntitySubmitEvent,
+    BlockEntityTypeKey, BlockEntityUpdateTagEvent, BlockEntityViewDistanceEvent, BlockPart,
+    BlockState, ClientHost, CodecContext, Compound, Direction, Host, ItemStack, LevelHost,
+    LevelRef, Registrar, ServerHost, Tag,
 };
 use create_engine::bearing::{self, Turn};
 use create_engine::contraption::{self, Refused};
@@ -871,4 +871,10 @@ pub(crate) fn state(host: &dyn ServerHost, level: LevelRef, pos: [i32; 3]) -> Op
             stalled: false,
         },
     })
+}
+
+/// `create::api::contraptions::hinge::client::angle`.
+pub(crate) fn drawn_angle(data: &Compound, draw: &dyn BlockEntityDrawContext) -> Option<f32> {
+    let now = draw.game_time() as f64 + f64::from(draw.partial());
+    draw::told_angle(data, now).map(bearing::normalize_angle)
 }
