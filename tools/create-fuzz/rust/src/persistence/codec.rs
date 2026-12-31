@@ -215,6 +215,10 @@ pub fn saved_to_nbt(saved: SavedKineticState) -> Compound {
     if let Some(source) = saved.source {
         out.insert("Source".into(), Tag::IntArray(source.to_vec()));
     }
+    if let Some(through) = saved.through {
+        let at = through.map_or(Vec::new(), |p| p.to_vec());
+        out.insert("Through".into(), Tag::IntArray(at));
+    }
     if let Some(n) = saved.network {
         out.insert(
             "Network".into(),
@@ -265,6 +269,10 @@ pub fn saved_from_nbt(data: &Compound) -> Option<SavedKineticState> {
         Some(Tag::IntArray(p)) if p.len() == 3 => Some([p[0], p[1], p[2]]),
         _ => None,
     };
+    let through = match data.get("Through") {
+        Some(Tag::IntArray(p)) => Some(p.as_slice().try_into().ok()),
+        _ => None,
+    };
     let network = match data.get("Network") {
         Some(Tag::Compound(n)) => match n.get("Id") {
             Some(Tag::Long(id)) => Some(SavedNetwork {
@@ -299,6 +307,7 @@ pub fn saved_from_nbt(data: &Compound) -> Option<SavedKineticState> {
         network,
         sequence,
         needs_speed_update: matches!(data.get("NeedsSpeedUpdate"), Some(Tag::Byte(1))),
+        through,
     })
 }
 
@@ -547,6 +556,7 @@ mod tests {
         let saved = SavedKineticState {
             speed: -32.,
             needs_speed_update: true,
+            through: Some(Some([1, -2, 3])),
             source: Some([-2, 8, 4]),
             network: Some(SavedNetwork {
                 id: 123,

@@ -926,6 +926,10 @@ fn saved_to_nbt(saved: SavedKineticState) -> Compound {
     if let Some(source) = saved.source {
         out.insert("Source".into(), Tag::IntArray(source.to_vec()));
     }
+    if let Some(through) = saved.through {
+        let at = through.map_or(Vec::new(), |p| p.to_vec());
+        out.insert("Through".into(), Tag::IntArray(at));
+    }
     if let Some(n) = saved.network {
         out.insert(
             "Network".into(),
@@ -976,6 +980,10 @@ fn saved_from_nbt(data: &Compound) -> Option<SavedKineticState> {
         Some(Tag::IntArray(p)) if p.len() == 3 => Some([p[0], p[1], p[2]]),
         _ => None,
     };
+    let through = match data.get(&"Through".into()) {
+        Some(Tag::IntArray(p)) => Some(p.as_slice().try_into().ok()),
+        _ => None,
+    };
     let network = match data.get(&"Network".into()) {
         Some(Tag::Compound(n)) => match n.get(&"Id".into()) {
             Some(Tag::Long(id)) => Some(SavedNetwork {
@@ -1014,6 +1022,7 @@ fn saved_from_nbt(data: &Compound) -> Option<SavedKineticState> {
         network,
         sequence,
         needs_speed_update: matches!(data.get(&"NeedsSpeedUpdate".into()), Some(Tag::Byte(1))),
+        through,
     })
 }
 
@@ -2510,6 +2519,7 @@ mod saved_state_tests {
                 added_capacity: 64.0,
             }),
             needs_speed_update: false,
+            through: Some(Some([1, -2, 3])),
         };
         assert_eq!(saved_from_nbt(&saved_to_nbt(saved)), Some(saved));
         let stopped = SavedKineticState {
@@ -2518,6 +2528,7 @@ mod saved_state_tests {
             sequence: None,
             speed: 0.0,
             needs_speed_update: true,
+            through: Some(None),
         };
         assert_eq!(saved_from_nbt(&saved_to_nbt(stopped)), Some(stopped));
         assert_eq!(saved_from_nbt(&Compound::new()), None);
@@ -2751,6 +2762,7 @@ mod saved_state_tests {
             }),
             sequence: None,
             needs_speed_update: false,
+            through: None,
         }
     }
 

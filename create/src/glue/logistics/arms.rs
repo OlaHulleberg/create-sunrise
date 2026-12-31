@@ -3513,6 +3513,7 @@ mod hardening_tests {
                             source: None,
                             network: None,
                             needs_speed_update: false,
+                            through: None,
                         };
                         assert_eq!(
                             with_world(|world| world.restore_kinetic_state(0, pos, saved)),

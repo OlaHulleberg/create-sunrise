@@ -22,6 +22,7 @@ pub mod burner;
 pub mod cabin;
 pub mod camera_angle;
 pub mod cardboard;
+pub mod cargo_log;
 pub mod cart;
 pub mod cart_log;
 pub mod chain;

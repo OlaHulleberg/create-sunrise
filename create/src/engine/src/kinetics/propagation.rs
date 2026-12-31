@@ -872,7 +872,45 @@ impl Kinetics {
             || far.copied().any(|p| claims(&p))
         {
             self.away.insert(n.pos, None);
+            self.left = true;
         }
+    }
+
+    /// What turns the parts that aren't loaded and turn `id` ([`SavedKineticState::through`]).
+    pub(super) fn through(&self, id: u32) -> Option<Option<[i32; 3]>> {
+        let mut at = self.nodes[id as usize].state.source?;
+        if self.at.contains_key(&at) {
+            return None;
+        }
+        let mut seen = HashSet::new();
+        while let Some(source) = self.away.get(&at) {
+            let Some(source) = *source else {
+                return Some(None);
+            };
+            if !seen.insert(at) {
+                return None;
+            }
+            at = source;
+        }
+        (!seen.is_empty()).then_some(Some(at))
+    }
+
+    /// Parts that a column which left turns are saved with what turns that, if it is new.
+    pub(super) fn save_through(&mut self) {
+        if !std::mem::take(&mut self.left) {
+            return;
+        }
+        let mut now = HashMap::default();
+        for pos in self.awaiting.values().flatten() {
+            if let Some(&id) = self.at.get(pos)
+                && let Some(through) = self.through(id)
+            {
+                now.insert(*pos, through);
+            }
+        }
+        let new = now.iter().filter(|(p, t)| self.through.get(*p) != Some(*t));
+        self.saved_dirty.extend(new.map(|(p, _)| *p));
+        self.through = now;
     }
 
     /// Column `at` has come, or a part of it: what waited for it is held against it.

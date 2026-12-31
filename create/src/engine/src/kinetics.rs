@@ -630,6 +630,10 @@ pub struct Kinetics {
     awaiting: HashMap<(i32, i32), HashSet<[i32; 3]>>,
     /// What the parts that left with their columns turn by, none for one that stands.
     away: HashMap<[i32; 3], Option<[i32; 3]>>,
+    /// What the parts in `awaiting` were last saved with as [`SavedKineticState::through`], and
+    /// whether that is to be looked at.
+    through: HashMap<[i32; 3], Option<[i32; 3]>>,
+    left: bool,
     /// The walk of [`Kinetics::let_go_of_rings`] that saw each node last.
     walks: (u32, Vec<u32>),
     /// Parts in a ring whose motor's column isn't loaded.
@@ -787,6 +791,7 @@ impl Kinetics {
                 added_capacity: n.state.last_capacity,
             }),
             needs_speed_update: n.state.update_speed && (!at_rest || state.saved_waiting),
+            through: self.through(id),
         })
     }
 
@@ -836,6 +841,13 @@ impl Kinetics {
         self.loading = true;
         self.came.push((id, stamp));
         self.came_back((pos[0] >> 4, pos[2] >> 4));
+        if let (Some(source), Some(through)) = (saved.source, saved.through)
+            && !self.at.contains_key(&source)
+            && !self.is_column_loaded(source[0] >> 4, source[2] >> 4)
+        {
+            self.away.entry(source).or_insert(through);
+            self.through.insert(pos, through);
+        }
         if let Some(source) = saved.source {
             self.note_restored_connection(id, pos, stamp, source, false);
         }
@@ -913,6 +925,7 @@ impl Kinetics {
     /// A column left the level: its positions no longer answer `Level.isLoaded`.
     pub fn column_unloaded(&mut self, cx: i32, cz: i32) {
         self.loaded_columns.remove(&(cx, cz));
+        self.left |= !self.awaiting.is_empty();
         self.extra
             .axes
             .retain(|pos, _| (pos[0] >> 4, pos[2] >> 4) != (cx, cz));
@@ -924,6 +937,7 @@ impl Kinetics {
     pub fn advance(&mut self) {
         self.now += 1;
         self.walking = true;
+        self.save_through();
         self.came.append(&mut self.look_again);
         // What left since the last tick turned as fast as the rest does now.
         self.settle_unloaded();
@@ -2812,6 +2826,7 @@ mod tests {
                 source: on.then_some([x - 1, 0, 0]),
                 network: net,
                 needs_speed_update: false,
+                through: None,
             };
             assert!(k.restore_state([x, 0, 0], saved));
         }
@@ -3081,6 +3096,7 @@ mod tests {
             let all = torn([false, true], false);
             let saved = |p| SavedKineticState {
                 needs_speed_update: false,
+                through: None,
                 ..all.saved_state(p).unwrap()
             };
             let mut k = Kinetics::new();
@@ -3327,6 +3343,7 @@ mod tests {
                 added_capacity: 0.0,
             }),
             needs_speed_update: false,
+            through: None,
         };
         let mut k = Kinetics::new();
         let generator = Part {

@@ -9,6 +9,63 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Carts, printing, loops and packages after a crash or restart (branch `fix/safe-carts-d5`), in game on Dev `814d486`
+
+Survival with 20 health and no effects, scenes built in creative and with commands; single player and a dedicated server with a joined client, main
+`9cd88452` beside this branch with the same scripts. The game was killed, items were counted from the files and again after opening. The table's cases but the
+deployer's, and six more random rounds, were played again on the last build, with main `4605161c` merged.
+
+| | Main | Now |
+|---|---|---|
+| A machine on a cart rides on after a save, then a kill (#1555) | cart, machine and 33 gold gone, both modes | there, both modes |
+| A storage interface empties a cart, then a kill | 33 gold in the chest and on the cart, both modes | once |
+| An interface fills a cart, then a kill, server | 33 gold gone in one of two runs | there |
+| A deployer on a cart prints, 8 kills in each mode | 7 stones too many once, 1 too many once | right each time |
+| A coupling whose player left before the kill | item gone, no coupling | both kept |
+| A cannon's stores after a save torn between two regions (#1628), three worlds, each opened twice and again after a save | single player 20 of 108 unpaid, server none | none of 108 in each mode |
+| A speed controller on a loop whose far end is away, turned up after a restart (#1474) | breaks off on the server, stays in single player | stays in both |
+
+- **Random kills**, three machines on carts at a time, moved, filled, emptied, picked up, the game killed at any moment and
+  about half the time again while the world opens. Here 30 rounds with 46 kills, 89 of 90 machines right; main 18 rounds with 28 kills, 51 of 54 right, the other three with items too many.
+  The one here was an item then: in the player's inventory as they left, put into a hopper over a chest, then the kill. The player and the chest both had it. Main
+  has it twice in 5 of 5 replays of that round, this branch too: the game writes the two at other moments (sunrise-org/sunrise#8575).
+- **Worlds of 0.2.12** with such carts under way open here and go on, and what is saved here opens in 0.2.12 again, both modes, with a kill between. One machine was
+  already lost in 0.2.12's own files.
+- **Cost** on the server, all carts moving, a save every 15 seconds, three alternating runs: 200 carts take 49.3 to 52.1 ms of the server's CPU time a tick, main 49.8 to 52.9. With 1 and 50 carts the
+  ticks last as long too (4.3 and 11.8 ms, main 4.2 and 11.8). The log is written three times at a save instead of once, up to 13 KB for 200 carts.
+- **Packages of megabytes (#1451)**, server: a component of the port's own with 3 MB on a sheet of paper in a chest disconnects the player who opens it, as a package does today. Left out again.
+- **Loops**: a motor turned round, and a gearshift inside the loop, did the same on main and here in both modes (one shaft of the second breaks, as its ends then oppose each other).
+  Of 20,000 random lines with restarts nine broke a part before and one does now. Of another 20,000 two do, 13 on main. `tools/create-fuzz` allows eight of its nine cases by name; the ninth needs no allowance.
+  The Java side wasn't run: the engine of before #1483 stood in for it on those nine.
+
+**In review** three faults were found and are fixed here, each played before and after with main beside it:
+
+- A machine that rode off and was killed (`/kill`, its structure alone, the void) came back after a crash. It stays gone, both modes.
+- With carts under way, each chunk column a player left behind had the log written anew: 200 carts, a player flying 40 s on the server, longest tick 3.7 s (main 87 and 113 ms).
+  Now 200 and 148 ms, the log written once.
+- With interfaces in two columns taking turns the log grew with every move: 280 s without a save and 24 full barrels made one save of 3.0 s (main 0.15). Now 0.2 s.
+
+Survival, both modes: 20 quits and joins with a cart trading and two under way, 5 blocks and 33 items each time. An older, cut, senseless or deleted `structures.nbt` gives nothing twice
+and takes nothing. Random kills with the fixes, 28 rounds: 82 of 84 machines right; one was an item in two files as above, one there twice after a trip to the Nether.
+
+**In a second review**, on main `2857b3ff`, these were found and are fixed, each played before and after or with main beside it:
+
+- A machine in a portal was taken for killed while the level behind loaded, so a kill of the game then lost it: 5 of 6 such scenes on the server. Now none of 11 there and none of 9 in single player.
+- A machine sent to the Nether was there twice if only the Nether's column was written. Main has it twice, a chest minecart's own 7 gold too. Now it is there once,
+  sent there or back again, also with a second kill while the world opens: 9 scenes on the server, 4 in single player.
+- Moves between two columns that the log joins could leave the cart what a chest on disk had already. Seen in a test of 20,000 random worlds only; the game's scene of it was right before too.
+
+Kills within a second or a few of each of these, both modes, the player in survival: an end gateway, `/tp` to an unloaded place and to the Nether, 4 s of lag, there and back at once, a column that
+unloads, coupled carts, picked up and set down, a dispenser, a rider sent to the Nether; on the server also `/data` and a rider who leaves. The machine is there each time. Killed ones (`/kill`,
+its structure alone, the void, also with the game closed at once or time frozen) stay gone. Lava, TNT and a cactus leave 5 blocks and 33 items. Killed within about 0.1 s of a `/kill`, before the log is on disk, the game brought the machine back once.
+
+Again on this build, both modes: the scenes of a cart that rides off, trades, is coupled or ridden, 14 of 14 (mostly looked at in spectator); three torn cannon worlds, 54 of 54 stores in each mode;
+the loops (main breaks the controller off, on the server); 200 carts and a player flying 40 s in spectator on the server, 781 and 775 ticks, main 790, longest tick 78 and 76 ms, main 70, the log written once;
+two interfaces and 24 full barrels for 120 s, the save 0.25 s on the server and 0.16 s in single player. 20 random rounds, 31 kills, 60 machines: 57 right. In two the scene had built a portal in the machine's place, on main too.
+One is a gap that stays: an interface emptied a cart, the cart was taken apart, and the kill came before the chest's column was written again. 3 of 33 gold were gone, 3 of 3 times; main had 25 too many, 2 of 2.
+
+Not played: two players at one cart, addons' stores, three interfaces or a deployer beside them in one kill, a real power cut (the game was killed, the machine wasn't).
+
 ## Several settings on one block, also a hinge (branch `feat/api-several-settings`), in game on Dev `814d486`
 
 An addon block can have several value boxes, each with its own data key, and a hinge can have them too. Played with a throwaway addon (not

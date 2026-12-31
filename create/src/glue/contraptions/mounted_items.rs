@@ -848,6 +848,29 @@ pub(crate) mod tests {
         );
     }
 
+    /// What an interface moved is told to the log if the structure is on a cart.
+    #[test]
+    fn what_an_interface_moved_on_a_cart_is_told_to_the_log() {
+        use crate::glue::contraptions::cart_log;
+        const AT: [i32; 3] = [40, 64, 9];
+        with_chest(
+            "glue::contraptions::mounted_items::tests::what_an_interface_moved_on_a_cart_is_told_to_the_log",
+            |_| {
+                let on_cart = [i32::MIN + 2, 0, 1];
+                assert!(crate::glue::trains::is_cart_key(on_cart));
+                let told = [(on_cart, [[2, 0]].into())];
+                for (key, told) in [(KEY, &[][..]), (on_cart, &told)] {
+                    let mut psi = create_engine::psi::Stationary::default();
+                    psi.start_transferring_to(key, 1.0);
+                    psi.timer = create_engine::psi::ANIMATION + 1;
+                    crate::glue::world::with_world(|w| w.dims[0].psis.insert(AT, psi));
+                    actors::psi_transferred(0, AT);
+                    assert_eq!(cart_log::take_moved(0), told);
+                }
+            },
+        );
+    }
+
     /// A structure with `own` in a barrel of its own beside the chest.
     fn take_with_barrel(s: &mut TestServer, own: Vec<Option<ItemStack>>) {
         take_chest(s, KEY);

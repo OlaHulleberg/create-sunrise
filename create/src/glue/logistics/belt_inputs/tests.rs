@@ -201,6 +201,7 @@ fn spin(pos: [i32; 3], speed: f32) {
         source: None,
         network: None,
         needs_speed_update: false,
+        through: None,
     };
     assert_eq!(
         with_world(|w| w.restore_kinetic_state(0, pos, saved)),

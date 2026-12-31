@@ -174,6 +174,22 @@ ambience), packages, stock, schematics, decor, copycats, items and equipment, ad
    each player and column it was seen in as they were written (`item_in`). A player's own data has it for certain; the
    columns are looked into as the world opens, and the structure itself counts only while none of them has the item. A
    cart leaves the file one save after it was compared, or changed.
+   A cart the game has saved rides on, and the column it left may be written without it before the one it is in is
+   written with it. So the tick it leaves the place it was last written at, the file takes the whole cart, its own data too,
+   once for each save, and lets go of it after two saves where it stands, or one flushed. If none of the places has it as
+   the world opens, it is made again with its own UUID.
+   A cart or structure that left a loaded place and is in no level two ticks later was killed and leaves the log, unless
+   the game said it goes through a portal: then the level behind may still load. After a trip to another level both levels'
+   files can have the cart. The game refuses a UUID it has already within one level only, so the port waits for both, keeps the one written last
+   and takes the other away, its own chest too, in its level's next tick. Until then no interface moves items to or from it.
+   Items an interface or a printing deployer moves to or from such a cart are in a column and on the cart, written at
+   different moments. Each such move has a number. The column names it, the cart keeps it (`Since`), and the file has what
+   the cart held after each move a column on disk can name (`engine/src/cargo_log.rs`). As the world opens the cart gets
+   what it held after the last one the columns have. If columns it met disagree, no state fits, and it gets the least of
+   each slot: rather too little than what a chest has already. What went through the cart from one chest to another is in both if only
+   the second one's column was written, as nothing says so to the first.
+   Taken apart, it is in the log as it landed, without its moves: what it gave a chest since that was written is lost.
+   Couplings are in a file of their own, written with a save, and as the player who paid for one is.
    A landing outside a level's tick (a click) publishes at once (`log::publish_landed`), as a train's does.
    An anchor that turned as it was logged is marked so, as one a click landed does with its motor running: brought up, it
    doesn't move its blocks again.
@@ -195,8 +211,10 @@ ambience), packages, stock, schematics, decor, copycats, items and equipment, ad
    is back. Parts that come back turning, with a source that stands or no longer turns them, are let go (`let_go`), all of
    them in the tick their columns are read, before anything takes a speed from them; so are parts that only turn each other
    in a ring. This is where the port leaves Create: there each reloaded part keeps its saved speed and turns the stopped
-   line again, and an unloaded part's stress is forgotten at the next count. What a column was driven by is only known
-   while the world is open. After a restart the saved sources and speeds alone decide.
+   line again, and an unloaded part's stress is forgotten at the next count. What a column was
+   driven by is known while the world is open. For after a restart, each part that an unloaded one turns is saved with what
+   turns that one in turn (`Through`), by way of all that are unloaded. Without it (version 0.2.13 and older, and columns
+   that didn't come together since) the saved sources and speeds alone decide.
    A speed over the limit isn't handed on: the part that would give it attaches again and breaks by Create's rule.
    A train takes its blocks out of columns that are written apart from the railway's file. That file is therefore also written as
    a train is assembled or taken apart, and the whole log goes in it: the train with its cargo, and the cells it took or gave

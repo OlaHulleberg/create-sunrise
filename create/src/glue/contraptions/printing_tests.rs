@@ -2,6 +2,7 @@
 //! block costs (`DeployerMovementBehaviour.activateAsSchematicPrinter`).
 
 use super::actors;
+use super::cart_log;
 use super::log;
 use super::log_tests::{Columns, Kinds, OWN_KIND, came, dies, left, put_back, write};
 use crate::glue::schematics::riding::{piece, uploaded};
@@ -11,8 +12,10 @@ use crate::glue::trains::test_server::{
 };
 use crate::glue::world::{note_level, with_test_world, with_world};
 use crate::glue::{packages, persist};
-use crate::platform::{Compound, ModEntry, Tag, dispatch_chunk_load};
+use crate::platform::{Compound, ItemStack, ModEntry, Tag, dispatch_chunk_load};
+use create_engine::actors::Actor;
 use create_engine::glue::Glue;
+use create_engine::kinetics::Dir;
 use create_engine::schematic::{BlockInfo, PaletteState, Structure};
 
 const DEPLOYER: &str = "create:deployer[facing=down,axis_along_first=false]";
@@ -64,6 +67,21 @@ fn starts(s: &mut TestServer, stones: u32, before: fn(&mut TestServer)) {
     set(s, PLATFORM, CASING);
     set(s, HAND, DEPLOYER);
     crate::glue::load_entities(&mut s.level());
+    let filter = Tag::Compound(schematic(s).to_nbt(s).unwrap());
+    let fields = Compound::from([("Filter".into(), filter)]);
+    let block = create_engine::Block::Deployer;
+    crate::glue::entity_data::note_loaded(s.level().level, HAND, block, fields);
+    crate::glue::load_entities(&mut s.level());
+    before(s);
+    with_world(|w| w.dims[0].glue.push(Glue::span(HAND, STORE)));
+    set(s, [13, 64, 0], POLE_EAST);
+    set(s, MOTOR_AT, MOTOR_UP);
+    with_world(|w| w.read_motor_setting(0, MOTOR_AT, -16));
+    set(s, PISTON, PISTON_EAST);
+}
+
+/// The one that has stone in `ROW`.
+fn schematic(s: &mut TestServer) -> ItemStack {
     let row = [[0, 0, 0], [1, 0, 0]].map(|pos| BlockInfo {
         pos,
         state: 0,
@@ -76,18 +94,7 @@ fn starts(s: &mut TestServer, stones: u32, before: fn(&mut TestServer)) {
         blocks: row.to_vec(),
         entities: Vec::new(),
     };
-    let schematic = uploaded(s, &written, ROW[0]);
-    let filter = Tag::Compound(schematic.to_nbt(s).unwrap());
-    let fields = Compound::from([("Filter".into(), filter)]);
-    let block = create_engine::Block::Deployer;
-    crate::glue::entity_data::note_loaded(s.level().level, HAND, block, fields);
-    crate::glue::load_entities(&mut s.level());
-    before(s);
-    with_world(|w| w.dims[0].glue.push(Glue::span(HAND, STORE)));
-    set(s, [13, 64, 0], POLE_EAST);
-    set(s, MOTOR_AT, MOTOR_UP);
-    with_world(|w| w.read_motor_setting(0, MOTOR_AT, -16));
-    set(s, PISTON, PISTON_EAST);
+    uploaded(s, &written, ROW[0])
 }
 
 fn set(s: &mut TestServer, pos: [i32; 3], name: &str) {
@@ -245,6 +252,26 @@ fn a_print_torn_from_its_price_loses_and_doubles_nothing() {
             }
         },
     );
+}
+
+/// On a cart the price goes to the game's file for entities, so the log is told of it.
+#[test]
+fn what_a_deployer_on_a_cart_prints_is_told_to_the_log() {
+    run("what_a_deployer_on_a_cart_prints_is_told_to_the_log", |s| {
+        let key = [i32::MIN + 2, 0, 1];
+        assert!(crate::glue::trains::is_cart_key(key));
+        let stone = packages::body::new_stack(s, STONE, 5).unwrap();
+        let storage = vec![([0, 1, 0], vec![Some(stone)].into())];
+        actors::set_carried_storage(0, key, storage);
+        let kind = create_engine::actors::Kind::Deployer;
+        let deployer = Actor::new([0; 3], kind, Dir::Down, 0);
+        let schematic = schematic(s);
+        let level = &mut s.level();
+        actors::print(level, key, &deployer, &schematic, ROW[0]);
+        assert_eq!(cart_log::take_moved(0), [(key, [].into())]);
+        assert_eq!(printed(s), [true, false]);
+        assert_eq!(actors::reached_stacks(s, 0, key)[0].count(), 4);
+    });
 }
 
 /// Create pays again and again for snow that is there, and a door's upper half takes any block's

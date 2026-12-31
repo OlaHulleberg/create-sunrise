@@ -181,6 +181,149 @@ pub fn stale_network_members_differ(a: &crate::Snapshot, b: &crate::Snapshot) ->
         })
 }
 
+/// A generated case in which the port leaves Create's Java on purpose, since #1483.
+struct Departure {
+    seed: u64,
+    ticks: std::ops::RangeInclusive<u32>,
+    /// Only this difference, or all of those ticks.
+    only: Option<&'static str>,
+}
+
+/// A handle's shaft, at rest when read back, asks once more to be attached: it was let go and is
+/// held against its source anew, which `KineticBlockEntity` leaves out. No figure differs.
+const ASKS_AGAIN: Option<&str> = Some(
+    "0,7,0: saved kinetic data: java Some(Saved { speed: 0.0, needs_speed_update: false, \
+     source: None, network: None }) rust Some(Saved { speed: 0.0, needs_speed_update: true, \
+     source: None, network: None })",
+);
+
+/// In 1450 and 1466 a valve handle and its shafts are read back in the tick before the handle
+/// stops. In Create a part's first tick runs `attachKinetics` before `validateKinetics`
+/// (`KineticBlockEntity.tick`), so the shaft names the handle as its source and the handle the
+/// shaft. When the handle is done at tick 242 both have a turning source and go on without a
+/// motor until the next setting at 285. The port lets such a ring go (`Kinetics::came_back`).
+///
+/// Seed 3501, which #1474 names too, needs no allowance: its size and totals are among those a
+/// reload leaves unspecified (`cached_network_figures`).
+const DEPARTURES: [Departure; 8] = [
+    departs(554, 265..=265, ASKS_AGAIN),
+    departs(570, 265..=265, ASKS_AGAIN),
+    departs(682, 267..=267, ASKS_AGAIN),
+    departs(698, 267..=267, ASKS_AGAIN),
+    departs(1322, 283..=283, ASKS_AGAIN),
+    departs(1338, 283..=283, ASKS_AGAIN),
+    departs(1450, 224..=284, None),
+    departs(1466, 224..=284, None),
+];
+
+const fn departs(
+    seed: u64,
+    ticks: std::ops::RangeInclusive<u32>,
+    only: Option<&'static str>,
+) -> Departure {
+    Departure { seed, ticks, only }
+}
+
+/// `diffs` of `sc` without what the port does otherwise on purpose in exactly that case.
+pub fn without_departures(sc: &crate::scenario::Scenario, mut diffs: Vec<String>) -> Vec<String> {
+    let known = DEPARTURES.iter().find(|d| d.seed == sc.seed);
+    if let Some(d) = known.filter(|_| !diffs.is_empty())
+        && *sc == crate::generate::generate(d.seed)
+    {
+        diffs.retain(|diff| {
+            let at = diff.strip_prefix("tick ").and_then(|t| t.split_once(": "));
+            !at.is_some_and(|(tick, what)| {
+                tick.parse().is_ok_and(|t| d.ticks.contains(&t))
+                    && d.only.is_none_or(|only| only == what)
+            })
+        });
+    }
+    diffs
+}
+
+#[cfg(test)]
+mod departure_tests {
+    use super::{ASKS_AGAIN, without_departures};
+    use crate::generate::generate;
+
+    fn left(seed: u64, diffs: &[String]) -> usize {
+        without_departures(&generate(seed), diffs.to_vec()).len()
+    }
+
+    /// The shaft of the handle turns without a motor in Create, and not here.
+    #[test]
+    fn a_handle_read_back_as_it_stops_does_not_turn_for_free() {
+        for seed in [1450, 1466] {
+            let port = crate::engine::run(&generate(seed));
+            let speed = |t: u32| {
+                let part = &port.checkpoints[&t].blocks["0,6,0"];
+                part.kinetic.as_ref().unwrap().speed.abs()
+            };
+            assert_eq!([speed(241), speed(242), speed(284)], [32., 0., 0.]);
+            let mut java = port.clone();
+            for t in 242..=284 {
+                let parts = &mut java.checkpoints.get_mut(&t).unwrap().blocks;
+                parts
+                    .get_mut("0,6,0")
+                    .unwrap()
+                    .kinetic
+                    .as_mut()
+                    .unwrap()
+                    .speed = 32.;
+            }
+            let diffs = crate::compare::diff(&java, &port);
+            assert_eq!(diffs.len(), 43);
+            assert_eq!(left(seed, &diffs), 0);
+        }
+    }
+
+    #[test]
+    fn a_shaft_at_rest_asks_once_more_as_it_is_read_back() {
+        for (seed, tick) in [
+            (554, 265),
+            (570, 265),
+            (682, 267),
+            (698, 267),
+            (1322, 283),
+            (1338, 283),
+        ] {
+            let port = crate::engine::run(&generate(seed));
+            let mut java = port.clone();
+            let parts = &mut java.checkpoints.get_mut(&tick).unwrap().blocks;
+            let saved = parts.get_mut("0,7,0").unwrap().saved.as_mut().unwrap();
+            assert!(std::mem::take(&mut saved.needs_speed_update), "{seed}");
+            let diffs = crate::compare::diff(&java, &port);
+            assert_eq!(diffs, [format!("tick {tick}: {}", ASKS_AGAIN.unwrap())]);
+            assert_eq!(left(seed, &diffs), 0);
+        }
+    }
+
+    #[test]
+    fn what_is_not_exactly_that_is_still_reported() {
+        let asks = ASKS_AGAIN.unwrap();
+        let speed = "0,7,0: speed: java -32 rust 0";
+        for (seed, diff) in [
+            (554, format!("tick 264: {asks}")),
+            (554, format!("tick 266: {asks}")),
+            (554, format!("tick 265: {speed}")),
+            (555, format!("tick 265: {asks}")),
+            (554, asks.into()),
+            (1450, format!("tick 223: {speed}")),
+            (1450, format!("tick 285: {speed}")),
+            (1450, speed.into()),
+            (3501, "tick 48: network sizes differ".into()),
+        ] {
+            assert_eq!(left(seed, std::slice::from_ref(&diff)), 1, "{seed} {diff}");
+        }
+        let mut other = generate(1450);
+        other.events.pop();
+        assert_eq!(
+            without_departures(&other, vec![format!("tick 250: {speed}")]).len(),
+            1
+        );
+    }
+}
+
 #[cfg(test)]
 mod stale_member_tests {
     use crate::Snapshot;

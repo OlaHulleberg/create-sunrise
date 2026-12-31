@@ -141,15 +141,19 @@ impl Away {
             return;
         }
         let inside = self.inside(c);
-        for &p in &inside {
-            self.disk.insert(p, self.k.saved_state(p).unwrap());
-        }
+        self.save(c);
         inside.iter().for_each(|&p| self.k.unload(p));
         self.column(c, false);
         for &p in &inside {
             if self.chains.iter().any(|(a, b)| *a == p || *b == p) {
                 self.k.set_far(p, Vec::new());
             }
+        }
+    }
+
+    fn save(&mut self, c: usize) {
+        for p in self.inside(c) {
+            self.disk.insert(p, self.k.saved_state(p).unwrap());
         }
     }
 
@@ -174,7 +178,8 @@ impl Away {
     /// The world is closed and opened again: what isn't on disk is forgotten.
     fn restart(&mut self) {
         let up: Vec<usize> = (0..self.up.len()).filter(|&c| self.up[c]).collect();
-        up.iter().for_each(|&c| self.unload(c));
+        up.iter().for_each(|&c| self.save(c));
+        self.up.fill(false);
         self.k = Kinetics::default();
         self.reattach.clear();
         for c in 0..self.up.len() {
@@ -638,7 +643,7 @@ fn a_far_end_stands_as_the_motor_goes_while_the_middle_is_away() {
 }
 
 /// The motor is replaced before the first tick of a world opened again: the line's own stress is
-/// counted once, not as saved and as it is.
+/// counted once, not as saved and as it is, and the far end stands until it is reached again.
 #[test]
 fn a_motor_replaced_as_the_world_opens_counts_the_stress_once() {
     let home = [12, 0, 8];
@@ -653,7 +658,11 @@ fn a_motor_replaced_as_the_world_opens_counts_the_stress_once() {
     a.put(p, part);
     a.tick(5);
     let (_, stress, ..) = a.k.network(home).unwrap();
-    assert_eq!(stress, whole);
+    assert!(stress <= whole, "{stress} of {whole}");
+    assert_eq!(a.k.speed([40, 0, 8]), Some(0.0));
+    a.load(1);
+    a.tick(5);
+    assert_eq!(a.k.network(home).unwrap().1, whole);
 }
 
 /// A cog that would pass the speed limit once the far end is back: the large cog that drives it
@@ -1036,4 +1045,66 @@ fn random_lines_end_as_if_built_anew() {
         kinds.is_empty(),
         "of {worlds}: {short:?}; {create} differ with all loaded too"
     );
+}
+
+/// Loops of which a part is away as the world is closed and opened again.
+#[test]
+fn random_lines_go_on_after_a_restart() {
+    for seed in (1..400).chain([476, 910, 4094, 5864]) {
+        let [away, stayed] = random_world(seed, true);
+        assert!(away.is_none() || stayed.is_some(), "{seed}: {away:?}");
+    }
+}
+
+/// Two lines joined by cogs at both ends, the far ones away as the world is opened again: a speed
+/// controller that is turned up then stays.
+#[test]
+fn a_controller_of_a_loop_that_is_partly_away_stays_after_a_restart() {
+    for restart in [false, true] {
+        let mut a = Away::new(2, false);
+        let (controller, motor_at) = ([2, -1, 8], [2, -1, 9]);
+        let at = |rpm| Part {
+            couple: Some(Couple::Controller(rpm)),
+            ..loaded(Part::shaft(Axis::Z))
+        };
+        for z in [8, 9] {
+            (4..=28).for_each(|x| a.put([x, 0, z], loaded(Part::shaft(Axis::X))));
+            for x in [4, 28] {
+                a.put([x, 0, z], loaded(Part::cog(Axis::X, false)));
+            }
+        }
+        a.put([3, 0, 8], loaded(Part::shaft(Axis::X)));
+        a.put([2, 0, 8], loaded(Part::cog(Axis::X, true)));
+        a.put(controller, at(32.0));
+        let shaft = Part::shaft(Axis::Z);
+        a.put(
+            motor_at,
+            Part {
+                axis: shaft.axis,
+                shafts: shaft.shafts,
+                ..motor(32.0)
+            },
+        );
+        a.tick(5);
+        a.unload(1);
+        a.tick(1);
+        if restart {
+            a.restart();
+            a.tick(5);
+        }
+        let before = a.k.speed([14, 0, 8]).unwrap();
+        assert_ne!(before, 0.0);
+        a.put(controller, at(64.0));
+        a.tick(5);
+        a.load(1);
+        a.tick(100);
+        assert_eq!(a.broke, Vec::<Pos>::new(), "restart {restart}");
+        for x in [14, 20] {
+            assert_eq!(
+                a.k.speed([x, 0, 8]),
+                Some(before * 2.0),
+                "restart {restart}"
+            );
+        }
+    }
 }
