@@ -2882,14 +2882,14 @@ mod tests {
         let fields = vec![
             ("StackToDistribute", stack("minecraft:diamond", 8)),
             ("Targets", Nbt::List(vec![to(1, 3), to(2, 9), Nbt::Int(4)])),
-            ("FilteredTargets", Nbt::List(vec![])),
+            ("FilteredTargets", Nbt::List(vec![to(3, 2)])),
             ("DistributionProgress", Nbt::Float(6f32.to_bits())),
             ("PreviousIndex", Nbt::Int(2)),
         ];
         let data = read_as(Block::BrassTunnel, fields);
         let own = data.get("BrassTunnel").unwrap();
         assert_eq!(own.get("Targets"), Some(&ints(&[1, 70, 0, 3])));
-        assert_eq!(own.get("FilteredTargets"), None);
+        assert_eq!(own.get("FilteredTargets"), Some(&ints(&[3, 70, 0, 2])));
         assert_eq!(own.get("DistributionProgress"), Some(&Nbt::Int(6)));
         assert_eq!(own.get("PreviousIndex"), Some(&Nbt::Int(2)));
     }
@@ -2910,20 +2910,28 @@ mod tests {
             all.extend(more);
             Nbt::compound(all)
         };
-        let belt = |slope, part, facing| {
+        let belt = |slope, part, facing, casings| {
             let props = [("slope", slope), ("part", part), ("facing", facing)];
             let more = vec![
                 ("BlockState", state("create:belt", &props)),
                 ("Length", Nbt::Int(i32::MAX)),
-                ("Casing", ints(&[0, 2, 0])),
+                ("Casing", ints(casings)),
             ];
             shot(stack("create:belt_connector", 1), more)
         };
         let stone = ("BlockState", state("minecraft:stone", &[]));
+        let deny = || Nbt::compound([("create:filter_items_blacklist", Nbt::Byte(1))]);
+        let filter = |own| with(stack("create:filter", 1), vec![("components", own)]);
+        let hatch = vec![
+            ("BlockState", state("create:item_hatch", &[])),
+            ("Data", Nbt::compound([("Filter", filter(deny()))])),
+        ];
         let flying = vec![
             shot(stack("minecraft:stone", 1), vec![stone]),
-            belt("upward", "end", "east"),
-            belt("horizontal", "start", "west"),
+            belt("upward", "end", "east", &[0, 2, 0]),
+            belt("horizontal", "start", "west", &[0, 2, 0]),
+            belt("horizontal", "start", "west", &[0; 1000]),
+            shot(stack("create:item_hatch", 1), hatch),
             shot(
                 stack("minecraft:armor_stand", 1),
                 vec![("Entity", Nbt::compound([]))],
@@ -2947,13 +2955,17 @@ mod tests {
         let Some(Nbt::List(flying)) = own[0].get("FlyingBlocks") else {
             panic!("{own:?}");
         };
-        assert_eq!(flying.len(), 3);
+        assert_eq!(flying.len(), 5);
         assert_eq!(flying[0].get("Target"), Some(&ints(&[5, 71, 6, 12, 40])));
         assert_eq!(flying[0].get("BlockState"), Some(&text("minecraft:stone")));
         let held = Nbt::compound([("id", text("minecraft:stone")), ("count", Nbt::Long(1))]);
         assert_eq!(flying[0].get("Stack"), Some(&held));
         assert_eq!(flying[1].get("BeltTo"), Some(&ints(&[3, 69, 6])));
         assert_eq!(flying[2].get("BeltTo"), Some(&ints(&[3, 71, 6])));
+        assert_eq!(flying[3].get("BeltTo"), Some(&ints(&[-250, 71, 6])));
+        assert_eq!(flying[3].get("Casing"), Some(&ints(&[0; LONGEST_BELT])));
+        let own = flying[4].get("Data").and_then(|d| d.get("HatchFilter"));
+        assert_eq!(own, Some(&filter(Nbt::compound([(CUSTOM, deny())]))));
         let back = Nbt::List(vec![stack("minecraft:armor_stand", 1)]);
         assert_eq!(data.get(SPILL), Some(&back));
     }
@@ -2986,14 +2998,19 @@ mod tests {
 
         let deny = || Nbt::compound([("create:filter_items_blacklist", Nbt::Byte(1))]);
         let filter = |own| with(stack("create:filter", 1), vec![("components", own)]);
-        let settings = |filter| {
+        let settings = |filter: Nbt| {
             let filtering = [
                 ("Value", Nbt::Int(16)),
                 ("Row", Nbt::Int(0)),
-                ("Filter", filter),
+                ("Filter", filter.clone()),
             ];
+            let frequencies = Nbt::compound([("First", filter.clone()), ("Last", filter)]);
             let speed = Nbt::compound([("Value", Nbt::Int(32)), ("Row", Nbt::Int(1))]);
-            Nbt::compound([("Filtering", Nbt::compound(filtering)), ("Speed", speed)])
+            Nbt::compound([
+                ("Filtering", Nbt::compound(filtering)),
+                ("Frequencies", frequencies),
+                ("Speed", speed),
+            ])
         };
         let want = settings(filter(Nbt::compound([(CUSTOM, deny())])));
         let content = || {

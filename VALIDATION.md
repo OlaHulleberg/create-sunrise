@@ -23,7 +23,7 @@ health, after the world had been opened twice. "Server" is a dedicated server wi
 | Shopping list and clipboard in a depot, a placed clipboard | list and copied settings gone | kept |
 | Shopping list, clipboard with copied settings and filter in the inventory, or taken into it from a chest | not read | read |
 | A locked logistics network, clicked with a stock link by someone else | "Tuned to this network" | "Logistics Network is Protected"; owner and promises kept |
-| A minecart's structure as an item, used on a rail | an empty minecart, the structure gone | nothing is placed, the item stays whole |
+| A minecart's structure as an item, used on a rail | an empty minecart, the structure gone | nothing is placed, the item stays whole and the player is told why |
 | The same item on a depot, and inside a toolbox item there | the structure gone | whole in both |
 | A package in a crafter's grid, taken out and hit (single player) | empty | its 9 coal |
 | Anything else in a crafter's grid, a millstone's wheat, a brass tunnel's stack | kept | kept |
@@ -35,7 +35,13 @@ inventory; a world in the folders of 1.21.1 keeps its network's lock after the g
 
 - **Tests:** thirteen new tests fail with their fix taken out.
 
-Not played: a world saved by Create for Java itself, a dispenser with such a minecart item, a print that goes on after the world is opened.
+**After review:** using such a minecart item on a rail says "Saved by Create for Java: it can't be placed yet" (played on the server; in single
+player with an earlier wording). Also played: the item through a dispenser, hopper, vault, depot, packager and toolbox on the server, whole each
+time; a print under way in single player, which opens paused as in Java and goes on when play is pressed; a world of 0.2.13, which opens as 0.2.13
+opens it itself. What drops at the cannon is lost if the game is killed before its first full save (4 of 4). The log names the first 100 places or so.
+
+Not played: a world saved by Create for Java itself, several players at a time, the Nether and the End.
+
 ## Carts, printing, loops and packages after a crash or restart (branch `fix/safe-carts-d5`), in game on Dev `814d486`
 
 Survival with 20 health and no effects, scenes built in creative and with commands; single player and a dedicated server with a joined client, main
