@@ -16,6 +16,7 @@ use create_engine::parts::StateInfo;
 
 pub(super) fn reset() {
     TOLD.with_borrow_mut(std::collections::HashMap::clear);
+    STANDS.with_borrow_mut(std::collections::HashMap::clear);
 }
 
 /// The key of what drives a powered shaft (its engine's direction, its efficiency as `f32` bits and
@@ -41,6 +42,89 @@ pub fn shown_steam(data: &Compound) -> create_engine::steam::Output {
         },
         _ => create_engine::steam::Output::default(),
     }
+}
+
+/// The key of how the shaft in front of an engine stands ([`stands`]) in the engine's block entity's
+/// data. Its clients look at the shaft itself; the key only lets them keep what they drew of one
+/// at rest, and draw it anew when the shaft comes, turns or goes.
+pub const SHAFT_STANDS: &str = "ShaftStands";
+const TURNS: i32 = 3;
+const NONE: i32 = 4;
+
+/// [`SHAFT_STANDS`] of an engine that moves on a shaft along an axis at a speed: at rest, the axis.
+pub(super) fn stands(shaft: Option<(Axis, f32)>) -> i32 {
+    match shaft {
+        Some((axis, 0.0)) => axis as i32,
+        Some(_) => TURNS,
+        None => NONE,
+    }
+}
+
+thread_local! {
+    /// What the clients of each engine were last told of its shaft.
+    static STANDS: std::cell::RefCell<std::collections::HashMap<(usize, [i32; 3]), i32>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// Engines whose shaft came, went, stopped or set off tell their clients. One that stands on after
+/// its tank went is looked at no more: it tells them to draw it anew each frame.
+fn send_stands(lv: &mut ServerLevel<'_>) {
+    let dim = lv.dim;
+    let changed: Vec<([i32; 3], i32)> = super::super::world::with_world(|w| {
+        let boilers = w.dims[dim].boilers.values();
+        let mut now: std::collections::HashMap<[i32; 3], i32> = boilers
+            .flat_map(|b| &b.engines)
+            .map(|engine| (*engine, stands(w.engine_shaft(dim, *engine))))
+            .collect();
+        STANDS.with_borrow_mut(|told| {
+            for (_, p) in told.keys().filter(|(d, _)| *d == dim) {
+                if !now.contains_key(p) && w.engine_at(dim, *p).is_some() {
+                    now.insert(*p, TURNS);
+                }
+            }
+            told.retain(|(d, p), _| *d != dim || now.contains_key(p));
+            (now.into_iter())
+                .filter(|(p, v)| told.get(&(dim, *p)) != Some(v))
+                .collect()
+        })
+    })
+    .unwrap_or_default();
+    for (pos, v) in changed {
+        let Some(entity) = super::shown_entity(lv, pos) else {
+            continue;
+        };
+        STANDS.with_borrow_mut(|told| told.insert((dim, pos), v));
+        let data = Compound::from([(SHAFT_STANDS.into(), Tag::Int(v))]);
+        let _ = entity.merge_data(&mut *lv.host, data);
+    }
+}
+
+/// Whether what a client draws of the engine at `pos` can be kept until its `data` changes: its
+/// shaft is at rest or there is none, and the engine's own data tells so too. One off its tank may
+/// have copied data, which nobody changes.
+pub(crate) fn rests(
+    host: &dyn ClientHost,
+    pos: [i32; 3],
+    info: &StateInfo,
+    data: &Compound,
+) -> bool {
+    let Some(Tag::Int(told)) = data.get(&SHAFT_STANDS.into()) else {
+        return false;
+    };
+    *told != TURNS
+        && on_tank(host, pos, info)
+        && *told == stands(shaft(host, pos, info).map(|s| (s.axis, s.speed)))
+}
+
+fn on_tank(host: &dyn ClientHost, pos: [i32; 3], info: &StateInfo) -> bool {
+    let tank = || {
+        let facing = create_engine::steam::connected_direction(info.face?, info.facing?);
+        let o = facing.opposite().offset();
+        let at = [pos[0] + o[0], pos[1] + o[1], pos[2] + o[2]];
+        let state = host.level(host.dimension())?.block_state(host, at)?;
+        Some(super::super::client_state(host, state)?.0)
+    };
+    matches!(tank(), Some(Block::FluidTank | Block::CreativeFluidTank))
 }
 
 /// The way the engine that drives the powered shaft with `data` faces, once one does.
@@ -90,6 +174,7 @@ fn send_steam(lv: &mut ServerLevel<'_>) {
 
 pub(super) fn tick(lv: &mut ServerLevel<'_>) {
     send_steam(lv);
+    send_stands(lv);
     super::super::advancements::steam_engines(lv);
 }
 

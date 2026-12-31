@@ -205,8 +205,6 @@ pub fn animated(
         }),
         Block::HosePulley => shown_hose(entity).is_some_and(|(_, v, _)| v != 0.0),
         Block::ItemDrain => super::drawn::animated(pos, entity),
-        // Its shaft comes, goes and turns without the engine's own data changing.
-        Block::SteamEngine => true,
         Block::Spout => super::spouted::animated(pos, entity),
         Block::SteamWhistle => whistle_blows(entity.nbt()).is_some_and(|(on, _)| on),
         Block::FluidTank | Block::CreativeFluidTank => tank_moves(pos, entity),

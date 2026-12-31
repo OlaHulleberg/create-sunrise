@@ -3910,15 +3910,18 @@ impl BlockEntityPart for StructurePart {
         let Some((entity, host)) = crate::glue::loaded_entity(&mut event.subject) else {
             return;
         };
-        let Some(data) = entity.data(&*host) else {
-            return;
-        };
-        if !holds_structure(&data) {
-            return;
-        }
         let (Some(level), Some(pos)) = (entity.level(&*host), entity.position(&*host)) else {
             return;
         };
+        // Belts load by the thousand and carry nothing: their data, a copy each, isn't read.
+        let segment = |id| with_world(|w| w.table.belt_segment(id)).flatten();
+        let state = level.block_state(&*host, pos).and_then(states::id);
+        if state.and_then(segment).is_some() {
+            return;
+        }
+        if !(entity.data(&*host)).is_some_and(|data| holds_structure(&data)) {
+            return;
+        }
         let Some(dim) = level
             .dimension()
             .id(&*host)

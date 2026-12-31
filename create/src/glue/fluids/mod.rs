@@ -508,6 +508,7 @@ impl Subsystem for Fluids {
             rims::RIMS,
             drawn::DRAIN_ITEM,
             engine::STEAM,
+            engine::SHAFT_STANDS,
             plumbing::FILTER,
             plumbing::WHISTLE,
             flows::FLOW,
@@ -1347,11 +1348,115 @@ mod steam_tests {
                     server.entity_data.remove(&shaft);
                     server.place(shaft, "minecraft:air");
                     assert_eq!(shown(&server, below), None);
-                    let nbt = Compound::new();
-                    let data =
-                        crate::platform::DetachedBlockEntityData::new("create:kinetic", &nbt);
-                    // Drawn each frame, never kept.
-                    assert!(client::animated(Block::SteamEngine, below, data.view()));
+                    engine::reset();
+                });
+            },
+        );
+    }
+
+    /// What was drawn of an engine is kept only while its own data tells of the shaft that stands
+    /// there: it is told as the shaft comes, turns, stops, is another engine's and goes.
+    #[test]
+    fn an_engine_is_kept_as_drawn_while_it_is_told_of_the_shaft_there() {
+        isolated_assembly(
+            "glue::fluids::steam_tests::an_engine_is_kept_as_drawn_while_it_is_told_of_the_shaft_there",
+            || {
+                const ENGINE: &str =
+                    "create:steam_engine[face=floor,facing=north,waterlogged=false]";
+                const HANGING: &str =
+                    "create:steam_engine[face=ceiling,facing=north,waterlogged=false]";
+                const SHAFTS: [&str; 2] = [
+                    "create:powered_shaft[axis=z,waterlogged=false]",
+                    "create:powered_shaft[axis=x,waterlogged=false]",
+                ];
+                const TANK: &str = "create:fluid_tank[bottom=true,shape=plain,top=true]";
+                let extra = [
+                    (ENGINE, 0),
+                    (HANGING, 1),
+                    (SHAFTS[0], 0),
+                    (SHAFTS[1], 1),
+                    (TANK, 0),
+                ];
+                let (mut server, world) = TestServer::with_extra_states(
+                    &[],
+                    &extra,
+                    crate::glue::kinetics::register_kinetics,
+                );
+                let (below, shaft, above) = ([0, 64, 0], [0, 66, 0], [0, 68, 0]);
+                with_test_world(world, || {
+                    engine::reset();
+                    let kind = crate::glue::kinetics::kind().unwrap();
+                    let place = |s: &mut TestServer, pos, name| {
+                        s.place(pos, name);
+                        s.set_entity_kind(pos, kind);
+                        s.entity_data.insert(pos, Compound::new());
+                        let id = s.level().block(pos);
+                        with_world(|w| w.block_loaded(0, pos, id));
+                    };
+                    place(&mut server, below, ENGINE);
+                    place(&mut server, above, HANGING);
+                    server.place([0, 63, 0], TANK);
+                    server.place([0, 69, 0], TANK);
+                    with_world(|w| {
+                        let boiler = w.dims[0].boilers.entry([0, 63, 0]).or_default();
+                        boiler.engines = vec![below, above];
+                    });
+                    let kept = |s: &TestServer, pos| {
+                        let state = s.state(if pos == below { ENGINE } else { HANGING });
+                        let (_, info) = super::super::client_state(s, state).unwrap();
+                        engine::rests(s, pos, &info, &s.entity_data[&pos])
+                    };
+                    let turn = |s: &mut TestServer, speed: f32| {
+                        let speeds = [speed, 0.0].map(|v| Tag::Float(v.to_bits())).to_vec();
+                        let data = s.entity_data.get_mut(&shaft).unwrap();
+                        data.insert(crate::glue::kinetics::SPEEDS.into(), Tag::List(speeds));
+                    };
+                    assert!(!kept(&server, below), "told of nothing yet");
+                    engine::tick(&mut server.level());
+                    assert!(kept(&server, below) && kept(&server, above), "no shaft");
+                    for name in SHAFTS {
+                        place(&mut server, shaft, name);
+                        assert!(!kept(&server, below), "{name} came");
+                        engine::tick(&mut server.level());
+                        assert!(kept(&server, below) && kept(&server, above), "{name}");
+                    }
+                    turn(&mut server, 16.0);
+                    assert!(
+                        !kept(&server, below),
+                        "it turns, and the engine isn't told yet"
+                    );
+                    turn(&mut server, 0.0);
+                    with_world(|w| w.dims[0].shaft_engine.insert(shaft, below));
+                    engine::tick(&mut server.level());
+                    assert!(kept(&server, below) && kept(&server, above));
+                    server.entity_data.remove(&shaft);
+                    let old = server.level().block(shaft);
+                    server.place(shaft, "minecraft:air");
+                    let air = server.level().block(shaft);
+                    with_world(|w| {
+                        w.apply_block_change(0, shaft, old, air, false);
+                        w.dims[0].shaft_engine.clear();
+                    });
+                    assert!(!kept(&server, below), "gone");
+                    engine::tick(&mut server.level());
+                    assert!(kept(&server, below));
+                    // Its tank goes and it stays: nobody tells it of a shaft from here on.
+                    with_world(|w| w.dims[0].boilers.clear());
+                    engine::tick(&mut server.level());
+                    assert!(!kept(&server, below), "it has no boiler");
+                    let copied = server.entity_data.get_mut(&below).unwrap();
+                    copied.insert(engine::SHAFT_STANDS.into(), Tag::Int(4));
+                    assert!(kept(&server, below));
+                    server.place([0, 63, 0], "minecraft:air");
+                    assert!(!kept(&server, below), "a copy off a tank");
+                    server.place([0, 63, 0], TANK);
+                    let told = &mut server.entity_data.get_mut(&below).unwrap();
+                    told.insert(engine::SHAFT_STANDS.into(), Tag::Int(3));
+                    assert!(!kept(&server, below), "told that it turns");
+                    use create_engine::kinetics::Axis;
+                    let stands = [(Axis::X, 0.0), (Axis::X, 16.0), (Axis::Z, 0.0)]
+                        .map(|s| engine::stands(Some(s)));
+                    assert!(stands[0] != stands[1] && stands[0] != stands[2]);
                     engine::reset();
                 });
             },

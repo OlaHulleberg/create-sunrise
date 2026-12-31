@@ -4,6 +4,7 @@
 //! consistent source tree in lexicographic (x,y,z) order, or extend authoritative saved
 //! state in mixed-format components. Never use this entry point for player placements.
 use super::*;
+use std::collections::HashSet;
 use std::collections::VecDeque;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
