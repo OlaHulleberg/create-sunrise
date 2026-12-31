@@ -1589,6 +1589,7 @@ fn with_bulk_pressing_the_press_takes_the_whole_stack() {
 #[test]
 fn with_bulk_cutting_the_saw_takes_the_whole_stack() {
     machines("with_bulk_cutting_the_saw_takes_the_whole_stack", |s| {
+        use crate::glue::logistics::arms::{ask_for_test, put_for_test};
         use create_engine::config::Server;
         let iron = s.stack(IRON, 40);
         let empty = || with_world(|w| w.dims[0].saws.clear());
@@ -1610,6 +1611,12 @@ fn with_bulk_cutting_the_saw_takes_the_whole_stack() {
             let left = Some(40 - took as u8);
             assert_eq!([feed(true), feed(false)], [left, left]);
             assert_eq!(feed(false), Some(40), "it holds something");
+
+            empty();
+            let lv = &mut s.level();
+            let arm = [ask_for_test, put_for_test].map(|give| give(lv, SAW_AT, IRON, 40));
+            assert_eq!(arm, [40 - took as u8; 2]);
+            assert_eq!(ask_for_test(lv, SAW_AT, IRON, 40), 40);
 
             empty();
             let resource = ItemResource::of(&iron);

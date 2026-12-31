@@ -550,8 +550,16 @@ impl Train {
     /// its bogey spacing past its trailing one. The way along is the station-end carriage's own
     /// direction, from its end at the station to its other end, so a tail round a corner doesn't
     /// turn the layout; which end of the train is the station's is the one nearer the middle of
-    /// `track`.
-    pub fn disassembly_cells(&self, g: &Graph, track: [i32; 3]) -> Vec<[i32; 3]> {
+    /// `track`. A train of one carriage with both ends on that block, on wheels that close, has
+    /// driven there (one assembled stands a block on) and may have stopped a little past the
+    /// middle: it lies along `way`, the unit along x and z the station assembles trains in
+    /// (`getAssemblyDirection`), if it has one. The others of a longer train tell its ends apart.
+    pub fn disassembly_cells(
+        &self,
+        g: &Graph,
+        track: [i32; 3],
+        way: Option<[i32; 2]>,
+    ) -> Vec<[i32; 3]> {
         let n = self.carriages.len();
         if n == 0 || self.points.is_empty() {
             return Vec::new();
@@ -569,10 +577,11 @@ impl Train {
         };
         let (dx, dz) = (far[0] - near[0], far[1] - near[1]);
         let step = |v: f64| if v < 0.0 { -1 } else { 1 };
-        let dir = if dx.abs() >= dz.abs() {
-            [step(dx), 0]
-        } else {
-            [0, step(dz)]
+        let on_block = n == 1 && off(near).max(off(far)) < 0.5;
+        let dir = match way.filter(|_| on_block) {
+            Some(way) => way,
+            None if dx.abs() >= dz.abs() => [step(dx), 0],
+            None => [0, step(dz)],
         };
         let mut cells = vec![[0; 3]; n];
         let mut offset = 1;
@@ -1099,7 +1108,7 @@ mod tests {
                     t.wheel(g, 0).at[0]
                 );
                 assert_eq!(
-                    t.disassembly_cells(g, track),
+                    t.disassembly_cells(g, track, None),
                     [[41, 65, 0], [61, 65, 0]],
                     "{s} {jitter}"
                 );
@@ -1114,14 +1123,17 @@ mod tests {
                     t.wheel(g, 5).at[0]
                 );
                 assert_eq!(
-                    t.disassembly_cells(g, track),
+                    t.disassembly_cells(g, track, None),
                     [[61, 65, 0], [41, 65, 0]],
                     "{s} {jitter} backwards"
                 );
             }
             let t = Train::assembled(&r.net, 0, [41.0, 64.0, 0.5], [1.0, 0.0, 0.0], &l, &bogeys)
                 .unwrap();
-            assert_eq!(t.disassembly_cells(g, track), [[41, 65, 0], [61, 65, 0]]);
+            assert_eq!(
+                t.disassembly_cells(g, track, None),
+                [[41, 65, 0], [61, 65, 0]]
+            );
         }
         // Three carriages with unequal gaps, forwards and with the back to the station: the
         // gaps count in the train's order from the station end.
@@ -1134,7 +1146,7 @@ mod tests {
         let t =
             Train::assembled(&r.net, 0, [41.0, 64.0, 0.5], [1.0, 0.0, 0.0], &l, &bogeys).unwrap();
         assert_eq!(
-            t.disassembly_cells(g, track),
+            t.disassembly_cells(g, track, None),
             [[41, 65, 0], [57, 65, 0], [68, 65, 0]]
         );
         let last = l.offsets[l.offsets.len() - 1];
@@ -1148,7 +1160,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            t.disassembly_cells(g, track),
+            t.disassembly_cells(g, track, None),
             [[68, 65, 0], [52, 65, 0], [41, 65, 0]]
         );
         // Along z, the station's track to the north of the train.
@@ -1163,9 +1175,85 @@ mod tests {
         let origin = [0.5, 64.0, 20.5 - l.offsets[0]];
         let t = Train::assembled(&r.net, 0, origin, [0.0, 0.0, 1.0], &l, &[spaced(4.0)]).unwrap();
         assert_eq!(
-            t.disassembly_cells(&r.net.graph, [0, 64, 20]),
+            t.disassembly_cells(&r.net.graph, [0, 64, 20], None),
             [[0, 65, 21]]
         );
+    }
+
+    /// Stopped a little short of the middle of the station's track or past it, its front to the
+    /// station or its back.
+    #[test]
+    fn a_train_on_very_close_wheels_lands_on_the_side_its_station_assembles_on() {
+        use crate::trains::MIN_WHEEL_GEOMETRY;
+        use crate::trains::assembly::layout_spaced;
+        use crate::trains::test_support::structure;
+        let mut r = straight(100);
+        r.ensure(std::iter::once((0, &Curves::default())));
+        let g = &r.net.graph;
+        let track = [40, 64, 0];
+        for s in [MIN_WHEEL_GEOMETRY, 0.125, 0.25] {
+            let l = layout_spaced(&[0], &[s], |_| structure(3, &[0], true)).unwrap();
+            for past in [-0.06, -0.04, 0.0, 0.04, 0.06] {
+                // The way it lies, and the way its front faces.
+                for (way, facing) in [(1, -1.0), (1, 1.0), (-1, 1.0), (-1, -1.0)] {
+                    let near = 40.5 - f64::from(way) * past;
+                    let back = -facing;
+                    let wheel = usize::from(back != f64::from(way));
+                    let origin = [near - back * l.offsets[wheel], 64.0, 0.5];
+                    let t = Train::assembled(&r.net, 0, origin, [back, 0.0, 0.0], &l, &[spaced(s)])
+                        .unwrap();
+                    assert!((t.wheel(g, wheel).at[0] - near).abs() < 1.0e-5);
+                    assert_eq!(
+                        t.disassembly_cells(g, track, Some([way, 0])),
+                        [[40 + way, 65, 0]],
+                        "{s} {past} {way} {facing}"
+                    );
+                }
+            }
+        }
+        // One just assembled where its station has another way stays where it stands.
+        let l = layout_spaced(&[0], &[MIN_WHEEL_GEOMETRY], |_| structure(3, &[0], true)).unwrap();
+        let bogey = [spaced(MIN_WHEEL_GEOMETRY)];
+        let t = Train::assembled(&r.net, 0, [41.0, 64.0, 0.5], [1.0, 0.0, 0.0], &l, &bogey);
+        let cells = t.unwrap().disassembly_cells(g, track, Some([-1, 0]));
+        assert_eq!(cells, [[41, 65, 0]]);
+    }
+
+    /// The station broken and put back the other way while the train stands there: turned over, its
+    /// carriages would land in each other.
+    #[test]
+    fn a_longer_train_on_very_close_wheels_lands_where_it_lies() {
+        use crate::trains::MIN_WHEEL_GEOMETRY;
+        use crate::trains::assembly::layout_spaced;
+        use crate::trains::test_support::structure;
+        let mut r = straight(100);
+        r.ensure(std::iter::once((0, &Curves::default())));
+        let g = &r.net.graph;
+        let s = [MIN_WHEEL_GEOMETRY, 2.0, 2.0];
+        let l = layout_spaced(&[0, 5, 8], &s, |i| match i {
+            0 => structure(3, &[0], true),
+            _ => structure(6, &[5, 8], false),
+        })
+        .unwrap();
+        for past in [-0.04, 0.0, 0.04] {
+            let origin = [40.5 - past - l.offsets[0], 64.0, 0.5];
+            let bogeys = s.map(spaced);
+            let t = Train::assembled(&r.net, 0, origin, [1.0, 0.0, 0.0], &l, &bogeys).unwrap();
+            for way in [None, Some([1, 0]), Some([-1, 0])] {
+                assert_eq!(
+                    t.disassembly_cells(g, [40, 64, 0], way),
+                    [[41, 65, 0], [46, 65, 0]],
+                    "{past} {way:?}"
+                );
+            }
+        }
+        // One carriage on two bogeys tells its ends apart too.
+        let l = layout_spaced(&[0, 3], &s[..2], |_| structure(6, &[0, 3], true)).unwrap();
+        let origin = [40.5 - l.offsets[0], 64.0, 0.5];
+        let bogeys = [spaced(s[0]), spaced(s[1])];
+        let t = Train::assembled(&r.net, 0, origin, [1.0, 0.0, 0.0], &l, &bogeys).unwrap();
+        let cells = t.disassembly_cells(g, [40, 64, 0], Some([-1, 0]));
+        assert_eq!(cells, [[41, 65, 0]]);
     }
 
     #[test]
@@ -1211,7 +1299,7 @@ mod tests {
             "tail is the longer side of the corner: {front:?} {back:?}"
         );
         let track = [front[0].floor() as i32, 64, front[2].floor() as i32];
-        let cells = t.disassembly_cells(g, track);
+        let cells = t.disassembly_cells(g, track, None);
         // Laid out along the station carriage's direction (z), not from the tail's x.
         assert_eq!(cells.len(), 8);
         for (k, cell) in cells.iter().enumerate() {

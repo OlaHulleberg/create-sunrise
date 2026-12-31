@@ -53,6 +53,73 @@ ghost of 50,000 blocks 165 and 203 ms a frame on main, 8 and 16 here; 1,000 runn
 
 Not played: a real graphics card, more than one player, shader packs, a resized window, engines on moving structures, an addon in game.
 
+## Trains on very close wheels (branch `fix/close-wheels`, #1266), in game on Dev `814d486`
+
+A train on another mod's bogey with its wheels 1/16 apart, the closest allowed, could land on the far side of its station when taken
+apart: it stops up to 0.04 past the middle of the station's track, and then its other end is the nearer one. It now lies the way its
+station assembles trains (`getAssemblyDirection`), as in Create. Played with a throwaway addon (not committed): one carriage, sent by
+schedule to a station that picked its track, some 40 to 70 blocks on. "Main" is `4605161c`.
+
+| The bogey's middle past the station's | Main, single player | This branch, single player | This branch, dedicated server and one client |
+| --- | --- | --- | --- |
+| more than 0.004 | 3 of 3 on the wrong side | 3 of 3 right | 2 of 2 right |
+| less than -0.004 | not played | 2 of 2 right | not played |
+| more than 0.004, the world closed and opened before it is taken apart | not played | right | not played |
+
+- **Still so:** a station that picked no track (placed by a command, or saved before stations kept their pick) has no way of its own, and
+  trains stop at it from either side. There such a train still lands by its nearer end: past the middle, on the wrong side (played).
+- **Tests** for what #1266 lists as untested: a bogey's block put back as a save is read, its cell not drawn in the carriage as well,
+  the client's course stopping by the bogey's own wheel spacing, the drawn state's name sent to clients, an unregistered style not drawn
+  by the default style's renderer, and only the wheels' loop taking the style's sound. Thirteen deliberate breaks each fail one test.
+
+**After review** (branch `fix/close-wheels-long`): only a train of one carriage takes the station's way. Longer ones took it too: with the
+station broken, picked from the other side and put back under a standing train, their carriages landed in each other and knocked blocks out,
+in single player and on a server; now they land where they lie, as on main before. Built in creative; the station broken, picked and placed in
+survival. In the same review 84 trips of one carriage on wheels 1/16, 1/8 and 1/4 apart, along x and z, single player and a server with a
+joined client, all on the right side, each with 84 items and a pig on board. Create's own trains move and land as on main.
+
+Not played: relocating such a train, curves, slopes, another dimension.
+
+## Moving structures, last part (#1622, #1624, #1464, #1542, #1504, #1563), in game on Dev `814d486`
+
+Survival, 20 health, no damage resistance; scenes were built in creative. "Server" is a dedicated server with a joined client.
+Main (`9cd88452`) played beside this branch with the same script where it is named.
+
+- **Banners and other blocks without a collision shape (#1622)**, 21 of them on pistons, once with glue set on the block
+  itself and once with a glue box around it and its casing, single player and server, main too: the same on both. Direct glue is
+  refused as in Create, so a banner stays and drops as one item. In a glue box standing and wall banners ride 8 blocks and
+  land with their patterns.
+- **A motor turned round or made faster while the bearing's chunk is away (#1624)**, server: main goes on at 1 rpm, this branch takes
+  over -1 and 3. The arm held by a drill on obsidian breaks a block about every 2,300 ticks at 4 rpm, as in Create.
+- **A villager on a train through a portal (#1464)**, server, four crossings: five seat entities on main, one on this branch.
+- **Mobs in moving seats, the server killed 0 to 5 seconds after the start (#1563)**: 15 of 42 pigs dead on main on
+  a server and 20 of 42 in single player, none of 42 on this branch in either.
+  Structures on minecarts aren't covered.
+- **A cart turned round at its interface (#1563)**, both ways, taken up forwards and backwards, server: it connects each time, on
+  main too.
+- **Cabins (#1563)**, main thread a frame on a busy machine: 20 cabins of 200 blocks 6.6 ms on main and 4.7 here, with 100
+  deployers 9.6 and 5.7; without cabins 2.8. A cart with cabins broken by hand leaves one cart, its blocks and a barrel with
+  all it held.
+- **Untried until now (#1504, #1542)**, on the server, this branch: 100 pistons and 100 bearings started together (1200 of 1200 items);
+  a cart unloading with its menu open (1728 of 1728) and sitting down on a train at full speed, 6 of 6 (both on main and in single
+  player too); two players clicking in a train's
+  chest, 480 clicks; a display board and a chest 86 blocks out; a pulley 119 blocks down; an elevator with Create's
+  door 98 blocks up and down; two carts from one assembler with pipes and packagers; packages on seats on and beside a
+  bearing's axis; a player on a cart's structure; a villager as conductor given a schedule and asked for it back.
+- **A seated player in the End (#1504)**, 15 readings over 5 trips: client and server agree each time.
+- **A world of 0.2.12** with a windmill, a clock, two bearings, one held by its drill and a train on its way, single player and
+  server, opened here, in 0.2.12 again and here once more: all go on from the angle and place they had, and the bearings and the clock
+  land with every block.
+
+**In review**, main beside it: crashes with mobs in seats on bearings, pistons, gantries and pulleys, 60 of 60 seated and alive (main: 5
+gone, 40 off their seats); a train saved in the very tick of its crossing, no empty seat; the mob on a lead, a block set into the
+seat on a bearing's axis, the settings files and the overlay over a sequenced gearshift's screen, all as they should be; 21 pictures
+of cabins and walls, the structures the same as main's to the pixel. The crashes were played in creative. A comment behind a list over
+several lines in a settings file moved to the setting the port adds; it stays now.
+
+By tests only: a package for a station on another network (in play both builds deliver). Not played: sounds, an addon's door on an
+elevator, printing into claimed land, other mods' storage in a cabin, two joined clients.
+
 ## Leftovers of addon edge points (branch `fix/edge-point-leftovers`, #1238), in game on Dev `814d486`
 
 Played with a throwaway addon (not committed): a directional point that answers `None` while its `on` property is `false`, beside one
