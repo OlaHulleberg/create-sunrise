@@ -9,6 +9,36 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Curves, brackets and marks in ghosts (branch `fix/ghost-curves`, #1652, #1561), in game on Dev `814d486`
+
+The preview of a deployed schematic (the ghost) beside the build it was saved from and beside its print. Single player and
+a dedicated server with a joined client, building in creative, curves laid by hand in survival with 20 health; main
+beside it with the same scripts.
+
+| | Main | Branch, single player | Branch, server |
+| --- | --- | --- | --- |
+| Two curves, one with girders, in the ghost | only the tracks at their ends | all there | all there |
+| The ghost turned three ways, mirrored two, turned and mirrored two | no curves | each lies where it should | the same |
+| Turned and mirrored, then printed by a schematicannon | as main | the print lies on the ghost; same curves, girders and material | the same |
+| Tracks and girders laid by hand | 14 a curve, 24 girders | the same | the same |
+| A schematic that cuts a curve off, one whose curve ends far away, one with bad data, one of 2000 curves, one of Create's own | game goes on | the same, curves drawn whole where the schematic has their start | the same |
+| Brackets of a girder at a wall or a block, in the ghost and on a moving structure | none | as in the world: standing, moving and set down | as single player |
+| A station's flag, the marks of observers and signals, for one on a straight track | none in the ghost | as in the world | - |
+| 99 kinds of blocks in the ghost, beside those in the world | an encased cog's casing stretched, no shaft on a flywheel, a smouldering burner lit | as in the world but for what is left out below | the same |
+| The same 99 lifted by a piston (those Create lets move) | no shaft on a flywheel | as in the world | the same |
+| Belts laid in all four directions, printed, three diamonds put on each | off the same end | off the same end | off the same end |
+
+- **Cost** (single player, machine not idle, load about 5): 0.6 to 0.7 ms a frame with 0, 40 or 256 curves in the ghost.
+  With 50,000 blocks around them the first build takes 155, 147 and 200 ms, once; new light every half second 0.5, 0.5
+  and 0.7 ms, 3.7 ms at worst.
+- **Belts:** a belt laid to the east is printed as `facing=west` with its ends the other way round. Create's
+  `Belt` launcher does the same, and it runs the same way. Nothing was changed; a test holds it now.
+- **Left:** a ghost shows no items, fluids and texts, no controller on a lectern, and the marks of a pick on a curve
+  only as the station's flag. A structure can't carry tracks or stations, as in Create.
+- **From #1561's list of what wasn't played:** a steam engine with a stressometer and goggles, a cannon printing over a
+  chunk's edge (75 of 75 blocks) and leaving to the title with a ghost shown, on both sides. Still not played: an
+  addon's bogey renderer and track material in a ghost, and a high resolution pack.
+
 ## Curved track as part of the chunk sections (branch `fix/curve-sections-g2`, #1371), in game on Dev `814d486`
 
 A curve's faces are cut at the sections' borders and built with the ground. Main and the branch played by the same
