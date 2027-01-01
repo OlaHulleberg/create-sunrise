@@ -714,6 +714,26 @@ pub(in crate::glue) fn isolated_assembly(test: &str, run: impl FnOnce()) {
     }
 }
 
+/// The parts the mods attached to blocks, as `<part's type> to block <id>`. A game publishes its
+/// blocks' definitions before it asks those parts of a state, which a mod's tests can't: this reads
+/// the table itself, by having the game refuse every block.
+pub(in crate::glue) fn block_parts() -> Vec<String> {
+    use crate::platform::__private::{KnownIds, ResolvePartsError, prepare_parts};
+    let none = HashMap::new();
+    let known = KnownIds {
+        block: &|_| false,
+        item: &|_| true,
+    };
+    let Err(ResolvePartsError::Parts(lines)) = prepare_parts(&none, &none, known) else {
+        return Vec::new();
+    };
+    let part = |line: &String| {
+        let line = line.split_once(" attached ")?.1;
+        Some(line.split_once(", which")?.0.to_owned())
+    };
+    lines.iter().filter_map(part).collect()
+}
+
 impl TestServer {
     fn blank(fake: FakeHost, states: Vec<(&'static str, BlockState)>) -> Self {
         Self {
