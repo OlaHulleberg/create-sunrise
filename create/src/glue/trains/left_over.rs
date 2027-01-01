@@ -5,9 +5,11 @@
 use super::super::server::ServerLevel;
 use super::super::world::level_id;
 use super::{railway_data, riding, saved};
-use crate::glue::logistics::items::full_stacks;
+use crate::glue::logistics::items::{full_stacks, max_stack};
 use crate::glue::owned::OwnedInventory as _;
-use crate::platform::{Compound, EntityRef, EntityUuid, ItemStack, ServerHost, Tag};
+use crate::platform::{
+    Compound, EntityRef, EntityUuid, Host, ItemResource, ItemStack, ServerHost, Tag,
+};
 use create_engine::kept::column;
 use std::cell::RefCell;
 
@@ -23,6 +25,8 @@ const STACK: &str = "stack";
 const GRACE: u8 = 40;
 /// Ticks from when a chunk's entities left the level until they are taken to be on disk.
 const WRITTEN: u16 = 600;
+/// Ticks from a column's snapshot until it is taken to be on disk.
+const QUEUED: u8 = 20;
 
 enum Where {
     /// Only the file is known to have it, and its chunk ticked for so long.
@@ -34,6 +38,10 @@ enum Where {
     /// Its chunk unloaded with it so many ticks ago.
     Unloaded(u16),
     With(u128),
+    /// This player had it and holds it no more: they put it somewhere near.
+    Laid(u128),
+    /// What took it is in a column written so many ticks ago.
+    Written(u8),
     /// Held by this player, whom the game writes now.
     Saving(u128),
 }
@@ -60,10 +68,29 @@ pub(super) fn forget() {
     LEFT.with_borrow_mut(Vec::clear);
 }
 
-/// Drops `stack` at `at`, for the next write of the file to hold.
-pub(super) fn drop(lv: &mut ServerLevel<'_>, at: [f64; 3], stack: &ItemStack) {
+/// `stacks` in as few as they make, so that the game has none to merge on the ground.
+fn together(host: &dyn Host, stacks: &[ItemStack]) -> Vec<ItemStack> {
+    let mut all: Vec<ItemStack> = Vec::new();
+    for mut stack in stacks.iter().flat_map(|s| full_stacks(host, s)) {
+        let (kind, most) = (ItemResource::of(&stack), max_stack(host, &stack));
+        let mut left = stack.count();
+        for other in all.iter_mut().filter(|o| ItemResource::of(o) == kind) {
+            let n = left.min(most.saturating_sub(other.count()));
+            if n > 0 && other.set_count(other.count() + n).is_ok() {
+                left -= n;
+            }
+        }
+        if left > 0 && (left == stack.count() || stack.set_count(left).is_ok()) {
+            all.push(stack);
+        }
+    }
+    all
+}
+
+/// Drops `stacks` at `at`, for the next write of the file to hold.
+pub(super) fn drop(lv: &mut ServerLevel<'_>, at: [f64; 3], stacks: &[ItemStack]) {
     let level = lv.dimension.to_owned();
-    for stack in full_stacks(&*lv.host, stack) {
+    for stack in together(&*lv.host, stacks) {
         let Some(saved) = stack.to_nbt(&*lv.host) else {
             continue;
         };
@@ -104,6 +131,9 @@ pub(super) fn tick(lv: &mut ServerLevel<'_>) {
     let before = all.len();
     let mut again = false;
     let level = lv.dimension;
+    if level == "minecraft:overworld" && lv.game_time() % 20 == 0 {
+        look_at_holders(&*lv.host, &mut all);
+    }
     for left in all.iter_mut().filter(|l| l.level == level) {
         let ticks = lv.level.entity_ticking(&*lv.host, left.cell()) == Some(true);
         match &mut left.is {
@@ -131,7 +161,7 @@ pub(super) fn tick(lv: &mut ServerLevel<'_>) {
                 if let Some(at) = entity.and_then(|e| e.position(&*lv.host)) {
                     left.at = at;
                     *seen = true;
-                } else if ticks {
+                } else if ticks && !riding::loaded_anywhere(&*lv.host, left.entity) {
                     *seen = false;
                 }
             }
@@ -139,10 +169,11 @@ pub(super) fn tick(lv: &mut ServerLevel<'_>) {
                 left.is = Where::Out { seen: true };
             }
             Where::Unloaded(ticks) => *ticks += 1,
+            Where::Written(ticks) => *ticks += 1,
             _ => {}
         }
     }
-    all.retain(|l| !matches!(l.is, Where::Unloaded(WRITTEN..)));
+    all.retain(|l| !matches!(l.is, Where::Unloaded(WRITTEN..) | Where::Written(QUEUED..)));
     let fewer = all.len() < before;
     LEFT.set(all);
     if again || fewer {
@@ -187,6 +218,29 @@ pub(super) fn entities_unloaded(dim: usize, chunk: [i32; 2]) {
     });
 }
 
+/// Column `chunk` of level `dim` is being written: what a container in it took goes with it, and what
+/// a player put down in it or next to it.
+pub(crate) fn column_written(dim: usize, chunk: [i32; 2]) {
+    if LEFT.with_borrow(Vec::is_empty) {
+        return;
+    }
+    let level = level_id(dim);
+    LEFT.with_borrow_mut(|all| {
+        for l in all.iter_mut().filter(|l| Some(&l.level) == level.as_ref()) {
+            let [x, z] = column(l.cell());
+            let far = (x - chunk[0]).abs().max((z - chunk[1]).abs());
+            let there = match l.is {
+                Where::Out { seen: false } => far == 0,
+                Where::Laid(_) => far <= 1,
+                _ => false,
+            };
+            if there {
+                l.is = Where::Written(0);
+            }
+        }
+    });
+}
+
 pub(super) fn picked_up(host: &mut dyn ServerHost, player: u128, item: EntityRef) {
     if LEFT.with_borrow(Vec::is_empty) {
         return;
@@ -202,35 +256,67 @@ pub(super) fn picked_up(host: &mut dyn ServerHost, player: u128, item: EntityRef
 /// `player` leaves and is written: what they picked up goes with them if they still hold it, else
 /// it is in the world by now.
 pub(super) fn player_leaves(host: &dyn ServerHost, player: u128) {
-    let of = |l: &Left| matches!(l.is, Where::With(p) if p == player);
-    if !LEFT.with_borrow(|all| all.iter().any(of)) {
+    LEFT.with_borrow_mut(|all| {
+        look_at(host, all, player);
+        for l in all.iter_mut() {
+            if matches!(l.is, Where::With(p) if p == player) {
+                l.is = Where::Saving(player);
+            }
+        }
+    });
+}
+
+fn holder(l: &Left) -> Option<u128> {
+    match l.is {
+        Where::With(p) | Where::Laid(p) => Some(p),
+        _ => None,
+    }
+}
+
+fn look_at_holders(host: &dyn ServerHost, all: &mut [Left]) {
+    let players: std::collections::BTreeSet<u128> = all.iter().filter_map(holder).collect();
+    for player in players {
+        look_at(host, all, player);
+    }
+}
+
+/// Whether `player` still holds each they picked up, and where they are if not.
+fn look_at(host: &dyn ServerHost, all: &mut [Left], player: u128) {
+    if !all.iter().any(|l| holder(l) == Some(player)) {
         return;
     }
-    let slots = host.player(player).and_then(|p| p.inventory_slots(host));
-    let mut held: Vec<Compound> = slots
-        .unwrap_or_default()
-        .iter()
+    let Some(who) = host.player(player) else {
+        return;
+    };
+    let Some(slots) = who.inventory_slots(host) else {
+        return;
+    };
+    let mut held: Vec<Compound> = (slots.iter())
         .filter_map(|(_, stack)| stack.to_nbt(host))
         .collect();
     let count = |c: &Compound| match c.get(&"count".into()) {
         Some(Tag::Int(n)) => *n,
         _ => 1,
     };
-    LEFT.with_borrow_mut(|all| {
-        for l in all.iter_mut().filter(|l| of(l)) {
-            let mut wanted = count(&l.stack);
-            for slot in held.iter_mut().filter(|slot| same(slot, &l.stack)) {
-                let took = count(slot).min(wanted);
-                wanted -= took;
-                let rest = count(slot) - took;
-                slot.insert("count".into(), Tag::Int(rest));
-            }
-            l.is = match wanted {
-                0 => Where::Saving(player),
-                _ => Where::Out { seen: false },
-            };
+    let at = who.entity().position(host).zip(who.dimension(host));
+    for l in all.iter_mut().filter(|l| holder(l) == Some(player)) {
+        let mut wanted = count(&l.stack);
+        for slot in held.iter_mut().filter(|slot| same(slot, &l.stack)) {
+            let took = count(slot).min(wanted);
+            wanted -= took;
+            let rest = count(slot) - took;
+            slot.insert("count".into(), Tag::Int(rest));
         }
-    });
+        if wanted == 0 {
+            l.is = Where::With(player);
+        } else if matches!(l.is, Where::With(_)) {
+            l.is = Where::Laid(player);
+            if let Some((at, level)) = &at {
+                l.at = *at;
+                l.level = level.to_string();
+            }
+        }
+    }
 }
 
 /// The same item with the same components.

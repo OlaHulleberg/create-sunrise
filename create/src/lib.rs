@@ -253,6 +253,7 @@ impl Hooks for Create {
     ) {
         if let Some(dim) = world::level_index(&host.job().dimension.to_string()) {
             persist::written(dim, host.job().pos, event.data);
+            glue::trains::left_over::column_written(dim, host.job().pos);
         }
     }
 

@@ -26,6 +26,11 @@ files were written after Create 6.0.10's source, not saved by Create for Java it
 | A tank on 2x2 tanks, a vault on a 2x2 vault, wand of symmetry in the hotbar | 4 placed, 4 used | 1 placed, 1 used; 4 without the wand |
 | A worldshaper picks a creative motor at 48 and a sign, and paints them | the motor without its speed; the sign can't be picked | both with their data |
 
+Played again in review, both modes. Found and mended there: gold that a hopper or a player's chest took was there twice (14 of 7) when the game was killed
+before the next world save, and two stacks of one item at one wheel came back as 13 of 10; then right 16 of 16. 24 stations, 18 signals and 18 observers stayed through
+unloading, half loaded lines, `/clone`, kills and worlds of 0.2.14. An item of Create's takes one tick more at each idle hopper: ten hoppers 85 ticks, main 75; 200 busy ones
+carry as many a minute as on main at the same tick time.
+
 Not played, by tests only: an addon's own `create:` component on a stack in a box, an addon's block that `acts_as` Create's, signals and observers a column lacks,
 what fell beside a train written with its chunk or with a player who leaves.
 

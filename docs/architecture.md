@@ -155,7 +155,8 @@ ambience), packages, stock, schematics, decor, copycats, items and equipment, ad
    that is gone. Where an older version has played (a railway without the mark), anything may have been built since: there a train comes only onto
    its track (a crashed one where it lay), with no blocks and no train in its way, standing and paused, and waits otherwise. A
    damaged `java_trains.nbt` is put aside and the world taken as played, if `railway.nbt` has its mark. Items a train has no place
-   for fall beside it, and `railway.nbt` has them too until a save wrote them (`trains::left_over`).
+   for fall beside it, and `railway.nbt` has them too until a save wrote them, or the column of what took them
+   (`trains::left_over`).
    A station, signal or observer whose block a loaded column lacks goes (`tracks::drop_lost_points`): the column was written and the railway not.
    What a block entity holds as it comes is not written back to it: its speeds, its kinetic state and a belt segment's
    place in its chain are written only where they differ from what was read (`kinetics::CAME`,

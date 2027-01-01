@@ -497,12 +497,19 @@ fn hold(train: &mut Waiting, why: String) {
 
 /// What is left over falls where its train stands.
 fn drop_left(lv: &mut ServerLevel<'_>, left: Vec<(Placed, ItemStack)>) {
+    let mut places: Vec<(Placed, Vec<ItemStack>)> = Vec::new();
     for (wheel, stack) in left {
+        match (places.iter_mut()).find(|(p, _)| (p.from.dim, p.at) == (wheel.from.dim, wheel.at)) {
+            Some((_, stacks)) => stacks.push(stack),
+            None => places.push((wheel, vec![stack])),
+        }
+    }
+    for (wheel, stacks) in places {
         if let Some(id) = level_id(wheel.from.dim)
             && let Some(mut at) = ServerLevel::new(&mut *lv.host, &id)
         {
             let [x, y, z] = wheel.at;
-            left_over::drop(&mut at, [x, y + 1.5, z], &stack);
+            left_over::drop(&mut at, [x, y + 1.5, z], &stacks);
         }
     }
 }
@@ -1590,6 +1597,67 @@ mod tests {
             assert_eq!(filed(&r.s), 1);
             ticks(r, 1);
             assert_eq!((filed(&r.s), killed(r, false)), (0, 0));
+        });
+    }
+
+    /// A hopper that took it, or a chest a player put it into, is written long before the world is.
+    #[test]
+    fn what_fell_beside_a_train_goes_with_the_column_that_has_it() {
+        let test = "what_fell_beside_a_train_goes_with_the_column_that_has_it";
+        in_world(test, |r| {
+            drops_gold(r);
+            left_over::column_written(0, [1, 0]);
+            ticks(r, 30);
+            assert_eq!(filed(&r.s), 1, "it lies there still");
+            r.s.item_entities = Some(Vec::new());
+            ticks(r, 1);
+            left_over::column_written(0, [2, 0]);
+            ticks(r, 30);
+            assert_eq!(filed(&r.s), 1, "another column");
+            left_over::column_written(0, [1, 0]);
+            ticks(r, 19);
+            assert_eq!(filed(&r.s), 1);
+            ticks(r, 1);
+            assert_eq!((filed(&r.s), killed(r, false)), (0, 0));
+        });
+    }
+
+    #[test]
+    fn what_fell_beside_a_train_goes_with_the_chest_its_finder_puts_it_into() {
+        let test = "what_fell_beside_a_train_goes_with_the_chest_its_finder_puts_it_into";
+        in_world(test, |r| {
+            drops_gold(r);
+            r.s.join(7);
+            let item = r.s.item_entities.as_ref().unwrap()[0];
+            let stack = r.s.dropped_stacks[0].clone();
+            r.s.fake.players.get_mut(7).unwrap().slots = [(3, stack)].into();
+            left_over::picked_up(&mut r.s, 7, item);
+            let turn = |r: &mut Rig| {
+                r.s.game_time = (r.s.game_time / 20 + 1) * 20;
+                ticks(r, 1);
+                for x in -1..=2 {
+                    (-1..=1).for_each(|z| left_over::column_written(0, [x, z]));
+                }
+                r.s.game_time += 1;
+                ticks(r, 30);
+                filed(&r.s)
+            };
+            assert_eq!(turn(r), 1, "held");
+            r.s.fake.players.get_mut(7).unwrap().slots.clear();
+            assert_eq!(turn(r), 0, "in a chest");
+        });
+    }
+
+    /// The game merges like stacks on the ground, and the file would know the one that went still.
+    #[test]
+    fn like_stacks_fall_beside_a_train_as_one() {
+        in_world("like_stacks_fall_beside_a_train_as_one", |r| {
+            drops_gold(r);
+            r.s.dropped_stacks.clear();
+            let stack = |r: &Rig, n| r.s.stack("minecraft:gold_ingot", n);
+            let all = [stack(r, 60), stack(r, 7), stack(r, 3)];
+            left_over::drop(&mut r.s.level(), [30.0, 66.0, 1.0], &all);
+            assert_eq!(gold(r), [64, 6]);
         });
     }
 

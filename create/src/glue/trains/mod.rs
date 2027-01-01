@@ -93,7 +93,7 @@ pub(crate) mod gui;
 mod horn;
 mod javas;
 mod javas_trains;
-mod left_over;
+pub(crate) mod left_over;
 pub(crate) mod points;
 pub(crate) mod portal;
 pub(super) mod railway;

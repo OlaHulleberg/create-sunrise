@@ -750,6 +750,34 @@ mod tests {
         );
     }
 
+    /// Whoever made the item, a painted sign goes through what a printed one does.
+    #[test]
+    fn a_painted_sign_has_no_operator_s_rights() {
+        isolated_assembly(
+            "glue::items::worldshaper::tests::a_painted_sign_has_no_operator_s_rights",
+            || {
+                const SIGN: &str = "minecraft:oak_sign";
+                const RIGHTS: &str = "allow_op_features";
+                let (mut s, world) = TestServer::with_extra_states(&[], &[(SIGN, 0)], |r| {
+                    crate::glue::kinetics::register_kinetics(r);
+                    r.block_key(SIGN);
+                });
+                s.tag_block("create:safe_nbt", SIGN);
+                s.tag_block("minecraft:all_signs", SIGN);
+                let kind = crate::glue::kinetics::kind().unwrap();
+                crate::glue::world::with_test_world(world, || {
+                    let at = [0, 64, 0];
+                    s.with_entity(at, SIGN, kind, Compound::new());
+                    let state = s.state(SIGN);
+                    let data = Compound::from([(RIGHTS.into(), Tag::Byte(1))]);
+                    let mut lv = TestServer::level(&mut s);
+                    crate::glue::schematics::set_safe_data(&mut lv, at, state, &data);
+                    assert_eq!(s.entity_data[&at].get(&RIGHTS.into()), Some(&Tag::Byte(0)));
+                });
+            },
+        );
+    }
+
     /// `ShootableGadgetItemMethods.shouldSwap` and `ZapperItem.use`.
     #[test]
     fn two_worldshapers_take_turns_and_a_blank_one_says_why() {
