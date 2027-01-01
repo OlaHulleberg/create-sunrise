@@ -97,7 +97,7 @@ Native mods run with your rights, which is why the launcher asks for `--trust-na
 > So do its trains, whole and where they stood, each as you first come near it: with their cargo, mobs, schedule and the
 > place in it, and they drive on. Players have to sit down again. A train needs its track to be known here: one that finds no way
 > to a station does once somebody has been along the track. In a world opened here with an older version of this mod
-> already, a train comes standing, its schedule paused, and only if its track is there and nothing stands in its way; else it waits, and the log says why.
+> already, a train comes standing, its schedule paused, and only if its track is there (one that had crashed needs none) and nothing stands in its way; else it waits, and the log says why.
 > What else isn't read is listed in [#1493](https://github.com/OlaHulleberg/create-sunrise/issues/1493).
 
 > The pin is the interim Sunrise Dev build `814d486` (a test build with no stable mod API). Its official signed SDK

@@ -40,6 +40,15 @@ carriage of 300,000 blocks (refused, the log says so), NaN, infinite and far num
 sets damaged copies without a station took the place of two whole trains, which then wait, as they should. With 30,000 more trains the world opened in 11 s
 in place of 9 and the client took 1.9 GB in place of 1.7. No panic, no hang. A file over 128 MB unpacked is left alone, with a line in the log.
 
+Played again in review with trains written by another script, single player and server: a carriage with 65 kinds of block, six mobs and six
+schedule entries came whole, also after a kill, and came apart with every item. Trains waited at red signals and kept out of each other's
+sections (single player). One standing in a train's place was put on its deck, unhurt. Crashed trains and trains without track were put back
+with a wrench. Two faults found there are mended, each played before and after: a train that came while `railway.nbt` couldn't be written, and the
+game killed after that, was lost; and a kill between the two files wasn't made good by opening the world again, so that after a visit to
+0.2.14 the train came a second time.
+
+Not played: driving by hand right through the portal, a file Create for Java itself wrote, a real addon's bogey, a copied world.
+
 ## A minecart's structure of Create for Java, placed from its item (branch `fix/java-structures-2`, #1651), in game on Dev `814d486`
 
 The items were made after Create 6.0.11's source (`Contraption.writeNBT` and the storages' codecs), and the same ones as

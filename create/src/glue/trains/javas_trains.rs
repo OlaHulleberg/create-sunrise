@@ -146,13 +146,14 @@ pub(super) fn opened(host: &dyn ServerHost, had: bool) -> bool {
         let keys = own.get(&key.into());
         keys.map(saved::keys_from_nbt).unwrap_or_default()
     };
-    let marked = with_world(|w| {
+    let (marked, behind) = with_world(|w| {
         let marked = w.railway.javas_trains.is_some();
         let live: Vec<u128> = w.railway.trains.iter().map(|t| t.key).collect();
         let came = w.railway.javas_trains.get_or_insert_default();
-        came.extend(keys(CAME));
+        let known = keys(CAME);
+        came.extend(&known);
         came.extend(live);
-        marked
+        (marked, came.len() > known.len())
     })
     .unwrap_or_default();
     // An older version's railway has no mark.
@@ -166,6 +167,10 @@ pub(super) fn opened(host: &dyn ServerHost, had: bool) -> bool {
     if new && !write(host) {
         log::error!("create: no trains of Create for Java come while {FILE} can't be written");
         return false;
+    }
+    // The game was killed before the railway's mark was here too.
+    if !new && behind && !write(host) {
+        log::error!("create: {FILE} can't be written");
     }
     true
 }
@@ -393,7 +398,6 @@ pub(super) fn settle(lv: &mut ServerLevel<'_>) -> bool {
         railway::railway_ready();
         JAVAS.with_borrow_mut(|j| j.builds = with_world(|w| w.railway.builds).unwrap_or(0));
         railway_data::mark_unsaved();
-        railway_data::flush_change(lv);
         drop_left(lv, left);
         let waiting = JAVAS.with_borrow(|j| j.waiting.len());
         let more = came.len().saturating_sub(10);
@@ -404,8 +408,9 @@ pub(super) fn settle(lv: &mut ServerLevel<'_>) -> bool {
             and_more(more),
         );
     }
-    if (!came.is_empty() || looked) && !write(&*lv.host) {
-        log::error!("create: {FILE} can't be written");
+    // The mark alone on disk would lose the train.
+    if (!came.is_empty() || looked) && !(railway_data::flush_change(lv) && write(&*lv.host)) {
+        log::error!("create: {FILE} can't be written, or the railway");
     }
     JAVAS.with_borrow_mut(|j| {
         j.urgent &= !j.queue.is_empty();
@@ -669,6 +674,10 @@ fn build(
             bogeys.push(bogey_of(host, bogey, under));
         }
         for (seat, mob) in std::mem::take(&mut car.passengers) {
+            // `dismountPlayer` notes who was carried through a portal; players sit down again.
+            if matches!(&mob, Nbt::Compound(c) if c.get("PlayerPassenger").is_some()) {
+                continue;
+            }
             let rider = mob_of(host, &mob, old).and_then(|(uuid, data)| {
                 let at = seats.get(seat).ok_or("a mob whose seat is gone")?;
                 Ok((c as u16, *at, uuid, Some(data)))
@@ -966,6 +975,7 @@ mod tests {
                 Tag::List(vec![end(middle + 1.0), end(middle - 1.0)]),
             ),
             ("PositionAnchor", vec([middle, 64.0, 0.5])),
+            ("TicksSinceLastExchange", Tag::Int(40)),
             ("items", Tag::List(vec![stored])),
         ]);
         let cow = Tag::compound([
@@ -975,6 +985,7 @@ mod tests {
         let carriage = Tag::compound([
             ("FirstBogey", bogey),
             ("Spacing", Tag::Int(0)),
+            ("FrontConductor", Tag::Byte(1)),
             ("Entity", Tag::compound([("Contraption", contraption)])),
             ("EntityPositioning", Tag::List(vec![here])),
             ("Passengers", Tag::compound([("Seat0", cow)])),
@@ -1164,6 +1175,35 @@ mod tests {
     }
 
     #[test]
+    fn a_train_under_way_goes_on_with_what_it_was_doing() {
+        in_world("a_train_under_way_goes_on_with_what_it_was_doing", |r| {
+            let to = Tag::compound([
+                ("Destination", ints(&[0, 0, 5, 5])),
+                ("DistanceToDestination", double(12.0)),
+                ("DistanceStartedAt", double(40.0)),
+                ("AnnounceArrival", Tag::Byte(1)),
+            ]);
+            r.java(vec![train(ID, 7, &[("Navigation", to)])]);
+            r.open();
+            r.track();
+            let station = Place {
+                dim: 0,
+                pos: STATION,
+            };
+            with_world(|w| w.railway.add_station(station));
+            r.wait(GRACE + LOOK);
+            let t = only();
+            let nav = t.train.nav.as_ref().unwrap();
+            assert_eq!((nav.station.pos, nav.station.dim), (STATION, 0));
+            assert_eq!((nav.distance, nav.started_at), (12.0, 40.0));
+            assert!(!matches!(t.train.announce, Announce::No));
+            assert_eq!((t.train.fuel.left, t.idle), (300, 40));
+            assert_eq!(t.conductors, [[true, false]]);
+            assert!(matches!(t.train.status.owner, Some(77)));
+        });
+    }
+
+    #[test]
     fn a_kill_between_the_two_files_brings_no_train_twice() {
         in_world("a_kill_between_the_two_files_brings_no_train_twice", |r| {
             r.java(vec![train(ID, 30, &[])]);
@@ -1180,6 +1220,48 @@ mod tests {
             r.wait(GRACE + LOOK);
             assert_eq!(keys(), []);
         });
+    }
+
+    #[test]
+    fn a_kill_between_the_two_files_is_made_good_before_an_older_version_comes() {
+        let test = "a_kill_between_the_two_files_is_made_good_before_an_older_version_comes";
+        in_world(test, |r| {
+            r.java(vec![train(ID, 30, &[])]);
+            r.open();
+            r.track();
+            let before = std::fs::read(r.own(FILE)).unwrap();
+            r.wait(GRACE + LOOK);
+            assert_eq!(keys().len(), 1);
+            std::fs::write(r.own(FILE), before).unwrap();
+            r.open();
+            with_world(|w| w.railway.trains.clear());
+            r.without_mark();
+            r.open();
+            r.track();
+            r.wait(GRACE + LOOK);
+            assert_eq!(keys(), []);
+        });
+    }
+
+    #[test]
+    fn a_train_the_railway_could_not_be_saved_with_comes_again() {
+        in_world(
+            "a_train_the_railway_could_not_be_saved_with_comes_again",
+            |r| {
+                r.java(vec![train(ID, 30, &[])]);
+                r.open();
+                r.track();
+                let staged = r.own("railway.nbt.new");
+                std::fs::create_dir_all(staged.join("in the way")).unwrap();
+                r.wait(GRACE + LOOK);
+                assert_eq!(keys().len(), 1);
+                std::fs::remove_dir_all(staged).unwrap();
+                r.open();
+                r.track();
+                r.wait(GRACE + LOOK);
+                assert_eq!(keys(), [ID as u128]);
+            },
+        );
     }
 
     #[test]

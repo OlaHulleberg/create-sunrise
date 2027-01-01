@@ -152,7 +152,7 @@ ambience), packages, stock, schematics, decor, copycats, items and equipment, ad
    the places of their nodes. Which came is in `railway.nbt` with the trains (`JavasTrains`) and in `java_trains.nbt`, since an older
    version drops the first: a train comes once, by its id. In a world that opens here first, a train comes as it was, or stands off the track if
    that is gone. Where an older version has played (a railway without the mark), anything may have been built since: there a train comes only onto
-   its track, with no blocks and no train in its way, standing and paused, and waits otherwise.
+   its track (a crashed one where it lay), with no blocks and no train in its way, standing and paused, and waits otherwise.
    What a block entity holds as it comes is not written back to it: its speeds, its kinetic state and a belt segment's
    place in its chain are written only where they differ from what was read (`kinetics::CAME`,
    `CreateWorld::take_kinetic_changes`, `take_belt_records`). Data that a command gives it ends that knowledge
