@@ -26,7 +26,8 @@ machine all the while (load 3 to 8 on 14 cores), so read them against each other
 | 400 of Create's own encased shafts on a piston, moving | 1.9 | 1.9 | 1.9 | 1.8 |
 
 A profile of main on the piston had 88% of the time for drawing these blocks in the question for the speed: it copied the data of the piston, the whole structure in it, for
-each block and frame. The pictures of piston, bearing and cart look the same on both.
+each block and frame. The pictures of piston, bearing and cart look the same on both. The cart was measured ten more times on each in single player, in turns:
+median 2.9 on main (2.7 to 3.2), 3.0 on the branch (2.8 to 3.7).
 
 | | Main | Branch, single player | Branch, server |
 | --- | --- | --- | --- |
