@@ -24,7 +24,7 @@ survival with 20 health and no effects; ghosts looked at in creative. Items coun
 | `kinetics = { maxBeltLength = 7 }`, a setting changed in Create's settings screen, restarted | a second `[kinetics]`: no longer TOML | written between the braces |
 | The same with `\"""` in a text over several lines | written into the text | written behind it |
 | Flags of stations at crossings and diagonal tracks, in the world and in a ghost | another side than Create's for some | Create's side (by its source) |
-| Signals of a file made as Create for Java writes it, in a ghost | all dark | red lit; yellow, green and invalid dark, as in Create |
+| Signals of a file made as Create for Java writes it, in a ghost | all dark | red lit; yellow and green dark, as in Create; invalid dark, where Create blinks it |
 | A resource pack with an animated connected texture, in a ghost | garbled | its first frame |
 
 Girders: a curve laid by hand took 24 and gave 24 back, in 42 rounds on main and the branch, in both modes. Where the floor beside the straight run had gaps, 1 or 2

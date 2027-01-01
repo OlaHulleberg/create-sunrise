@@ -289,6 +289,7 @@ fn string(s: &str) -> Option<(String, &str)> {
             'n' => '\n',
             't' => '\t',
             c @ ('"' | '\\') => c,
+            'u' | 'U' | 'b' | 'f' | 'r' => '\u{fffd}',
             _ => return None,
         });
     }
@@ -366,7 +367,7 @@ fn inner(s: &str) -> Option<(Datum, usize)> {
         return Some((Datum::Text(text), s.len() - rest.len()));
     }
     let word = s.split([',', '}', '#', '\n']).next()?.trim_end();
-    Some((plain(word)?, word.len()))
+    (!word.is_empty()).then(|| (plain(word).unwrap_or(Datum::Other), word.len()))
 }
 
 /// How long the list, table or text over several lines at the start of `s` is, with nothing but a comment behind it.

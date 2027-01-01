@@ -951,3 +951,24 @@ fn mouse(host: &dyn ClientHost, at: [f32; 2], pressed: bool, shift: bool) {
         LATER.with_borrow_mut(|l| l.close = true);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_an_untouched_entry_takes_its_names_back() {
+        let entry = |text: &str| Entry {
+            text: text.into(),
+            came: Some(("Cat".into(), "{disc.cat}".into())),
+            ..Entry::default()
+        };
+        let content = Content {
+            pages: vec![vec![entry("Cat"), entry("Cat, two of them")]],
+            ..Content::default()
+        };
+        let sent = with_names(Some(content)).unwrap();
+        let texts: Vec<_> = sent.pages[0].iter().map(|e| e.text.as_str()).collect();
+        assert_eq!(texts, ["{disc.cat}", "Cat, two of them"]);
+    }
+}

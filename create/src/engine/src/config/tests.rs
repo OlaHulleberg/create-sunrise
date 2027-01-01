@@ -366,6 +366,14 @@ fn a_table_in_braces_is_read_and_written_into() {
         damage(),
         &text.replace("31.0, }", "31.0, }, crushingDamage = 5"),
     );
+    // What no setting of Create's is stands in no one's way.
+    for mine in ["1979-05-27", "0b1", "\"\\u00e9 }\""] {
+        let text = format!("kinetics = {{ mine = {mine}, maxBeltLength = 7 }}\n");
+        let new = Server::read(&text).0.changed(&[damage()]).unwrap();
+        let written = new.write_into(&text, &[damage()]);
+        assert_eq!(written, text.replace("7 }", "7, crushingDamage = 5 }"));
+        assert_eq!((new.max_belt_length, Server::read(&written).0), (7, new));
+    }
     // Where one value belongs, they go as a whole.
     let text = "[kinetics]\nmaxBeltLength = { a = 1 }\n";
     set(text, belt(), "[kinetics]\nmaxBeltLength = 9\n");
