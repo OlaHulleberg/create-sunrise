@@ -750,6 +750,24 @@ explosions, pistons, `/clone` and casings, and clipboards and cloths broken in e
 
 Not played: Create itself beside it, tunnel and train filters with fluid items, a hopper pulling from a drain.
 
+## Release 6.0.11-0.2.14, played before the tag, on Dev `814d486`
+
+Built as released but for the version number, beside 0.2.13 with the same scripts, by two testers. Building in creative, playing in survival with 20 health; single
+player and a dedicated server with a joined client. #1653 to #1657 came to `main` after the cut and aren't in it.
+
+- **Updating**: worlds of 0.2.13 (4,790 blocks, 2,658 kinetic parts, seven trains, sixteen moving rigs) and 0.2.12: nothing lost, over restarts and a kill, and back to 0.2.13 and up again. A 0.2.13 game and a
+  0.2.14 server refuse each other, both ways.
+- **Blocks**: 605 items placed and broken and 5,164 block states set and broken in single player: no fault that 0.2.13 hasn't.
+- **Crashes**: 72 of 72 cart machines whole through `kill -9` at random moments (0.2.13: 67); worlds torn while a cannon printed 54 of 54 checks (44). Everything together, twelve rounds: 52 of 61
+  checks in single player and 48 of 60 on a server (52 and 47); the misses are goods after a kill (#1449, #1425).
+- **Worlds of Create for Java** (data made by hand): contents read once, nothing doubled, also when killed while opening.
+- **Speed**: a ghost of 50,000 blocks 152 to 9.7 ms a frame, 1,000 long belts 41 to 49 down to 12 to 15 ms a tick. Ten minutes on a server with two clients: ticks, frames and memory as with 0.2.13.
+- **Riding**: as in 0.2.13. A wheel's open cabin at 32 rpm or more throws its rider in both (#1655 cures it on `main`).
+- **Worse than 0.2.13, by Create's own rule**: a scheduled train whose dead-end station is broken under way and put back stands at the track's end until it is driven back and its driver clicked.
+- **The notes' lines** that were tried are true.
+
+Not played on this build: several track types, a hinge's angle, edge points, large cabins, a free half hour by hand.
+
 ## Release 6.0.11-0.2.13, played before the tag, on Dev `814d486`
 
 Built as released but for the version number, beside 0.2.12 with the same scripts. Building in creative, playing in survival with 20 health; single player and a
