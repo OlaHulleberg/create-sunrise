@@ -66,6 +66,23 @@ impl<'a> ServerLevel<'a> {
         self.level.block_break_effect(self.host, pos, state);
     }
 
+    /// Sends the particles `spawns` picks with the level's random numbers, each `options`, to the
+    /// players near them (Create adds them on each client, which sees the same happen).
+    pub fn throw<S: IntoIterator<Item = create_engine::machine_fx::Spawn>>(
+        &mut self,
+        options: &crate::platform::ParticleOptions,
+        spawns: impl FnOnce(create_engine::machine_fx::Rand<'_>) -> S,
+    ) {
+        let spawns = self
+            .level
+            .with_random(&mut *self.host, |r| spawns(&mut || r.next_float()));
+        for s in spawns.into_iter().flatten() {
+            let _ =
+                self.level
+                    .send_particles(&mut *self.host, options, None, s.at, s.motion, 1.0, 0);
+        }
+    }
+
     /// The level `dimension` names, when it is open and Create's world is.
     pub fn new(host: &'a mut dyn ServerHost, dimension: &'a str) -> Option<ServerLevel<'a>> {
         let dim = super::world::level_index(dimension)?;

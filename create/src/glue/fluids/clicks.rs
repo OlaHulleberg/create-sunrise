@@ -17,13 +17,14 @@ use crate::glue::kinetics::dir_name;
 use crate::glue::names::Named as _;
 use crate::platform::{
     BlockClick, BlockPart, BlockState, ClientHost, Flow, Hand, HostSide, InteractionResult,
-    ItemAfterVerticalCollisionEvent, ItemStack, PlayerRef, ServerHost, SoundSource, UseItemOnEvent,
+    ItemAfterVerticalCollisionEvent, ItemStack, ParticleOptions, PlayerRef, ServerHost,
+    SoundSource, UseItemOnEvent,
 };
-use create_engine::Block;
 use create_engine::drain::Emptying;
 use create_engine::filter::Filter;
 use create_engine::kinetics::Dir;
-use create_engine::tank::Fluid;
+use create_engine::tank::{self, Fluid};
+use create_engine::{Block, machine_fx};
 use std::cell::RefCell;
 use std::collections::HashSet;
 
@@ -91,7 +92,7 @@ pub(in crate::glue) fn use_item_on(
     let held = click.stack.filter(|s| s.count() > 0).cloned();
     let used = match block {
         Block::FluidTank | Block::CreativeFluidTank => {
-            use_tank(&mut lv, click.pos, block, player, held.as_ref()?)
+            use_tank(&mut lv, click, block, player, held.as_ref()?)
         }
         Block::ItemDrain => use_drain(&mut lv, click.pos, player, click.hand, held.as_ref()),
         Block::FluidPipe | Block::GlassFluidPipe => {
@@ -193,15 +194,32 @@ fn stack(lv: &ServerLevel<'_>, id: &str, count: u32) -> Option<ItemStack> {
     super::machines::stack_of(&*lv.host, id, count)
 }
 
-/// `FluidHelper.getEmptySound` / `getFillSound` of `fluid`, played at the block
-/// (`FluidTankBlock.useItemOn`: 0.5, 1).
-fn bucket_sound(lv: &mut ServerLevel<'_>, pos: [i32; 3], fluid: Fluid, fill: bool) {
+/// `FluidHelper.getEmptySound` / `getFillSound` of `fluid`, played at the tank that gave or took
+/// it (`FluidTankBlock.useItemOn`), and its drop when the tank holds another fluid than `before`.
+/// A creative tank sounds as it was before the click.
+fn exchanged(
+    lv: &mut ServerLevel<'_>,
+    click: &BlockClick<'_>,
+    player: PlayerRef,
+    before: Option<Surface>,
+    fluid: Fluid,
+    fill: bool,
+) {
+    let pos = click.pos;
     let sound = match (fill, fluid == Fluid::Lava) {
         (true, false) => "minecraft:item.bucket.fill",
         (true, true) => "minecraft:item.bucket.fill_lava",
         (false, false) => "minecraft:item.bucket.empty",
         (false, true) => "minecraft:item.bucket.empty_lava",
     };
+    let after = surface(lv.dim, pos);
+    let heard = if after.is_some_and(|a| a.creative) {
+        before
+    } else {
+        after
+    };
+    let a_block = with_world(|w| w.dims[lv.dim].tanks.a_block).unwrap_or(1);
+    let pitch = tank::bucket_pitch(heard.map_or(0, |s| s.amount), a_block, lv.random_float());
     let at = pos.map(|v| f64::from(v) + 0.5);
     lv.level.play_sound(
         &mut *lv.host,
@@ -209,8 +227,78 @@ fn bucket_sound(lv: &mut ServerLevel<'_>, pos: [i32; 3], fluid: Fluid, fill: boo
         at,
         SoundSource::Blocks,
         0.5,
-        1.0,
+        pitch,
         None,
+    );
+    if let Some(after) = after.filter(|a| before.is_none_or(|b| b.fluid != a.fluid)) {
+        splash(lv, click, player, after, fluid);
+    }
+}
+
+/// A tank as a click sees it.
+#[derive(Clone, Copy)]
+struct Surface {
+    fluid: Option<Fluid>,
+    /// How much of it: a creative tank is full.
+    amount: u32,
+    room: u32,
+    height: i32,
+    /// The y of its lowest blocks.
+    bottom: i32,
+    creative: bool,
+}
+
+fn surface(dim: usize, pos: [i32; 3]) -> Option<Surface> {
+    with_world(|w| {
+        let d = &w.dims[dim];
+        let a_block = d.tanks.a_block;
+        let of = |bottom, m: &tank::Multi, fluid: Option<Fluid>, amount, creative| Surface {
+            fluid,
+            amount,
+            room: m.capacity(a_block),
+            height: m.height.into(),
+            bottom,
+            creative,
+        };
+        if let Some((c, m)) = w.tank(dim, pos) {
+            return Some(of(c[1], &m, m.tank.fluid, m.tank.amount, false));
+        }
+        let (c, m) = d.creative_tanks.get(pos)?;
+        let fluid = d.plumbing.creative_fluid(pos)?;
+        let amount = fluid.map_or(0, |_| m.capacity(a_block));
+        Some(of(c[1], m, fluid, amount, true))
+    })
+    .flatten()
+}
+
+/// The tank clicked took its first `fluid` or gave its last: a drop of it flies off the surface
+/// (Create adds it on the clicking player's client; here those near see it too).
+fn splash(
+    lv: &mut ServerLevel<'_>,
+    click: &BlockClick<'_>,
+    player: PlayerRef,
+    tank: Surface,
+    fluid: Fluid,
+) {
+    let id = fluid.without_components().id();
+    let (Some(keys), Some(at), Some(state)) = (
+        crate::glue::processing::air::KEYS.get(),
+        player.entity().position(&*lv.host),
+        lv.host.block_state_id(id),
+    ) else {
+        return;
+    };
+    let full = tank.amount as f32 / tank.room.max(1) as f32;
+    let drop = machine_fx::tank_drop(tank.bottom, tank.height, full, click.hit.point, at);
+    let options = ParticleOptions::simple(keys.block);
+    let _ = lv.level.send_particles(
+        &mut *lv.host,
+        &options,
+        Some(state),
+        drop.at,
+        drop.motion,
+        1.0,
+        0,
     );
 }
 
@@ -221,12 +309,12 @@ fn bucket_sound(lv: &mut ServerLevel<'_>, pos: [i32; 3], fluid: Fluid, fill: boo
 /// player's stays. A boiler takes water as supply and gives nothing (`BoilerFluidHandler`).
 fn use_tank(
     lv: &mut ServerLevel<'_>,
-    pos: [i32; 3],
+    click: &BlockClick<'_>,
     block: Block,
     player: PlayerRef,
     held: &ItemStack,
 ) -> bool {
-    let dim = lv.dim;
+    let (dim, pos) = (lv.dim, click.pos);
     let creative_tank = block == Block::CreativeFluidTank;
     let creative = items::creative(&*lv.host, player);
     if !creative && !creative_tank {
@@ -234,6 +322,7 @@ fn use_tank(
     }
     let id = super::machines::item_name(&*lv.host, held);
     let asked = recipe_forms::asked_of(&*lv.host, held);
+    let before = surface(dim, pos);
     // ITEM_TO_TANK.
     let e = emptying_of(lv, &id, held);
     if let Some(e) = &e {
@@ -257,7 +346,7 @@ fn use_tank(
         })
         .unwrap_or(false);
         if took {
-            bucket_sound(lv, pos, e.fluid, false);
+            exchanged(lv, click, player, before, e.fluid, false);
             return true;
         }
     }
@@ -288,7 +377,7 @@ fn use_tank(
         if !creative && let Some(out) = out {
             items::give_back(lv.host, player, out);
         }
-        bucket_sound(lv, pos, fluid, true);
+        exchanged(lv, click, player, before, fluid, true);
         return true;
     }
     // Neither: an item that could hold a fluid is still used up.

@@ -1633,6 +1633,16 @@ pub(super) fn tick_stickers(lv: &mut ServerLevel<'_>) {
                 if e { 0.75 } else { 0.2 },
                 None,
             );
+            // `SuperGlueItem.spawnParticles` as it takes hold.
+            let ball = crate::glue::processing::stacks::stack(&*lv.host, "minecraft:slime_ball", 1);
+            if e && let (Some(ball), Some(&key)) =
+                (ball, crate::glue::processing::deployer::ITEM_PARTICLE.get())
+            {
+                let crumb = crate::platform::ParticleOptions::item_stack(key, ball);
+                lv.throw(&crumb, |r| {
+                    create_engine::machine_fx::sticker(pos, facing, r)
+                });
+            }
         }
         lv.set_flags(pos, &[("extended", e), ("powered", p)], UPDATE_CLIENTS);
     }

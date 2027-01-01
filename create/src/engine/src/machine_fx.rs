@@ -391,6 +391,46 @@ pub fn crafter_passed(pos: [i32; 3], facing: Dir, target: Dir) -> [f64; 3] {
     add(add(scale(f, 0.75), centre(pos)), t)
 }
 
+/// `NozzleBlockEntity.tick` on a client, for a nozzle of `range` whose fan pushes as far as
+/// `push_distance`: now and then a puff, the more often the further it reaches, flying out of it
+/// while it pushes and into it while it pulls.
+pub fn nozzle(
+    pos: [i32; 3],
+    range: f32,
+    pushing: bool,
+    push_distance: i32,
+    r: Rand<'_>,
+) -> Option<Spawn> {
+    if range == 0.0 || next_int(r, (push_distance - range as i32).clamp(1, 10)) != 0 {
+        return None;
+    }
+    let middle = centre(pos);
+    let at = offset_randomly(middle, r, if pushing { 1.0 } else { range / 2.0 });
+    let back: [f64; 3] = std::array::from_fn(|i| middle[i] - at[i]);
+    let length = back.iter().map(|v| v * v).sum::<f64>().sqrt();
+    let speed = f64::from((range * if pushing { 0.025 } else { 1.0 }).clamp(0.0, 0.5));
+    let way = if pushing { -speed } else { speed };
+    let motion = if length < 1e-4 {
+        [0.0; 3]
+    } else {
+        scale(back, way / length)
+    };
+    Some(Spawn { at, motion })
+}
+
+/// `FluidTankBlock.useItemOn` on a client: a drop of the fluid at `click`, on the surface of a
+/// tank `height` high whose lowest block is at `bottom` and that is now `full` (0 to 1), flying
+/// to the player at `player`.
+pub fn tank_drop(bottom: i32, height: i32, full: f32, click: [f64; 3], player: [f64; 3]) -> Spawn {
+    let y = bottom as f32 + full * (height as f32 - 0.5) + 0.25;
+    let at = [click[0], f64::from(y), click[2]];
+    let motion = std::array::from_fn(|i| (player[i] - at[i]) * f64::from(1.0f32 / 20.0));
+    Spawn {
+        at: add(at, motion),
+        motion,
+    }
+}
+
 /// `SpoutBlockEntity.tick` on a client: it drips each tick of its cycle that leaves 8 or more
 /// (`processingTicks >= 8`, after counting down from `FILLING_TIME`), so `elapsed` 1 to 12 ticks
 /// after its cycle started.
@@ -630,9 +670,187 @@ pub fn decode(mut data: &[u8]) -> Option<Told> {
     d.is_empty().then_some(told)
 }
 
+/// `VecHelper.rotate(v, degrees, axis)`.
+fn rotate(v: [f64; 3], degrees: f64, axis: Axis) -> [f64; 3] {
+    let (s, c) = degrees.to_radians().sin_cos();
+    match axis {
+        Axis::X => [v[0], v[1] * c - v[2] * s, v[2] * c + v[1] * s],
+        Axis::Y => [v[0] * c + v[2] * s, v[1], v[2] * c - v[0] * s],
+        Axis::Z => [v[0] * c - v[1] * s, v[1] * c + v[0] * s, v[2]],
+    }
+}
+
+/// `PlacardBlockEntity.spawnParticles` as it powers: ten specks in a ring on the face the placard
+/// hangs on, `facing` away from its wall.
+pub fn placard(pos: [i32; 3], facing: Dir, r: Rand<'_>) -> [Spawn; 10] {
+    let normal = facing.offset().map(f64::from);
+    let plane = plane_of(normal);
+    std::array::from_fn(|_| {
+        let ring = normalize(mul(offset_randomly([0.0; 3], r, 0.5), plane));
+        Spawn {
+            at: add(add(scale(ring, 0.45), scale(normal, -0.45)), centre(pos)),
+            motion: [0.0; 3],
+        }
+    })
+}
+
+/// `PeculiarBellBlock.spawnConversionParticles`: 15 to 24 soul flames from the bell's middle.
+pub fn bell_conversion(pos: [i32; 3], r: Rand<'_>) -> Vec<Spawn> {
+    (0..next_int(r, 10) + 15)
+        .map(|_| {
+            let pitch = f64::from(r() * 120.0 - 90.0).to_radians();
+            let yaw = f64::from(r() * 360.0).to_radians();
+            // `Vec3.directionFromRotation`.
+            let look = [
+                -yaw.sin() * pitch.cos(),
+                -pitch.sin(),
+                yaw.cos() * pitch.cos(),
+            ];
+            Spawn {
+                at: centre(pos),
+                motion: scale(look, f64::from(r()) * 0.1 + 0.1),
+            }
+        })
+        .collect()
+}
+
+/// `BlazeBurnerBlockItem.spawnCaptureEffects`: 40 flames from where the blaze was. Its smoke goes
+/// to the world's origin in Create, where nobody sees it.
+pub fn blaze_caught(at: [f64; 3], r: Rand<'_>) -> [Spawn; 40] {
+    std::array::from_fn(|_| Spawn {
+        at,
+        motion: offset_randomly([0.0; 3], r, 0.125),
+    })
+}
+
+/// `SuperGlueItem.spawnParticles` over a full block, as a sticker takes hold: 40 crumbs of slime
+/// round the edge of the face it is stuck to.
+pub fn sticker(pos: [i32; 3], facing: Dir, r: Rand<'_>) -> [Spawn; 40] {
+    let normal = facing.offset().map(f64::from);
+    let plane = plane_of(normal);
+    let face = add(centre(pos), scale(normal, 0.5));
+    std::array::from_fn(|_| {
+        let offset = rotate(plane, f64::from(360.0 * r()), facing.axis());
+        Spawn {
+            at: add(face, offset.map(|v| v.clamp(-0.5, 0.5))),
+            motion: scale(normalize(offset), 1.0 / 16.0),
+        }
+    })
+}
+
+/// `ExperienceBlock.animateTick`, one time in five: a spark over the block's faces, drifting by
+/// `drift` (`nextGaussian`).
+pub fn experience(pos: [i32; 3], drift: [f64; 3], r: Rand<'_>) -> Option<Spawn> {
+    if next_int(r, 5) != 0 {
+        return None;
+    }
+    let offset = offset_randomly([0.0; 3], r, 0.75).map(|v| v.clamp(-0.55, 0.55));
+    Some(Spawn {
+        at: add(offset, centre(pos)),
+        motion: scale(drift, 0.005),
+    })
+}
+
+/// `CrushingWheelControllerBlock.animateTick` between two wheels that crush: a crit anywhere in it.
+pub fn crusher_crit(pos: [i32; 3], r: Rand<'_>) -> [f64; 3] {
+    pos.map(|v| f64::from(v as f32 + r()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn random() -> impl FnMut() -> f32 {
+        let mut rng = crate::processing::Rng::new(11);
+        move || rng.next_float()
+    }
+
+    #[test]
+    fn a_nozzle_puffs_out_while_it_pushes_and_in_while_it_pulls() {
+        let pos = [0, 64, 0];
+        let out = nozzle(pos, 20.0, true, 20, &mut || 0.9).expect("every tick at full reach");
+        assert!(out.at[0] > 0.5 && out.motion[0] > 0.0, "{out:?}");
+        let length = out.motion.iter().map(|v| v * v).sum::<f64>().sqrt();
+        assert!((length - 0.5).abs() < 1e-6, "{out:?}");
+        let pulled = nozzle(pos, 20.0, false, 20, &mut || 0.9).expect("a puff");
+        assert!(pulled.at[0] > 8.0 && pulled.motion[0] < 0.0, "{pulled:?}");
+        assert_eq!(
+            nozzle(pos, 3.0, true, 20, &mut || 0.9),
+            None,
+            "one tick in ten"
+        );
+        assert!(nozzle(pos, 3.0, true, 20, &mut || 0.05).is_some());
+        assert_eq!(nozzle(pos, 0.0, true, 20, &mut || 0.0), None, "no air");
+    }
+
+    #[test]
+    fn a_tank_s_drop_starts_on_its_surface() {
+        let s = tank_drop(64, 2, 0.5, [0.5, 64.2, 1.0], [0.5, 65.0, 3.0]);
+        assert_eq!(s.motion[1], 0.0, "{s:?}");
+        assert!((s.at[1] - 65.0).abs() < 1e-6 && s.motion[2] > 0.09, "{s:?}");
+    }
+
+    #[test]
+    fn a_placard_s_specks_ring_the_face_it_hangs_on() {
+        for facing in Dir::ALL {
+            let n = facing.offset().map(f64::from);
+            for s in placard([3, 64, -5], facing, &mut random()) {
+                let d = sub(s.at, centre([3, 64, -5]));
+                let along: f64 = (0..3).map(|i| d[i] * n[i]).sum();
+                let across = (d.iter().map(|v| v * v).sum::<f64>() - along * along).sqrt();
+                assert!((along + 0.45).abs() < 1e-6 && (across - 0.45).abs() < 1e-6);
+                assert_eq!(s.motion, [0.0; 3]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_bell_turning_haunted_throws_15_to_24_flames_mostly_up() {
+        let mut r = random();
+        for _ in 0..50 {
+            let out = bell_conversion([0, 0, 0], &mut r);
+            assert!((15..25).contains(&out.len()));
+            for s in &out {
+                let speed = s.motion.iter().map(|v| v * v).sum::<f64>().sqrt();
+                assert!((0.0999..0.2001).contains(&speed));
+                // A pitch of -90 (up) to 30 (down).
+                assert!(s.motion[1] >= -0.5 * speed - 1e-6);
+            }
+        }
+    }
+
+    #[test]
+    fn a_sticker_s_slime_stays_on_the_face_it_sticks_to() {
+        for facing in Dir::ALL {
+            let n = facing.offset().map(f64::from);
+            for s in sticker([1, 2, 3], facing, &mut random()) {
+                let d = sub(s.at, centre([1, 2, 3]));
+                for i in 0..3 {
+                    if n[i] == 0.0 {
+                        assert!(d[i].abs() <= 0.5);
+                    } else {
+                        assert!((d[i] - 0.5 * n[i]).abs() < 1e-6);
+                        assert!(s.motion[i].abs() < 1e-9);
+                    }
+                }
+                let speed = s.motion.iter().map(|v| v * v).sum::<f64>().sqrt();
+                assert!((speed - 1.0 / 16.0).abs() < 1e-6);
+            }
+        }
+    }
+
+    #[test]
+    fn experience_sparks_one_time_in_five_within_its_reach() {
+        let mut r = random();
+        let sparks: Vec<Spawn> = (0..1000)
+            .filter_map(|_| experience([0, 0, 0], [1.0, 0.0, -1.0], &mut r))
+            .collect();
+        assert!((150..250).contains(&sparks.len()), "{}", sparks.len());
+        assert!(
+            sparks.iter().all(|s| s.motion == [0.005, 0.0, -0.005]
+                && s.at.iter().all(|v| (v - 0.5).abs() <= 0.5501))
+        );
+    }
 
     #[test]
     fn a_carried_blaze_smokes_only_while_it_nearly_stands() {

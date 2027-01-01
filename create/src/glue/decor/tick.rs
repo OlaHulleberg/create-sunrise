@@ -30,6 +30,7 @@ pub(in crate::glue) fn settle(lv: &mut ServerLevel<'_>) -> bool {
 pub(super) fn tick(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     settle(lv);
+    columns_came(lv);
     large_wheels(lv);
     let now = lv.game_time();
     let due: Vec<([i32; 3], Timer)> = DECOR.with_borrow_mut(|d| {
@@ -262,6 +263,48 @@ pub(super) fn changed(lv: &mut ServerLevel<'_>, pos: [i32; 3], old: u32, new: u3
     ) {
         with(dim, |d| d.girder_checks.push(pos));
     }
+    if let Some(is) = is {
+        run_out(lv, pos, is);
+    }
+}
+
+/// The pulses that were on as the columns loaded since the last tick were saved.
+fn columns_came(lv: &mut ServerLevel<'_>) {
+    for chunk in with(lv.dim, |d| std::mem::take(&mut d.pulse_chunks)) {
+        for (pos, block) in lv.standing(chunk, &[Block::Placard, Block::DeskBell, Block::ItemHatch])
+        {
+            run_out(lv, pos, block);
+        }
+    }
+}
+
+/// A placard or desk bell that comes in powered, or a hatch open (its chunk was saved so, or a
+/// structure landed with it), ends its pulse here from the start: Create saves what is left of it
+/// (`PoweredTicks`, `Timer`, the hatch's scheduled tick).
+fn run_out(lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block) {
+    let (timer, ticks) = match block {
+        Block::Placard => (Timer::Placard, i64::from(decor::PLACARD_PULSE)),
+        Block::DeskBell => (Timer::Bell, i64::from(decor::DESK_BELL_TICKS)),
+        Block::ItemHatch => (Timer::Hatch, decor::HATCH_OPEN_TICKS),
+        _ => return,
+    };
+    let Some(state) = lv.block_state(pos) else {
+        return;
+    };
+    let key = if timer == Timer::Hatch {
+        "open"
+    } else {
+        "powered"
+    };
+    if super::prop(&*lv.host, state, key).as_deref() != Some("true") {
+        return;
+    }
+    let due = lv.game_time() + ticks;
+    with(lv.dim, |d| {
+        if !d.timers.iter().any(|t| t.0 == pos) {
+            d.timers.push((pos, due, timer));
+        }
+    });
 }
 
 /// `PeculiarBellBlock.tryConvert`: soul fire or a soul campfire below haunts it, with
@@ -287,6 +330,12 @@ fn haunt_bell(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     };
     lv.put(pos, haunted);
     lv.block_sound("create:haunted_bell_convert", pos, 1.0, 1.0);
+    super::souls::placed(lv.dim, pos);
+    if let Some(flame) = super::effects::soul_fire_flame() {
+        lv.throw(&flame, |r| {
+            create_engine::machine_fx::bell_conversion(pos, r)
+        });
+    }
 }
 
 /// Large water wheels: a placed one (`onPlace`'s tick) builds its frame of structure blocks,
@@ -363,14 +412,66 @@ fn large_wheels(lv: &mut ServerLevel<'_>) {
 
 #[cfg(test)]
 mod tests {
+    use super::super::Decor;
     use super::only_water;
     use crate::glue::states::{self, add_alias};
+    use crate::glue::subsystem::Subsystem as _;
     use crate::glue::trains::test_server::{TestServer, isolated_assembly};
     use crate::glue::world::with_test_world;
     use create_engine::Block;
 
     fn register_copper_shaft(r: &mut dyn crate::platform::Registrar) {
         assert_eq!(add_alias(r, "mymod:copper_shaft", Block::Shaft), Ok(()));
+    }
+
+    const AT: [i32; 3] = [0, 64, 0];
+
+    /// A structure taken up while a placard, desk bell or hatch was on lands with it on.
+    #[test]
+    fn a_pulse_cut_short_by_a_move_ends_where_it_lands() {
+        isolated_assembly(
+            "glue::decor::tick::tests::a_pulse_cut_short_by_a_move_ends_where_it_lands",
+            || {
+                const BLOCKS: [(&str, &str, i64); 3] = [
+                    (
+                        "create:placard[face=wall,facing=north,powered=true,waterlogged=false]",
+                        "create:placard[face=wall,facing=north,powered=false,waterlogged=false]",
+                        19,
+                    ),
+                    (
+                        "create:desk_bell[facing=up,powered=true,waterlogged=false]",
+                        "create:desk_bell[facing=up,powered=false,waterlogged=false]",
+                        20,
+                    ),
+                    (
+                        "create:item_hatch[facing=north,open=true,waterlogged=false]",
+                        "create:item_hatch[facing=north,open=false,waterlogged=false]",
+                        10,
+                    ),
+                ];
+                let extra: Vec<_> = (BLOCKS.iter())
+                    .flat_map(|(on, off, _)| [(*on, 0), (*off, 1)])
+                    .collect();
+                let (mut s, world) = TestServer::with_extra_states(&[], &extra, |_| {});
+                with_test_world(world, || {
+                    for (on, off, ticks) in BLOCKS {
+                        s.place(AT, on);
+                        let id = states::id(s.state(on)).unwrap();
+                        Decor.block_changed(0, AT, 0, id, crate::glue::server::update_all());
+                        let start = s.game_time;
+                        Decor.level_tick(&mut s.level());
+                        for passed in 1..=ticks {
+                            s.game_time = start + passed;
+                            let now = s.level().block_state(AT);
+                            assert_eq!(now, Some(s.state(on)), "{on} {passed}");
+                            Decor.level_tick(&mut s.level());
+                        }
+                        assert_eq!(s.level().block_state(AT), Some(s.state(off)), "{on}");
+                        s.place(AT, crate::glue::trains::test_server::AIR);
+                    }
+                });
+            },
+        );
     }
 
     #[test]

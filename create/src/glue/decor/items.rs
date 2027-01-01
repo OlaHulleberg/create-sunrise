@@ -66,11 +66,10 @@ impl ItemPart for PlacingItem {
             return None;
         }
         let player = host.players().acting_player()?;
-        let at = player.entity().position(&*host)?;
         let entity = host.entity(u32::try_from(event.entity).ok()?)?;
+        let at = entity.position(&*host)?;
         let dimension = player_dimension(&*host, player)?;
         let mut lv = ServerLevel::new(host, &dimension)?;
-        // `spawnCaptureEffects` at the blaze; here beside the player who caught it.
         if !give_burner(&mut lv, player, event.hand, event.stack, at) {
             return None;
         }
@@ -121,7 +120,8 @@ fn spawns_capturable(lv: &ServerLevel<'_>, pos: [i32; 3]) -> bool {
     })
 }
 
-/// `spawnCaptureEffects` (its sounds) and `giveBurnerItemTo`: the held stack shrinks, the burner
+/// `spawnCaptureEffects` at the blaze or its spawner and `giveBurnerItemTo`: the held stack
+/// shrinks, the burner
 /// goes to the hand or the inventory. False, with nothing done, when the hand refused.
 fn give_burner(
     lv: &mut ServerLevel<'_>,
@@ -148,7 +148,7 @@ fn give_burner(
         host,
         "minecraft:entity.blaze.hurt",
         at,
-        SoundSource::Blocks,
+        SoundSource::Hostile,
         0.25,
         0.75,
         None,
@@ -157,11 +157,14 @@ fn give_burner(
         host,
         "minecraft:block.fire.extinguish",
         at,
-        SoundSource::Blocks,
+        SoundSource::Hostile,
         0.5,
         0.75,
         None,
     );
+    if let Some(flame) = super::effects::flame() {
+        lv.throw(&flame, |r| create_engine::machine_fx::blaze_caught(at, r));
+    }
     true
 }
 

@@ -374,6 +374,13 @@ pub fn potion_fluid(item: &str) -> Option<Fluid> {
     Some(Fluid::Potion(p))
 }
 
+/// `FluidTankBlock.useItemOn`: the pitch of a bucket emptied into or filled from a tank that
+/// holds `amount`, lower the fuller it is up to sixteen blocks' worth; `random` is 0 to 1.
+pub fn bucket_pitch(amount: u32, a_block: u32, random: f32) -> f32 {
+    let full = amount as f32 / (a_block as f32 * 16.0);
+    (1.0 - full).clamp(0.0, 1.0) / 1.5 + 0.5 + (random - 0.5) / 4.0
+}
+
 impl Fluid {
     /// The registry id of every potion fluid (`AllFluids.POTION`).
     pub const POTION_ID: &'static str = "create:potion";
@@ -1668,6 +1675,13 @@ pub fn tooltip(tank: Tank, capacity: u32, lang: &dyn Language) -> Vec<crate::gau
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bucket_sounds_lower_the_fuller_the_tank() {
+        assert!((bucket_pitch(0, 8000, 0.5) - 7.0 / 6.0).abs() < 1e-6);
+        assert!((bucket_pitch(64_000, 8000, 0.5) - 5.0 / 6.0).abs() < 1e-6);
+        assert!((bucket_pitch(u32::MAX, 8000, 0.0) - 0.375).abs() < 1e-6);
+    }
 
     #[test]
     fn a_tank_s_goggle_text_is_the_language_s() {

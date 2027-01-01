@@ -41,6 +41,7 @@ pub(crate) mod cloth;
 pub(crate) mod copper;
 mod crates;
 pub(crate) mod doors;
+mod effects;
 mod girder_brackets;
 mod girders;
 mod hatch;
@@ -132,6 +133,8 @@ struct Dim {
     /// Pillars placed or broken, and columns loaded: their pillars' groups are published.
     pillar_checks: Vec<[i32; 3]>,
     pillar_chunks: Vec<[i32; 2]>,
+    /// Columns that loaded, whose pulses cut short are to end ([`tick::columns_came`]).
+    pulse_chunks: Vec<[i32; 2]>,
 }
 
 thread_local! {
@@ -231,6 +234,7 @@ fn ours(b: Block) -> bool {
             | Block::CreativeCrate
             | Block::ItemHatch
             | Block::PeculiarBell
+            | Block::DeskBell
     )
 }
 
@@ -486,6 +490,7 @@ impl Subsystem for Decor {
         });
         bells::register(r);
         souls::register(r);
+        effects::register(r);
     }
 
     fn world_opened(&self, host: &mut dyn ServerHost) {
@@ -561,6 +566,24 @@ impl Subsystem for Decor {
         true
     }
 
+    /// `HauntedBellBlock.onPlace`: one put down gives off souls for a moment.
+    fn entity_place(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut super::subsystem::Placed,
+    ) -> Flow {
+        let pos = [event.pos.x, event.pos.y, event.pos.z];
+        let bell = create_block(&*host, event.state) == Some(Block::HauntedBell);
+        if bell
+            && !event.cancelled
+            && let Some(level) = event.placer.and_then(|e| e.level(&*host))
+            && let Some(dim) = (level.dimension().id(&*host)).and_then(super::world::level_index)
+        {
+            souls::placed(dim, pos);
+        }
+        Flow::Continue
+    }
+
     /// A Create block changed: ours are looked at after the level's tick. Shafts, cogs and pipes
     /// only when they hold a bracket.
     fn block_changed(
@@ -616,6 +639,7 @@ impl Subsystem for Decor {
     fn chunk_load(&self, lv: &mut ServerLevel<'_>, chunk: [i32; 2], data: &Compound) {
         saved::load(lv, data);
         pillars::chunk_loaded(lv.dim, chunk);
+        with(lv.dim, |d| d.pulse_chunks.push(chunk));
     }
 
     fn save_entities(
@@ -681,6 +705,7 @@ impl Subsystem for Decor {
             d.hatch_filters.retain(|p, _| outside(p));
             d.timers.retain(|t| outside(&t.0));
             d.pillar_chunks.retain(|c| *c != chunk);
+            d.pulse_chunks.retain(|c| *c != chunk);
         });
     }
 

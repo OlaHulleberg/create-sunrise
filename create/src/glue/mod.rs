@@ -40,6 +40,7 @@ mod kept;
 pub mod keys;
 pub mod kinetics;
 pub(crate) mod lang;
+mod layered_ore;
 #[macro_use]
 pub mod log;
 pub mod logistics;
@@ -236,6 +237,7 @@ pub(crate) fn unit_f32(v: f32) -> f32 {
 /// equipment before the items; the kinetic world hears of a block change before the others.
 pub static SUBSYSTEMS: &[&dyn Subsystem] = &[
     &config::Config,
+    &layered_ore::LayeredOres,
     &equipment::Equipment,
     &cardboard::Cardboard,
     &items::potato::PotatoCannon,
