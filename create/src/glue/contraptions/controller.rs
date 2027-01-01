@@ -30,10 +30,10 @@ use crate::platform::{
     Flow, Hand, Host, HostSide, HudMode, InteractionKey, InteractionKeyMappingTriggeredEvent,
     InteractionResult, ItemPart, ItemStack, LivingRef, MovementInput, OnItemUseFirstEvent,
     PlayerRef, PlayerTickPostEvent, PrepareRenderBuffersEvent, Registrar, RegistrationContext,
-    RenderGuiPostEvent, ServerHost, SoundPlay, SoundSource, SpecialModelBakeContext,
-    SpecialModelCollector, SpecialModelContext, SpecialModelFactory, SpecialModelGeometry,
-    SpecialModelRenderer, SpecialModelRenderers, SpecialModelStack, SpecialModelSubmitOptions,
-    SpecialModelTints, Tag, Text, UseItemEvent, UseItemOnEvent,
+    RenderGuiPostEvent, ServerHost, SoundSource, SpecialModelBakeContext, SpecialModelCollector,
+    SpecialModelContext, SpecialModelFactory, SpecialModelGeometry, SpecialModelRenderer,
+    SpecialModelRenderers, SpecialModelStack, SpecialModelSubmitOptions, SpecialModelTints, Tag,
+    Text, UseItemEvent, UseItemOnEvent,
 };
 use create_engine::Block;
 use create_engine::controller::{self as ct, Client, Lectern, ToClient, ToServer};
@@ -919,17 +919,13 @@ fn client_tick(host: &mut dyn ClientHost) {
         }
     }
     send_server(host, packets);
-    // `AllSoundEvents.CONTROLLER_CLICK` (the item frame's, at .35), at the player's block.
+    // `AllSoundEvents.CONTROLLER_CLICK` at the player's block.
     for pitch in clicks {
         let at = player.entity().position(&*host).unwrap_or_default();
-        let mut sound = SoundPlay::at(
-            "minecraft:entity.item_frame.add_item",
-            SoundSource::Blocks,
-            at.map(|v| v.floor() + 0.5),
-        );
-        sound.volume = 0.35;
-        sound.pitch = pitch;
-        let _ = host.play_local_sound(&sound, 0);
+        let at = at.map(|v| v.floor() + 0.5);
+        let sounds =
+            create_engine::sound::entry(&create_engine::sound::CONTROLLER_CLICK, 1.0, pitch);
+        crate::glue::processing::play_locally(&*host, at, SoundSource::Blocks, &sounds);
     }
     let active = CLIENT.with_borrow(Client::active);
     ACTIVE.set(active);
@@ -1137,8 +1133,7 @@ fn put_on(
         return;
     }
     mark_pos_unsaved(dim, pos);
-    // `AllSoundEvents.CONTROLLER_PUT`: the book's.
-    book_sound(lv, pos, "minecraft:item.book.put");
+    lectern_sound(lv, pos, &create_engine::sound::CONTROLLER_PUT);
 }
 
 /// `LecternControllerBlockEntity.swapControllers`: the hand takes the lectern's, the lectern the
@@ -1156,18 +1151,18 @@ fn swap(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3], stack: &Item
     }
     with_world(|w| w.dims[dim].lecterns.entry(pos).or_default().items = new);
     mark_pos_unsaved(dim, pos);
-    book_sound(lv, pos, "minecraft:item.book.put");
+    lectern_sound(lv, pos, &create_engine::sound::CONTROLLER_PUT);
 }
 
-fn book_sound(lv: &mut ServerLevel<'_>, pos: [i32; 3], sound: &str) {
-    lv.level.play_sound(
+fn lectern_sound(lv: &mut ServerLevel<'_>, pos: [i32; 3], entry: &[create_engine::sound::Played]) {
+    crate::glue::processing::play_entry(
         &mut *lv.host,
-        sound,
+        lv.level,
         center(pos),
         SoundSource::Blocks,
+        entry,
         1.0,
         1.0,
-        None,
     );
 }
 
@@ -1471,7 +1466,7 @@ fn replace_with_lectern(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         return;
     }
     drop_controller(lv, pos, &facing);
-    book_sound(lv, pos, "minecraft:entity.item_frame.remove_item");
+    lectern_sound(lv, pos, &create_engine::sound::CONTROLLER_TAKE);
 }
 
 /// The lectern at `pos` is forgotten and its user stops: what it held, and whether it had a user.

@@ -12,13 +12,13 @@ pub const CYCLE: i32 = 240;
 
 /// `AllSoundEvents.MECHANICAL_PRESS_ACTIVATION`'s events, at their relative volumes and pitches.
 pub const ACTIVATION: [(&str, f32, f32); 2] = [
-    ("minecraft:block.anvil.land", 0.125, 1.0),
-    ("minecraft:entity.item.break", 0.5, 1.0),
+    ("create:mechanical_press_activation", 0.125, 1.0),
+    ("create:mechanical_press_activation_compounded_1", 0.5, 1.0),
 ];
 /// `AllSoundEvents.MECHANICAL_PRESS_ACTIVATION_ON_BELT`'s events.
 pub const ACTIVATION_ON_BELT: [(&str, f32, f32); 2] = [
-    ("minecraft:block.wool.hit", 0.75, 1.0),
-    ("minecraft:entity.item.break", 0.15, 0.75),
+    ("create:mechanical_press_activation_belt", 0.75, 1.0),
+    ("create:mechanical_press_activation_belt_compounded_1", 0.15, 0.75),
 ];
 
 /// `PressingBehaviour.tick` at the head's lowest point: the clang at `.5` volume and pitch
@@ -442,23 +442,23 @@ mod tests {
         assert_eq!(
             activation(0.0, false),
             vec![
-                ("minecraft:block.anvil.land", 0.0625, 0.75),
-                ("minecraft:entity.item.break", 0.25, 0.75),
+                ("create:mechanical_press_activation", 0.0625, 0.75),
+                ("create:mechanical_press_activation_compounded_1", 0.25, 0.75),
             ]
         );
         assert_eq!(
             activation(256.0, false),
             vec![
-                ("minecraft:block.anvil.land", 0.0625, 1.0),
-                ("minecraft:entity.item.break", 0.25, 1.0),
+                ("create:mechanical_press_activation", 0.0625, 1.0),
+                ("create:mechanical_press_activation_compounded_1", 0.25, 1.0),
             ]
         );
         assert_eq!(activation(-128.0, false)[0].2, 0.75 + 128.0 / 1024.0);
         assert_eq!(
             activation(512.0, true),
             vec![
-                ("minecraft:block.wool.hit", 0.75, 1.0),
-                ("minecraft:entity.item.break", 0.15, 0.75),
+                ("create:mechanical_press_activation_belt", 0.75, 1.0),
+                ("create:mechanical_press_activation_belt_compounded_1", 0.15, 0.75),
             ]
         );
     }

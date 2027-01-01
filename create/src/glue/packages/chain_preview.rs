@@ -137,15 +137,17 @@ pub(super) fn clicked(host: &mut dyn ClientHost, player: PlayerRef, pos: Pos) {
         refused.is_none()
     };
     let at = pos.map(|v| f64::from(v) + 0.5);
-    let sound = |id| SoundPlay::at(id, SoundSource::Blocks, at);
-    let sound = if joined {
+    if joined {
         send(host, first, pos);
         let _ = host.set_overlay_message(Text::literal(""), false);
-        sound("minecraft:block.chain.place").with_pitch(0.8)
+        let sound = SoundPlay::at("minecraft:block.chain.place", SoundSource::Blocks, at);
+        let _ = host.play_local_sound(&sound.with_pitch(0.8), 0);
     } else {
-        sound("create:deny")
-    };
-    let _ = host.play_local_sound(&sound, 0);
+        for (id, volume, pitch) in create_engine::sound::DENY {
+            let sound = SoundPlay::at(id, SoundSource::Players, at);
+            let _ = host.play_local_sound(&sound.with_volume(volume).with_pitch(pitch), 0);
+        }
+    }
 }
 
 /// `onRightClick`: chains used while sneaking or on another block give up the first conveyor.

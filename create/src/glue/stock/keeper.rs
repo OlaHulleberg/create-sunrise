@@ -536,14 +536,16 @@ fn order(
     if encode {
         // `RedstoneRequesterBlock.programRequester`: the requester in hand keeps the order.
         if !order.is_empty() {
-            let _ = lv.level.play_sound(
+            let source = crate::platform::SoundSource::Players;
+            let entry = &create_engine::sound::CONFIRM;
+            crate::glue::processing::play_entry(
                 &mut *lv.host,
-                "create:confirm",
+                lv.level,
                 center,
-                crate::platform::SoundSource::Blocks,
+                source,
+                entry,
                 1.0,
                 1.0,
-                None,
             );
         }
         crate::glue::close_menu(lv.host, player.uuid());

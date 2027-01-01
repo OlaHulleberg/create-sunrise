@@ -5,6 +5,45 @@
 /// relative values already multiplied).
 pub type Played = (&'static str, f32, f32);
 
+// The entries the glue plays. Create registers an event of its own for each of the game's sounds
+// in them, named after the entry, with the entry's subtitle on the first.
+pub const SCHEMATICANNON_LAUNCH_BLOCK: [Played; 1] =
+    [("create:schematicannon_launch_block", 0.1, 1.1)];
+pub const SCHEMATICANNON_FINISH: [Played; 1] = [("create:schematicannon_finish", 1.0, 0.7)];
+pub const CRANKING: [Played; 2] = [
+    ("create:cranking", 0.075, 0.5),
+    ("create:cranking_compounded_1", 0.025, 0.5),
+];
+pub const SCROLL_VALUE: [Played; 1] = [("create:scroll_value", 0.124, 1.0)];
+pub const CONFIRM: [Played; 1] = [("create:confirm", 0.5, 0.8)];
+pub const DENY: [Played; 1] = [("create:deny", 1.0, 0.5)];
+pub const FROGPORT_OPEN: [Played; 1] = [("create:frogport_open", 1.0, 2.0)];
+pub const POTATO_HIT: [Played; 2] = [
+    ("create:potato_hit", 0.75, 0.75),
+    ("create:potato_hit_compounded_1", 0.75, 1.25),
+];
+pub const CONTRAPTION_ASSEMBLE: [Played; 2] = [
+    ("create:contraption_assemble", 0.5, 0.5),
+    ("create:contraption_assemble_compounded_1", 0.045, 0.74),
+];
+pub const CONTRAPTION_DISASSEMBLE: [Played; 1] = [("create:contraption_disassemble", 0.35, 0.75)];
+pub const WRENCH_ROTATE: [Played; 1] = [("create:wrench_rotate", 0.25, 1.25)];
+pub const WRENCH_REMOVE: [Played; 2] = [
+    ("create:wrench_remove", 0.25, 0.75),
+    ("create:wrench_remove_compounded_1", 0.25, 0.75),
+];
+pub const PACKAGE_POP: [Played; 2] = [
+    ("create:package_pop", 0.75, 1.0),
+    ("create:package_pop_compounded_1", 0.25, 1.15),
+];
+pub const CONTROLLER_CLICK: [Played; 1] = [("create:controller_click", 0.35, 1.0)];
+pub const CONTROLLER_PUT: [Played; 1] = [("create:controller_put", 1.0, 1.0)];
+pub const CONTROLLER_TAKE: [Played; 1] = [("create:controller_take", 1.0, 1.0)];
+pub const ITEM_HATCH: [Played; 2] = [
+    ("create:item_hatch", 0.25, 1.4),
+    ("create:item_hatch_compounded_1", 0.75, 1.15),
+];
+
 /// `SoundEntry.play`/`playAt` of an entry of wrapped events (`playExisting`): every event at its
 /// relative volume and pitch, times the play's.
 pub fn entry(events: &[(&'static str, f32, f32)], volume: f32, pitch: f32) -> Vec<Played> {

@@ -9,8 +9,8 @@ use crate::sound::Played;
 
 /// `AllSoundEvents.FUNNEL_FLAP`'s events, at their relative volumes and pitches.
 pub const FLAP: [(&str, f32, f32); 2] = [
-    ("minecraft:entity.item_frame.rotate_item", 0.125, 1.5),
-    ("minecraft:block.wool.break", 0.0425, 0.75),
+    ("create:funnel_flap", 0.125, 1.5),
+    ("create:funnel_flap_compounded_1", 0.0425, 0.75),
 ];
 
 /// `FunnelBlockEntity.flap` on the client that hears it: the flap's sound at volume and pitch 1.
@@ -525,8 +525,8 @@ mod tests {
         assert_eq!(
             flap_sound(false),
             vec![
-                ("minecraft:entity.item_frame.rotate_item", 0.125, 1.5),
-                ("minecraft:block.wool.break", 0.0425, 0.75),
+                ("create:funnel_flap", 0.125, 1.5),
+                ("create:funnel_flap_compounded_1", 0.0425, 0.75),
             ]
         );
         assert!(flap_sound(true).is_empty());

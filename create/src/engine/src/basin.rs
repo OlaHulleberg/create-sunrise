@@ -691,8 +691,8 @@ impl Mixer {
 
 /// `AllSoundEvents.MIXING`'s events, at their relative volumes and pitches.
 pub const MIXING: [(&str, f32, f32); 2] = [
-    ("minecraft:block.gilded_blackstone.break", 0.125, 0.5),
-    ("minecraft:block.netherrack.break", 0.125, 0.5),
+    ("create:mixing", 0.125, 0.5),
+    ("create:mixing_compounded_1", 0.125, 0.5),
 ];
 
 /// `MechanicalMixerBlockEntity.tickAudio` at the bottom of a cycle: the mixing noises at `.75`
@@ -789,8 +789,8 @@ mod tests {
         assert_eq!(
             mixing_sound(20, 100.0, 0),
             vec![
-                ("minecraft:block.gilded_blackstone.break", 0.09375, 0.5),
-                ("minecraft:block.netherrack.break", 0.09375, 0.5),
+                ("create:mixing", 0.09375, 0.5),
+                ("create:mixing_compounded_1", 0.09375, 0.5),
             ]
         );
         assert!(mixing_sound(20, 32.0, 0).is_empty(), "slow, even tick");

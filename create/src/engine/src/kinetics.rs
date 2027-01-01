@@ -720,6 +720,11 @@ pub struct SolveStats {
 }
 
 impl Kinetics {
+    /// `maxRotationSpeed`.
+    pub fn max_speed(&self) -> f32 {
+        self.rules.max_speed
+    }
+
     /// A server's settings: whether stress counts is seen at once, the rest as parts next turn.
     pub fn configure(&mut self, settings: &crate::config::Server) {
         let had_stress = !std::mem::replace(&mut self.rules, settings.into()).no_stress;

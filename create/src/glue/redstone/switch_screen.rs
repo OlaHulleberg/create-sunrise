@@ -228,14 +228,17 @@ pub(super) fn client_message(
     let Some(dimension) = player.dimension(&*host).map(|d| d.to_string()) else {
         return true;
     };
-    // `BlockEntityConfigurationPacket`: within 20 blocks of it.
-    let near = player.entity().position(&*host).is_some_and(|at| {
-        (0..3)
-            .map(|i| (at[i] - (f64::from(pos[i]) + 0.5)).powi(2))
-            .sum::<f64>()
-            <= 20.0 * 20.0
-    });
-    if !near {
+    let may = if what == 0 {
+        net::configurable(&*host, player, pos, 20.0).is_some()
+    } else {
+        player.entity().position(&*host).is_some_and(|at| {
+            (0..3)
+                .map(|i| (at[i] - (f64::from(pos[i]) + 0.5)).powi(2))
+                .sum::<f64>()
+                <= 20.0 * 20.0
+        })
+    };
+    if !may {
         return true;
     }
     let Some(mut lv) = ServerLevel::new(host, &dimension) else {

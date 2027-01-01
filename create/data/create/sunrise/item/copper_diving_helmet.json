@@ -7,7 +7,9 @@
     },
     "minecraft:equippable": {
       "slot": "head",
-      "equip_sound": "minecraft:item.armor.equip_gold",
+      "equip_sound": {
+        "sound_id": "create:copper_armor_equip"
+      },
       "asset_id": "minecraft:copper"
     },
     "minecraft:attribute_modifiers": [

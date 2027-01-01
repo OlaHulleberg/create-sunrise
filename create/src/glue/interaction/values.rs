@@ -9,7 +9,7 @@ use super::super::world::with_world;
 use super::addon_settings::DATA_KEY;
 use crate::glue::names::Named as _;
 use crate::platform::{
-    Direction, Flow, GameMode, Hand, Host, InteractionResult, NeighbourUpdate, PlayerRef,
+    Direction, Flow, Hand, Host, InteractionResult, NeighbourUpdate, PlayerRef,
     RightClickBlockEvent, ServerHost, SoundSource,
 };
 use create_engine::Block as B;
@@ -475,18 +475,6 @@ fn fake_interact(
     }
 }
 
-/// The player who sent a message about the block at `pos`, checked as a client's packet is:
-/// in a level Create runs, within reach of the block (`ServerGamePacketListenerImpl`: the
-/// interaction range, plus a margin). The player's level id.
-fn checked(host: &dyn Host, player: PlayerRef, pos: [i32; 3]) -> Option<String> {
-    let dimension = player.dimension(host)?.to_string();
-    super::super::world::level_index(&dimension)?;
-    let at = player.entity().position(host)?;
-    let center = pos.map(|v| f64::from(v) + 0.5);
-    let d2: f64 = (0..3).map(|i| (at[i] - center[i]).powi(2)).sum();
-    (d2 <= 8.0 * 8.0).then_some(dimension)
-}
-
 /// `ValueSettingsPacket.applySettings` (`BlockEntityConfigurationPacket.handle`: no spectator or
 /// adventure player), checked as a scroll is. The current setting goes back either way, as the
 /// client's board starts on it.
@@ -523,13 +511,7 @@ fn settings_from_client(host: &mut dyn ServerHost, player: PlayerRef, key: &str,
         }
         _ => return,
     };
-    if matches!(
-        player.game_mode(&*host),
-        Some(GameMode::Adventure | GameMode::Spectator)
-    ) {
-        return;
-    }
-    let Some(dimension) = checked(&*host, player, pos) else {
+    let Some(dimension) = net::configurable(&*host, player, pos, 20.0) else {
         return;
     };
     let Some(mut lv) = ServerLevel::new(host, &dimension) else {
@@ -549,9 +531,6 @@ fn settings_from_client(host: &mut dyn ServerHost, player: PlayerRef, key: &str,
     let Some(value) = settings_at(&mut lv, player, pos, pick, short, ctrl) else {
         return;
     };
-    if pick.is_some() {
-        crate::glue::advancements::speed_controller(&mut lv, pos);
-    }
     // A question alone (no pick, no click) is the client looking at the block: its block entity
     // is sent again, so the client draws it anew with the value (`value_text`).
     if pick.is_none() && short.is_none() {
@@ -674,12 +653,19 @@ pub(crate) fn settings_at(
     let lv = &mut *lv;
     use create_engine::tunnel::{self, Mode};
     let value = match block {
-        B::CreativeMotor | B::RotationSpeedController => with_world(|w| {
-            if let Some(pick) = pick {
-                w.board_motor(dim, pos, pick);
+        B::CreativeMotor | B::RotationSpeedController => {
+            let (old, now) = with_world(|w| {
+                let old = w.motor_setting(dim, pos);
+                if let Some(pick) = pick {
+                    w.board_motor(dim, pos, pick);
+                }
+                (old, w.motor_setting(dim, pos))
+            })?;
+            if now != old {
+                crate::glue::advancements::speed_controller(lv, pos);
             }
-            w.motor_setting(dim, pos).map(|rpm| rpm as i32)
-        }),
+            Some(now.map(|rpm| rpm as i32))
+        }
         // `ArmBlockEntity.selectionMode` (`ScrollOptionBehaviour`).
         B::MechanicalArm => with_world(|w| {
             let arm = w.dims[dim].arms.arms.get_mut(&pos)?;
@@ -873,6 +859,69 @@ pub(crate) fn direction(d: Dir) -> Direction {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `ScrollValueBehaviour.setValue` calls back for another value only, which is when
+    /// `SpeedControllerBlockEntity.updateTargetRotation` awards.
+    #[test]
+    fn a_speed_controller_awards_for_another_speed_and_keeps_to_the_setting() {
+        use crate::glue::advancements::Owners;
+        use crate::glue::subsystem::Subsystem as _;
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::platform::{Compound, Tag};
+
+        isolated_assembly(
+            "glue::interaction::values::tests::a_speed_controller_awards_for_another_speed_and_keeps_to_the_setting",
+            || {
+                let pos = [1, 64, 0];
+                let cells = [
+                    ([0, 64, 0], "create:creative_motor[facing=east]"),
+                    (pos, "create:rotation_speed_controller[axis=x]"),
+                    (
+                        [1, 65, 0],
+                        "create:large_cogwheel[axis=z,waterlogged=false]",
+                    ),
+                ];
+                let states = [(cells[1].1, 0), (cells[2].1, 0)];
+                let (mut server, world) = TestServer::with_extra_states(&[], &states, |_| ());
+                server.join(1);
+                crate::glue::world::with_test_world(world, || {
+                    with_world(|w| {
+                        let config = create_engine::config::Server {
+                            max_rotation_speed: 64,
+                            ..Default::default()
+                        };
+                        w.configure(std::sync::Arc::new(config));
+                    });
+                    for (at, name) in cells {
+                        let state = server.state(name);
+                        assert!(server.level().set_state(at, state, update_all()));
+                    }
+                    for _ in 0..5 {
+                        crate::glue::settle_unheard(&mut server.level());
+                        server.held_notices = Some(Vec::new());
+                        crate::glue::kinetics::Kinetics.level_tick(&mut server.level());
+                        crate::glue::kinetics::Solve.level_tick(&mut server.level());
+                        server.release_notices();
+                    }
+                    let owner = Compound::from([("Owner".into(), Tag::IntArray(vec![0, 0, 0, 1]))]);
+                    let mut lv = server.level();
+                    Owners.load_entity(&mut lv, pos, B::RotationSpeedController, &owner);
+                    let player = lv.host.player(1).unwrap();
+                    assert_ne!(lv.speed(pos), 0.0);
+                    let mut set = |value| {
+                        let pick = Some(board::Settings { row: 1, value });
+                        let now = settings_at(&mut server.level(), player, pos, pick, None, false);
+                        (now, server.criteria.len())
+                    };
+                    assert_eq!(set(16), (Some(16), 0), "the speed it has");
+                    assert_eq!(set(32), (Some(32), 1));
+                    assert_eq!(set(32), (Some(32), 1));
+                    assert_eq!(set(256), (Some(64), 2));
+                    assert_eq!(server.criteria[0].1, "create:speed_controller_builtin");
+                });
+            },
+        );
+    }
 
     /// `ArmBlockEntity.searchForItem` goes by the mode each tick.
     #[test]

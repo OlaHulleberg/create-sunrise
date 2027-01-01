@@ -41,12 +41,20 @@ fn sound_at(host: &mut dyn ServerHost, player: PlayerRef, id: &str, volume: f32,
     }
 }
 
+/// `SoundEntry.playOnServer` of `entry` at the player's block.
+fn entry_at(host: &mut dyn ServerHost, player: PlayerRef, entry: &[create_engine::sound::Played]) {
+    if let (Some(level), Some(at)) = (player.level(&*host), player.entity().position(&*host)) {
+        let at = at.map(|v| v.floor() + 0.5);
+        crate::glue::processing::play_entry(host, level, at, SoundSource::Players, entry, 1.0, 1.0);
+    }
+}
+
 fn say(host: &mut dyn ServerHost, player: PlayerRef, key: &str) {
     super::action_bar(host, player, Text::translate(key, Vec::new()));
 }
 
 fn deny(host: &mut dyn ServerHost, player: PlayerRef, key: &str) {
-    sound_at(host, player, "create:deny", 1.0, 1.0);
+    entry_at(host, player, &create_engine::sound::DENY);
     say(host, player, key);
 }
 
@@ -445,7 +453,7 @@ pub fn interact(
 fn hand_over(host: &mut dyn ServerHost, player: PlayerRef, train: u32, schedule: Schedule) {
     set_schedule(train, schedule, false);
     crate::glue::advancements::award(host, player, "conductor");
-    sound_at(host, player, "create:confirm", 1.0, 1.0);
+    entry_at(host, player, &create_engine::sound::CONFIRM);
     let mut style = crate::platform::text::TextStyle::default();
     style.color = Some("green".to_owned());
     super::action_bar(
@@ -462,7 +470,7 @@ fn run_on(host: &mut dyn ServerHost, player: PlayerRef, train: u32) {
             t.runtime.paused = false;
         }
     });
-    sound_at(host, player, "create:confirm", 1.0, 1.0);
+    entry_at(host, player, &create_engine::sound::CONFIRM);
     say(host, player, "create.schedule.continued");
 }
 
@@ -688,14 +696,16 @@ fn apply_auto(lv: &mut ServerLevel<'_>, pos: [i32; 3], stack: &ItemStack) {
         f64::from(pos[1]) + 1.0,
         f64::from(pos[2]) + 0.5,
     ];
-    lv.level.play_sound(
+    let centre = pos.map(|v| f64::from(v) + 0.5);
+    let entry = &create_engine::sound::CONFIRM;
+    crate::glue::processing::play_entry(
         &mut *lv.host,
-        "create:confirm",
-        at,
-        SoundSource::Blocks,
+        lv.level,
+        centre,
+        SoundSource::Players,
+        entry,
         1.0,
         1.0,
-        None,
     );
     for (key, at, spread, speed, count) in [
         (&HAPPY_VILLAGER, at, [0.35, 0.05, 0.35], 1.0, 8),

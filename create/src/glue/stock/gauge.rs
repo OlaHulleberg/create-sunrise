@@ -321,20 +321,21 @@ pub(super) fn look(lv: &mut ServerLevel<'_>, dim: usize, pp: PanelPos, now: u64)
     // `tickStorageMonitor`: the confirm sounds as it becomes satisfied.
     if !before.satisfied && panel.satisfied && panel.demand(max) > 0 {
         let at = pos.map(|v| f64::from(v) + 0.5);
-        let _ = lv.level.play_sound(
+        let entry = &create_engine::sound::CONFIRM;
+        crate::glue::processing::play_entry(
             &mut *lv.host,
-            "create:confirm",
+            lv.level,
             at,
-            SoundSource::Blocks,
+            SoundSource::Players,
+            entry,
             0.075,
             1.0,
-            None,
         );
         let _ = lv.level.play_sound(
             &mut *lv.host,
             "create:confirm_2",
             at,
-            SoundSource::Blocks,
+            SoundSource::Players,
             0.125,
             0.575,
             None,
@@ -654,14 +655,16 @@ pub(super) fn send_redraws(lv: &mut ServerLevel<'_>) {
 // Placing and clicking
 
 fn deny(lv: &mut ServerLevel<'_>, at: [i32; 3]) {
-    let _ = lv.level.play_sound(
+    let at = at.map(|v| f64::from(v) + 0.5);
+    let entry = &create_engine::sound::DENY;
+    crate::glue::processing::play_entry(
         &mut *lv.host,
-        "create:deny",
-        at.map(|v| f64::from(v) + 0.5),
-        SoundSource::Blocks,
+        lv.level,
+        at,
+        SoundSource::Players,
+        entry,
         1.0,
         1.0,
-        None,
     );
 }
 
@@ -1254,19 +1257,7 @@ pub(super) fn sneak_wrenched(
     {
         items::give_back(lv.host, player, stack);
     }
-    // `IWrenchable.playRemoveSound`.
-    let at = pos.map(|v| f64::from(v) + 0.5);
-    for name in ["create:wrench_remove", "create:wrench_remove_compounded_1"] {
-        let _ = lv.level.play_sound(
-            &mut *lv.host,
-            name,
-            at,
-            SoundSource::Blocks,
-            0.25,
-            0.75,
-            None,
-        );
-    }
+    items::wrench::remove_sound(lv, pos);
     if with(dim, |n| panels_at(n, pos).is_empty()) {
         lv.destroy_block(pos, false);
     }

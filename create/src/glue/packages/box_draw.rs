@@ -187,9 +187,9 @@ pub(super) fn sync(lv: &mut ServerLevel<'_>) {
             sound(
                 lv,
                 pos,
-                "minecraft:block.iron_trapdoor.close",
-                0.35 * 0.75,
-                0.75 * 1.5,
+                &create_engine::sound::CONTRAPTION_DISASSEMBLE,
+                0.75,
+                1.5,
             );
         }
         let may = flag.target == 0.0 || flag.settled(t);
@@ -206,15 +206,13 @@ pub(super) fn sync(lv: &mut ServerLevel<'_>) {
             since: now,
         };
         if target == 1.0 {
-            // `CONTRAPTION_ASSEMBLE` at pitch 2.
             sound(
                 lv,
                 pos,
-                "minecraft:block.wooden_trapdoor.open",
-                0.5,
-                0.5 * 2.0,
+                &create_engine::sound::CONTRAPTION_ASSEMBLE,
+                1.0,
+                2.0,
             );
-            sound(lv, pos, "minecraft:block.chest.open", 0.045, 0.74 * 2.0);
         }
         FLAGS.with_borrow_mut(|f| f.insert((dim, pos), next));
         send_flag(lv, pos, next);
@@ -230,16 +228,22 @@ fn send_flag(lv: &mut ServerLevel<'_>, pos: [i32; 3], f: Flag) {
     merge(lv, pos, FLAG, value);
 }
 
-fn sound(lv: &mut ServerLevel<'_>, pos: [i32; 3], id: &str, volume: f32, pitch: f32) {
+fn sound(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    entry: &[create_engine::sound::Played],
+    volume: f32,
+    pitch: f32,
+) {
     let at = pos.map(|v| f64::from(v) + 0.5);
-    let _ = lv.level.play_sound(
+    crate::glue::processing::play_entry(
         &mut *lv.host,
-        id,
+        lv.level,
         at,
         SoundSource::Blocks,
+        entry,
         volume,
         pitch,
-        None,
     );
 }
 

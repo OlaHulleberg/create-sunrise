@@ -1681,26 +1681,30 @@ impl CannonWorld for World<'_, '_> {
     }
     fn fired(&mut self, _now: u64) {
         let at = self.pos.map(|v| f64::from(v) + 0.5);
-        let _ = self.lv.level.play_sound(
-            &mut *self.lv.host,
-            "minecraft:entity.generic.explode",
+        let entry = &create_engine::sound::SCHEMATICANNON_LAUNCH_BLOCK;
+        let lv = &mut *self.lv;
+        crate::glue::processing::play_entry(
+            &mut *lv.host,
+            lv.level,
             at,
             SoundSource::Blocks,
-            0.1,
-            1.1,
-            None,
+            entry,
+            1.0,
+            1.0,
         );
     }
     fn dinged(&mut self) {
         let at = self.pos.map(|v| f64::from(v) + 0.5);
-        let _ = self.lv.level.play_sound(
-            &mut *self.lv.host,
-            "minecraft:block.note_block.bell",
+        let entry = &create_engine::sound::SCHEMATICANNON_FINISH;
+        let lv = &mut *self.lv;
+        crate::glue::processing::play_entry(
+            &mut *lv.host,
+            lv.level,
             at,
             SoundSource::Blocks,
+            entry,
             1.0,
-            0.7,
-            None,
+            1.0,
         );
     }
 }

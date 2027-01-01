@@ -588,16 +588,17 @@ impl Subsystem for Equipment {
             })
             .flatten();
             if filled.is_some_and(|f| f.full) {
-                // playFilledEffect: CONFIRM (a bell, 0.4 × 0.5 loud, pitch 0.8) where it stands.
+                // `playFilledEffect`.
                 let at = pos.map(|v| f64::from(v) + 0.5);
-                lv.level.play_sound(
+                let entry = &create_engine::sound::CONFIRM;
+                crate::glue::processing::play_entry(
                     &mut *lv.host,
-                    "minecraft:block.note_block.bell",
+                    lv.level,
                     at,
                     SoundSource::Players,
-                    0.2,
-                    0.8,
-                    None,
+                    entry,
+                    0.4,
+                    1.0,
                 );
             }
         }
@@ -1263,14 +1264,16 @@ pub(crate) fn warn_air(host: &mut dyn ServerHost, player: PlayerRef, warnings: V
     for w in warnings {
         // sendWarning: DENY and STEAM at the player, then a subtitle under an empty title.
         if let (Some(level), Some(at)) = (player.level(&*host), player.entity().position(&*host)) {
-            level.play_sound(
+            let at = at.map(|v| v.floor() + 0.5);
+            let entry = &create_engine::sound::DENY;
+            crate::glue::processing::play_entry(
                 host,
-                "minecraft:block.note_block.bass",
+                level,
                 at,
                 SoundSource::Players,
+                entry,
                 1.0,
-                0.625,
-                None,
+                1.25,
             );
             level.play_sound(
                 host,

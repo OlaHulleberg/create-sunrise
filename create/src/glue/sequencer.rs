@@ -266,21 +266,14 @@ pub fn client_message(
     ) else {
         return true;
     };
-    let Some(dimension) = player.dimension(&*host).map(|d| d.to_string()) else {
+    let Some(dimension) = net::configurable(&*host, player, pos, 20.0) else {
         return true;
     };
-    // `BlockEntityConfigurationPacket`: within 20 blocks of it.
-    let near = player.entity().position(&*host).is_some_and(|at| {
-        (0..3)
-            .map(|i| (at[i] - (f64::from(pos[i]) + 0.5)).powi(2))
-            .sum::<f64>()
-            <= 20.0 * 20.0
-    });
     let Some(mut lv) = ServerLevel::new(host, &dimension) else {
         return true;
     };
     let dim = lv.dim;
-    if !near || with_world(|w| w.block_at(dim, pos)).flatten() != Some(Block::SequencedGearshift) {
+    if with_world(|w| w.block_at(dim, pos)).flatten() != Some(Block::SequencedGearshift) {
         return true;
     }
     super::kinetics::refresh_sequencer_signals(&mut lv);

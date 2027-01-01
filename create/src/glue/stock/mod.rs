@@ -3677,6 +3677,51 @@ mod deployer_tests {
         );
     }
 
+    /// `BlockEntityConfigurationPacket.handle`: a spectator and an adventure player set nothing.
+    #[test]
+    fn only_a_player_who_may_build_sets_up_a_requester() {
+        use crate::glue::deployer_clicks::{PLAYER, place, run};
+        use crate::platform::GameMode;
+        use crate::platform::prelude::PlayersHost as _;
+        const REQUESTER: &str = "create:redstone_requester[axis=x,powered=false]";
+        run(
+            "glue::stock::deployer_tests::only_a_player_who_may_build_sets_up_a_requester",
+            &[(REQUESTER, 0)],
+            &[],
+            |s| {
+                place(s, POS, REQUESTER);
+                with(0, |n| n.requesters.insert(POS, Default::default()));
+                // Create reaches 20 blocks past the player's own reach.
+                s.standing.retain(|(uuid, _)| *uuid != PLAYER);
+                let at = POS.map(f64::from);
+                s.standing
+                    .push((PLAYER, [at[0] + 12.5, at[1], at[2] + 0.5]));
+                let mut m = Vec::new();
+                crate::glue::trains::gui::put_pos(&mut m, POS);
+                keeper::put_str(&mut m, "Home");
+                m.extend([0, 0]);
+                for (mode, want) in [
+                    (GameMode::Spectator, ""),
+                    (GameMode::Adventure, ""),
+                    (GameMode::Survival, "Home"),
+                ] {
+                    s.set_game_mode(PLAYER, mode);
+                    let player = s.player(PLAYER).unwrap();
+                    s.spectators.clear();
+                    if mode == GameMode::Spectator {
+                        s.spectators.push(player.entity());
+                    }
+                    requester::client_message(s, player, &m);
+                    assert_eq!(
+                        with(0, |n| n.requesters[&POS].r.address.clone()),
+                        want,
+                        "{mode:?}"
+                    );
+                }
+            },
+        );
+    }
+
     /// `ValueSettingsInputHandler` on a gauge: a deployer's click is a short one
     /// (`FactoryPanelBehaviour.onShortInteract`), and an empty hand opens it no screen.
     #[test]

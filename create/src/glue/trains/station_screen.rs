@@ -408,11 +408,16 @@ pub fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data: &[u8])
     else {
         return;
     };
-    let near = player.entity().position(&*host).is_some_and(|p| {
-        let d = [0, 1, 2].map(|i| p[i] - (f64::from(pos[i]) + 0.5));
-        d[0] * d[0] + d[1] * d[1] + d[2] * d[2] < 20.0 * 20.0
-    });
-    if !near {
+    // `TrainEditPacket` asks nothing of the player; the distance is the port's.
+    let may = if matches!(edit, Edit::Train { .. }) {
+        player.entity().position(&*host).is_some_and(|p| {
+            let d = [0, 1, 2].map(|i| p[i] - (f64::from(pos[i]) + 0.5));
+            d[0] * d[0] + d[1] * d[1] + d[2] * d[2] < 20.0 * 20.0
+        })
+    } else {
+        crate::glue::net::configurable(&*host, player, pos, 20.0).is_some()
+    };
+    if !may {
         return;
     }
     let Some(mut lv) = ServerLevel::new(host, &dimension) else {

@@ -1068,15 +1068,9 @@ fn pop(host: &mut dyn ServerHost, level: LevelRef, ammo: &Ammo, at: [f64; 3]) {
 
 /// `playHitSound`.
 fn hit_sound(host: &mut dyn ServerHost, level: LevelRef, at: [f64; 3]) {
-    level.play_sound(
-        host,
-        "create:potato_hit",
-        at,
-        SoundSource::Neutral,
-        1.0,
-        1.0,
-        None,
-    );
+    let at = at.map(|v| v.floor() + 0.5);
+    let entry = &create_engine::sound::POTATO_HIT;
+    crate::glue::processing::play_entry(host, level, at, SoundSource::Players, entry, 1.0, 1.0);
 }
 
 /// `recoverItem` or `spawnAtLocation(type.dropStack())` where the shot is.

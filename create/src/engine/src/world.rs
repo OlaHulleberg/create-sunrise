@@ -4575,8 +4575,9 @@ impl CreateWorld {
         })
     }
 
-    /// A player picks `s` on the creative motor's value board (`KineticScrollValueBehaviour`
-    /// with `between(-256, 256)`). Returns the new speed, or None when there is no motor there.
+    /// A player picks `s` on the value board of a creative motor or a rotation speed controller
+    /// (`KineticScrollValueBehaviour`, which goes to 256 on the one and to `maxRotationSpeed` on the
+    /// other). Returns the new speed, or None when there is neither there.
     pub fn board_motor(
         &mut self,
         dim: usize,
@@ -4584,7 +4585,11 @@ impl CreateWorld {
         s: crate::board::Settings,
     ) -> Option<f32> {
         self.motor_setting(dim, pos)?;
-        self.set_motor(dim, pos, crate::board::kinetic_value(s, 256) as f32)
+        let most = match self.block_at(dim, pos) {
+            Some(Block::RotationSpeedController) => self.dims[dim].kinetics.max_speed() as i32,
+            _ => 256,
+        };
+        self.set_motor(dim, pos, crate::board::kinetic_value(s, most) as f32)
     }
 
     fn set_motor(&mut self, dim: usize, pos: [i32; 3], rpm: f32) -> Option<f32> {

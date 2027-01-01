@@ -356,7 +356,7 @@ pub(crate) fn switch_property(
 /// times) at a pitch of `nextFloat() + .5`.
 pub(crate) fn rotate_sound(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let pitch = random(lv) + 0.5;
-    sound(lv, "create:wrench_rotate", pos, 0.25, 1.25 * pitch);
+    sound(lv, &create_engine::sound::WRENCH_ROTATE, pos, pitch);
 }
 
 /// Whether `state` is in `create:wrench_pickup` (`WrenchItem.canWrenchPickup`).
@@ -428,11 +428,14 @@ fn remove(
     for d in drops {
         give_back(lv.host, player, d);
     }
-    let pitch = random(lv) * 0.5 + 0.5;
-    for name in ["create:wrench_remove", "create:wrench_remove_compounded_1"] {
-        sound(lv, name, pos, 0.25, 0.75 * pitch);
-    }
+    remove_sound(lv, pos);
     true
+}
+
+/// `IWrenchable.playRemoveSound`.
+pub(crate) fn remove_sound(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
+    let pitch = random(lv) * 0.5 + 0.5;
+    sound(lv, &create_engine::sound::WRENCH_REMOVE, pos, pitch);
 }
 
 /// `Create.RANDOM.nextFloat()`, from the level's random.
@@ -442,17 +445,15 @@ fn random(lv: &mut ServerLevel<'_>) -> f32 {
         .unwrap_or(0.5)
 }
 
-fn sound(lv: &mut ServerLevel<'_>, name: &str, pos: [i32; 3], volume: f32, pitch: f32) {
+fn sound(
+    lv: &mut ServerLevel<'_>,
+    entry: &[create_engine::sound::Played],
+    pos: [i32; 3],
+    pitch: f32,
+) {
     let at = pos.map(|v| f64::from(v) + 0.5);
-    lv.level.play_sound(
-        &mut *lv.host,
-        name,
-        at,
-        crate::platform::SoundSource::Blocks,
-        volume,
-        pitch,
-        None,
-    );
+    let source = crate::platform::SoundSource::Blocks;
+    crate::glue::processing::play_entry(&mut *lv.host, lv.level, at, source, entry, 1.0, pitch);
 }
 
 /// `IWrenchable.getRotatedBlockState`: the state at `pos`, of `block` (Create's, or the one

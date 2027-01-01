@@ -201,11 +201,11 @@ pub enum Phase {
 pub const INSERT: (&str, f32, f32) = ("minecraft:entity.item_frame.add_item", 0.25, 0.5);
 /// `AllSoundEvents.CRAFTER_CLICK`'s events, at their relative volumes and pitches.
 pub const CLICK: [(&str, f32, f32); 2] = [
-    ("minecraft:block.netherite_block.hit", 0.25, 1.0),
-    ("minecraft:block.wooden_trapdoor.open", 0.125, 1.0),
+    ("create:crafter_click", 0.25, 1.0),
+    ("create:crafter_click_compounded_1", 0.125, 1.0),
 ];
 /// `AllSoundEvents.CRAFTER_CRAFT`'s events.
-pub const CRAFT: [(&str, f32, f32); 1] = [("minecraft:entity.item.break", 0.125, 0.75)];
+pub const CRAFT: [(&str, f32, f32); 1] = [("create:crafter_craft", 0.125, 0.75)];
 
 /// `MechanicalCrafterBlockEntity.tick` when the grid is passed on: `CRAFTER_CLICK` at the size
 /// the target holds after the merge, `.5` to `1.5` (`grid.size() * 1/16 + .5`), only when the
@@ -733,17 +733,17 @@ mod tests {
         assert_eq!(
             export_sound(0),
             vec![
-                ("minecraft:block.netherite_block.hit", 0.25, 0.5),
-                ("minecraft:block.wooden_trapdoor.open", 0.125, 0.5),
+                ("create:crafter_click", 0.25, 0.5),
+                ("create:crafter_click_compounded_1", 0.125, 0.5),
             ]
         );
         assert_eq!(export_sound(16)[0].2, 1.5);
         assert_eq!(
             craft_sound(),
             vec![
-                ("minecraft:block.netherite_block.hit", 0.25, 2.0),
-                ("minecraft:block.wooden_trapdoor.open", 0.125, 2.0),
-                ("minecraft:entity.item.break", 0.125, 0.75),
+                ("create:crafter_click", 0.25, 2.0),
+                ("create:crafter_click_compounded_1", 0.125, 2.0),
+                ("create:crafter_craft", 0.125, 0.75),
             ]
         );
     }

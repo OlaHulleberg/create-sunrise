@@ -15,7 +15,7 @@ use super::super::states;
 use super::super::world::with_world;
 use crate::platform::{
     BlockEntityClientTickEvent, BlockEntityPart, BlockPart, CanSurviveEvent, ClientHost, Compound,
-    HostSide, OnChunkUnloadedEvent, Registrar, SoundPlay, SoundSource, Tag,
+    HostSide, OnChunkUnloadedEvent, Registrar, SoundSource, Tag,
 };
 use create_engine::Block;
 use create_engine::client::{Draw, Model};
@@ -265,21 +265,14 @@ impl BlockEntityPart for Handles {
             c.in_use = c.in_use.saturating_sub(1);
             in_use
         });
-        // `tickAudio`: every ten ticks while in use, the cranking sound (wood placed and a
-        // wooden button let go), louder and lower the newer the turn.
+        // `tickAudio`: every ten ticks while in use, the cranking sound, louder and lower the newer the turn.
         if in_use > 0 && NOW.get().rem_euclid(10) == 0 {
             let center = pos.map(|v| f64::from(v) + 0.5);
             let volume = f32::from(in_use) / 2.5;
             let pitch = 0.65 + f32::from(10 - in_use.min(10)) / 10.0;
-            for (sound, v, p) in [
-                ("minecraft:block.wood.place", 0.075, 0.5),
-                ("minecraft:block.wooden_button.click_off", 0.025, 0.5),
-            ] {
-                let play = SoundPlay::at(sound, SoundSource::Blocks, center)
-                    .with_volume(v * volume)
-                    .with_pitch(p * pitch);
-                let _ = host.play_local_sound(&play, 0);
-            }
+            let sounds =
+                create_engine::sound::entry(&create_engine::sound::CRANKING, volume, pitch);
+            crate::glue::processing::play_locally(host, center, SoundSource::Blocks, &sounds);
         }
         CRANKS.with_borrow_mut(|c| {
             let c = c.entry(pos).or_default();

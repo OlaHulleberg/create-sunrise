@@ -137,6 +137,21 @@ pub(crate) fn play_sounds(
     }
 }
 
+/// `SoundEntry.play` of `entry` at `at`, for the players near it.
+pub(crate) fn play_entry(
+    host: &mut dyn ServerHost,
+    level: crate::platform::LevelRef,
+    at: [f64; 3],
+    source: crate::platform::SoundSource,
+    entry: &[create_engine::sound::Played],
+    volume: f32,
+    pitch: f32,
+) {
+    for (id, volume, pitch) in create_engine::sound::entry(entry, volume, pitch) {
+        let _ = level.play_sound(&mut *host, id, at, source, volume, pitch, None);
+    }
+}
+
 /// Plays `sounds` at `at` on this client, later when they are far (`playAt` with its distance
 /// delay).
 pub(crate) fn play_locally(

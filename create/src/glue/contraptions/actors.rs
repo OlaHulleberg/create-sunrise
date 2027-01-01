@@ -6690,14 +6690,16 @@ fn controls_status(
     if let Some(p) = player {
         let _ = p.action_bar(&mut *lv.host, line);
     }
-    lv.level.play_sound(
+    let pitch = if on { 1.5 } else { 0.8 };
+    let click = &create_engine::sound::CONTROLLER_CLICK;
+    crate::glue::processing::play_entry(
         &mut *lv.host,
-        "create:controller_click",
+        lv.level,
         center(at),
         SoundSource::Blocks,
+        click,
         1.0,
-        if on { 1.5 } else { 0.8 },
-        None,
+        pitch,
     );
 }
 

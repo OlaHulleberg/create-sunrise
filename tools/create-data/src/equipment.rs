@@ -3,8 +3,10 @@
 
 use serde_json::{Value, json};
 
-/// `AllArmorMaterials.COPPER`'s equip sound (`COPPER_ARMOR_EQUIP` plays `ARMOR_EQUIP_GOLD`).
-const COPPER_EQUIP: &str = "minecraft:item.armor.equip_gold";
+/// `AllArmorMaterials.COPPER`'s equip sound, in full: the game has no such event registered.
+fn copper_equip() -> Value {
+    json!({ "sound_id": "create:copper_armor_equip" })
+}
 
 /// The armour's attribute modifiers, in the form of the game's own armour items'
 /// `minecraft:attribute_modifiers`.
@@ -32,7 +34,7 @@ pub fn backtank_item(name: &str) -> Option<Value> {
         // AllArmorMaterials.COPPER: 4 on the chest, enchantability 7.
         "copper_backtank" => json!({
             "minecraft:max_stack_size": 1,
-            "minecraft:equippable": { "slot": "chest", "equip_sound": COPPER_EQUIP,
+            "minecraft:equippable": { "slot": "chest", "equip_sound": copper_equip(),
                                       "asset_id": "minecraft:copper" },
             "minecraft:attribute_modifiers": armor("chest", "chestplate", 4.0, 0.0, 0.0),
             "minecraft:enchantable": { "value": 7 }
@@ -67,7 +69,7 @@ pub fn item(name: &str) -> Option<Value> {
             "components": {
                 "minecraft:max_damage": 77,
                 "minecraft:enchantable": { "value": 7 },
-                "minecraft:equippable": { "slot": "head", "equip_sound": COPPER_EQUIP,
+                "minecraft:equippable": { "slot": "head", "equip_sound": copper_equip(),
                                           "asset_id": "minecraft:copper" },
                 "minecraft:attribute_modifiers": armor("head", "helmet", 2.0, 0.0, 0.0),
                 "minecraft:enchantments": aqua
@@ -85,7 +87,7 @@ pub fn item(name: &str) -> Option<Value> {
             "components": {
                 "minecraft:max_damage": 91,
                 "minecraft:enchantable": { "value": 7 },
-                "minecraft:equippable": { "slot": "feet", "equip_sound": COPPER_EQUIP,
+                "minecraft:equippable": { "slot": "feet", "equip_sound": copper_equip(),
                                           "asset_id": "minecraft:copper" },
                 "minecraft:attribute_modifiers": armor("feet", "boots", 1.0, 0.0, 0.0)
             }
