@@ -12,7 +12,7 @@
 use super::super::server::ServerLevel;
 use super::super::world::with_world;
 use super::super::world_data::{WorldData, encoded, read_file};
-use super::{cargo, changes, left_over, riding, saved};
+use super::{cargo, changes, left_over, riding, saved, trades};
 use crate::glue::contraptions::log as structures;
 use crate::platform::{Compound, Registrar, ServerHost, Tag};
 use create_engine::nbt_parts;
@@ -97,6 +97,7 @@ pub fn open(lv: &mut ServerLevel<'_>) -> bool {
     let data = data.unwrap_or_default();
     LOADED.set(true);
     left_over::from_nbt(&data);
+    trades::railway_read(&data);
     let saved_trains = saved::trains_from_nbt(&*lv.host, 0, &data);
     let migrated_keys = saved_trains.iter().any(|(t, _, _)| t.key == 0);
     let levels = saved::structure_levels(&data);
@@ -199,10 +200,12 @@ fn write(lv: &mut ServerLevel<'_>, fresh: bool) -> bool {
     super::station_map::to_nbt(&mut data);
     changes::unnamed_to_nbt(&mut data);
     left_over::to_nbt(&mut data);
+    trades::to_railway(&mut data);
     let with_log = structures::to_railway(&mut data);
     let raw = encode(lv, &trains, data, fresh);
     let saved = RAILWAY.save_encoded(&*lv.host, raw);
     if saved {
+        trades::railway_written();
         structures::railway_written(with_log);
         DIRTY.set(false);
         riding::all_saved();

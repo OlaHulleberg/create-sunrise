@@ -7,6 +7,7 @@ use super::carried::{self, Source};
 use super::mounted_items;
 use crate::glue::fluids::handler::{fluid_of, stack_of};
 use crate::glue::logistics::items::slot_limit;
+use crate::glue::trains::trades::{self, Good};
 use crate::glue::world::with_world;
 use crate::platform::{
     FluidResource, Host, ItemResource, ItemStack, LevelRef, Overanswered, ResourceHandler,
@@ -139,16 +140,42 @@ pub(crate) struct Shared {
 type Moved = Result<u32, TransactionError<Overanswered>>;
 
 impl Shared {
-    /// `onContentTransferred` at the outermost commit of `tx`.
-    fn transferred(self, host: &mut dyn ServerHost, tx: &TransactionContext, n: u32) -> Moved {
+    /// `onContentTransferred` at the outermost commit of `tx`: the contraption got `n` of `good`
+    /// or, as `sign` says, gave it. No good where that changes nothing.
+    fn transferred(
+        self,
+        host: &mut dyn ServerHost,
+        tx: &TransactionContext,
+        n: u32,
+        sign: i64,
+        good: Option<Good>,
+    ) -> Moved {
         if n > 0 {
             RootCommitJournal::new(move |_: &mut dyn ServerHost| {
                 actors::psi_transferred(self.dim, self.pos);
                 crate::glue::trains::cargo_moved(self.key);
+                if let Some(good) = good.clone() {
+                    trades::through(self.dim, self.key, self.pos, good, sign * i64::from(n));
+                }
             })
             .update_snapshots(host, tx)?;
         }
         Ok(n)
+    }
+
+    /// `resource`, if the contraption is a carriage, which the log tells of what it traded.
+    fn good(self, host: &dyn Host, resource: &ItemResource) -> Option<Good> {
+        matches!(self.source, Source::Carriage { .. }).then(|| Good::item(host, resource))?
+    }
+
+    /// The same of fluid in tank `index`.
+    fn fluid(self, host: &mut dyn ServerHost, index: usize, fluid: Fluid) -> Option<Good> {
+        matches!(self.source, Source::Carriage { .. }).then_some(())?;
+        let endless = carried::tanks(host, self.source)
+            .get(index)?
+            .mounted()
+            .endless;
+        (!endless).then_some(Good::Fluid(fluid))
     }
 
     fn reach(self) -> Reach {
@@ -218,12 +245,13 @@ impl Shared {
         else {
             if let Some((handler, index)) = self.shared(host, index) {
                 let n = handler.insert_at(host, tx, index, resource, amount)?;
-                return self.transferred(host, tx, n);
+                let good = self.good(&*host, resource);
+                return self.transferred(host, tx, n, 1, good);
             }
             return Ok(0);
         };
         if endless {
-            return self.transferred(host, tx, amount);
+            return self.transferred(host, tx, amount, 1, None);
         }
         if held
             .as_ref()
@@ -242,7 +270,8 @@ impl Shared {
             storage[b].1[s] = Some(stack);
             Some(n)
         })?;
-        self.transferred(host, tx, wrote.flatten().unwrap_or(0))
+        let good = self.good(&*host, resource);
+        self.transferred(host, tx, wrote.flatten().unwrap_or(0), 1, good)
     }
 
     /// `ItemStackHandler.extractItem`: how much of `amount` of `resource` came out of slot
@@ -263,7 +292,8 @@ impl Shared {
         else {
             if let Some((handler, index)) = self.shared(host, index) {
                 let n = handler.extract_at(host, tx, index, resource, amount)?;
-                return self.transferred(host, tx, n);
+                let good = self.good(&*host, resource);
+                return self.transferred(host, tx, n, -1, good);
             }
             return Ok(0);
         };
@@ -272,7 +302,7 @@ impl Shared {
             return Ok(0);
         }
         if endless {
-            return self.transferred(host, tx, n);
+            return self.transferred(host, tx, n, -1, None);
         }
         let max = slot_limit(&*host, &held);
         let reach = self.reach();
@@ -288,7 +318,8 @@ impl Shared {
             }
             Some(n)
         })?;
-        self.transferred(host, tx, wrote.flatten().unwrap_or(0))
+        let good = self.good(&*host, resource);
+        self.transferred(host, tx, wrote.flatten().unwrap_or(0), -1, good)
     }
 
     /// The carried tank indices this interface reaches, in carried order.
@@ -327,7 +358,8 @@ impl Shared {
             }
             t.fill(fluid, amount, true)
         })?;
-        self.transferred(host, tx, filled.unwrap_or(0))
+        let good = self.fluid(host, index, fluid);
+        self.transferred(host, tx, filled.unwrap_or(0), 1, good)
     }
 
     /// `FluidTank.drain`: how much of `amount` of `fluid` came out of tank `index`.
@@ -345,7 +377,8 @@ impl Shared {
             }
             t.drain(fluid, amount)
         })?;
-        self.transferred(host, tx, drained.unwrap_or(0))
+        let good = self.fluid(host, index, fluid);
+        self.transferred(host, tx, drained.unwrap_or(0), -1, good)
     }
 }
 

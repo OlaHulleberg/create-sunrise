@@ -648,6 +648,8 @@ fn what_a_broken_station_kept_comes_once_though_the_game_dies() {
         assert_eq!(comes(0), Some(7), "its column wasn't");
         assert!(station_ports::save_now(&s.level()));
         station_ports::world_save_start(&mut s.level());
+        station_ports::world_saved(true);
+        station_ports::world_save_start(&mut s.level());
         dies(s);
         assert_eq!(comes(0), None, "the whole world was saved");
     });

@@ -13,13 +13,15 @@ use super::carried::{self, Source};
 use super::colliders::{self, Owner};
 use crate::glue::logistics::items::slot_limit;
 use crate::glue::names::Named as _;
+use crate::glue::trains::trades::{self, Good};
 use crate::platform::{
     BlockState, EntityRef, ItemResource, ItemStack, MenuRef, MenuSlotBackRefusal, MenuSlotPlace,
-    OpenMenuError, Overanswered, PlayerRef, Registrar, ResourceHandler, ServerHost, Text,
-    TransactionContext, TransactionError,
+    OpenMenuError, Overanswered, PlayerRef, Registrar, ResourceHandler, RootCommitJournal,
+    ServerHost, SnapshotJournal as _, Text, TransactionContext, TransactionError,
 };
 use create_engine::kinetics::Dir;
 use create_engine::mounted_menu::{self as mm, Carried, ChestType, Menu, Storage as Kind};
+use create_engine::trade_log::add;
 use std::cell::RefCell;
 use std::sync::Arc;
 
@@ -294,9 +296,49 @@ impl CarriedItems {
         let Some((b, s)) = locate(&exposed, &storage, index) else {
             return Ok(false);
         };
+        let was = storage[b].1[s].clone();
+        let now = stack.clone();
         let wrote =
             carried::change_items(host, tx, self.source, |storage| storage[b].1[s] = stack)?;
+        if wrote.is_some() {
+            self.by_hand(host, tx, was, now)?;
+        }
         Ok(wrote.is_some())
+    }
+
+    /// Who has a carriage's storage open traded with the train, which the log tells of: a slot
+    /// has `now` in place of `was`.
+    fn by_hand(
+        &self,
+        host: &mut dyn ServerHost,
+        tx: &TransactionContext,
+        was: Option<ItemStack>,
+        now: Option<ItemStack>,
+    ) -> Result<(), TransactionError<Overanswered>> {
+        let Source::Carriage { train, car } = self.source else {
+            return Ok(());
+        };
+        let mut goods = Vec::new();
+        for (stack, sign) in [(was, -1), (now, 1)] {
+            if let Some(stack) = stack
+                && let Some(good) = Good::item(&*host, &ItemResource::of(&stack))
+            {
+                add(&mut goods, good, sign * i64::from(stack.count()));
+            }
+        }
+        let source = self.source;
+        RootCommitJournal::new(move |_: &mut dyn ServerHost| {
+            let players: Vec<u128> = OPEN.with_borrow(|o| {
+                let here = o.iter().filter(|o| o.of.source == source);
+                here.map(|o| o.of.uuid).collect()
+            });
+            let key = crate::glue::trains::cargo_key(train, car);
+            for (good, count) in &goods {
+                trades::by_hand(key, &players, good.clone(), *count);
+            }
+        })
+        .update_snapshots(host, tx)?;
+        Ok(())
     }
 }
 

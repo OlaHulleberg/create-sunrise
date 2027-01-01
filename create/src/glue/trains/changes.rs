@@ -390,6 +390,8 @@ pub(super) fn gave_back(
         .filter(|r| r.3.is_some())
         .collect();
     saved::riders_to_nbt(&mut train, &[]);
+    // What it traded with them can't be undone once it is gone.
+    let mail = super::trades::mail_of(lv.dim, &train);
     let schedule = train.contains_key(&saved::SCHEDULE.into());
     let mobs: Vec<u128> = riders.iter().map(|r| r.2).collect();
     let seats: Vec<(u128, [i32; 3])> = riders
@@ -402,6 +404,7 @@ pub(super) fn gave_back(
         lands: lands.clone(),
         station,
     });
+    structures::touch(lv.dim, mail);
     let id = happened(lv, columns, what);
     let (waits, unrecorded): (Vec<Rider>, Vec<Rider>) = waiting
         .into_iter()
@@ -518,7 +521,7 @@ fn schedule_kept(id: i64) -> Option<Schedule> {
 }
 
 /// The same schedule, its progress aside.
-fn same_schedule(a: &Schedule, b: &Schedule) -> bool {
+pub(super) fn same_schedule(a: &Schedule, b: &Schedule) -> bool {
     a.entries == b.entries && a.cyclic == b.cyclic
 }
 

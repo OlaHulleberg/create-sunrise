@@ -117,6 +117,9 @@ pub(crate) mod track_materials;
 mod track_preview;
 mod tracking;
 pub(in crate::glue) mod tracks;
+pub(crate) mod trades;
+#[cfg(test)]
+pub(in crate::glue) mod trades_tests;
 pub use tracks::light_changed;
 
 pub(crate) use actors::{
@@ -159,6 +162,7 @@ pub(crate) use tracks::signal_state_of;
 pub(crate) fn player_logged_out(host: &mut dyn ServerHost, player: u128) {
     changes::players_save(&*host, Some(player));
     left_over::player_leaves(&*host, player);
+    trades::players_save(host, Some(player));
     schedule_screen::player_logged_out(player);
 }
 
@@ -182,6 +186,11 @@ pub(in crate::glue) use railway_data::tests::straight as test_train;
 #[cfg(test)]
 pub(crate) fn mark_railway_loaded() {
     railway_data::mark_loaded();
+}
+
+#[cfg(test)]
+pub(crate) fn flush_railway(lv: &mut crate::glue::server::ServerLevel<'_>) {
+    assert!(railway_data::flush(lv));
 }
 
 /// `TrainStatusDisplaySource`: the schedule status of the train at the station at `pos`
