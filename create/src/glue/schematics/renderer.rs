@@ -12,18 +12,18 @@
 
 use super::sheets::Sheets;
 use super::transform::Placing;
-use crate::glue::contraptions::draw::{Lighting, draw_blocks, drawn_blocks, forget_carried};
-use crate::glue::contraptions::recorded::{Face4, Piece, Recorder, Swapped, What};
+use crate::glue::contraptions::draw::{GHOST, Lighting, draw_blocks, drawn_blocks, forget_carried};
+use crate::glue::contraptions::recorded::{Face4, Piece, Recorder, Recording, Swapped, What};
 use crate::glue::names::Named as _;
 use crate::glue::pipelines::{
     self, FACE_COLOUR, FACE_FRAME, FACE_LIGHT, FACE_SPRITE, FACE_VERTEX, Pose,
 };
 use crate::platform::{
     BakedQuad, BlockState, ClientHost, Compound, Direction, DrawBindings, HostBlockStates,
-    LevelRef, LightCoords, LightLayer, MeshBufferInit, MeshDescriptor, MeshDraw, MeshRef,
-    ModelInstance, ModelRef, Overlay, PipelineDrawError, SubmitCustomGeometryEvent, Tag,
-    TextureSource, WorldRenderView,
+    LightCoords, MeshBufferInit, MeshDescriptor, MeshDraw, MeshRef, ModelInstance, ModelRef,
+    Overlay, PipelineDrawError, SubmitCustomGeometryEvent, Tag, TextureSource, WorldRenderView,
 };
+use create_engine::Block;
 use create_engine::belt::CASING_SPRITE;
 use create_engine::schematic::{self as sch, Mirror, Rotation, Structure};
 use std::cell::RefCell;
@@ -182,13 +182,8 @@ impl Standing {
         since: i64,
         before: Option<Standing>,
     ) -> Self {
-        let level = host.level(host.dimension());
-        let lights: Vec<LightCoords> = (looks.lit.iter())
-            .map(|&(of, emission)| {
-                let centre = frame.apply(of.map(|v| f64::from(v) + 0.5));
-                sample_light(host, level, centre, emission)
-            })
-            .collect();
+        // `SchematicLevel.getBrightness`: a ghost asks the world for no light.
+        let lights = vec![LightCoords::FULL_BRIGHT; looks.lit.len()];
         let coloured = (lights, normal_turn(&frame));
         if looks.coloured != coloured {
             for sheaf in &mut looks.faces {
@@ -220,9 +215,6 @@ impl Standing {
         self.frame == frame && (self.since..self.since + LIGHT_LASTS).contains(&now)
     }
 }
-
-/// What a ghost goes by among the structures drawn: no anchor is there.
-const KEY: [i32; 3] = [i32::MIN, i32::MAX, i32::MIN];
 
 impl Variant {
     fn build(host: &dyn ClientHost, structure: &Structure, mirror: Mirror) -> Self {
@@ -296,24 +288,42 @@ impl Variant {
         ])
     }
 
-    fn looks(&self, host: &dyn ClientHost, view: &WorldRenderView<'_>) -> Looks {
+    /// Its blocks as [`draw_blocks`] draws them.
+    fn recorded(&self, host: &dyn ClientHost, view: &WorldRenderView<'_>) -> Recording {
         let drawn = drawn_blocks(host, &self.tags(host), "");
         let mut recorder = Recorder::new(host, 0, view.game_time, 0.0).seen(*view);
-        draw_blocks(host, &mut recorder, KEY, &drawn, None, Lighting::Host(None));
-        forget_carried(KEY, &drawn);
+        draw_blocks(
+            host,
+            &mut recorder,
+            GHOST,
+            &drawn,
+            None,
+            Lighting::Host(None),
+        );
+        forget_carried(GHOST, &drawn);
+        recorder.finish()
+    }
+
+    fn looks(&self, host: &dyn ClientHost, view: &WorldRenderView<'_>) -> Looks {
         let facts = host.block_states();
-        let states: HashMap<[i32; 3], (BlockState, u8)> = self
+        let states: HashMap<[i32; 3], (BlockState, u8, bool)> = self
             .blocks
             .iter()
             .map(|b| {
                 let emission = facts.light_emission(b.state).unwrap_or(0).min(15);
-                (b.at, (b.state, emission))
+                let track = crate::glue::client_state(host, b.state)
+                    .is_some_and(|(block, _)| block == Block::Track);
+                (b.at, (b.state, emission, track))
             })
             .collect();
         let mut out = Sorted::new(host, &self.solid, view.camera.position);
-        for piece in recorder.finish().pieces() {
-            if let Some(&(state, emission)) = states.get(&piece.of) {
-                out.add(piece, state, emission);
+        for piece in self.recorded(host, view).pieces() {
+            let Some(&(state, emission, track)) = states.get(&piece.of) else {
+                continue;
+            };
+            match piece.what {
+                What::Block(part) if track && part != state => out.curve(part, piece.pose),
+                _ => out.add(piece, state, emission),
             }
         }
         out.finish()
@@ -413,6 +423,20 @@ impl<'a> Sorted<'a> {
         }
     }
 
+    /// A piece of a track's curve, lit where it lies. They are many: all go by their faces, which
+    /// are kept on the graphics card.
+    fn curve(&mut self, part: BlockState, pose: Pose) {
+        let of = pose.parts().0.map(|v| v.floor() as i32);
+        let copy = Copy {
+            of,
+            pose,
+            hidden: 0,
+            emission: 0,
+            lit: self.lit(of, 0),
+        };
+        self.faces(part, pose, None, &copy);
+    }
+
     fn lit(&mut self, of: [i32; 3], emission: u8) -> u32 {
         let all = &mut self.looks.lit;
         *self.lit.entry((of, emission)).or_insert_with(|| {
@@ -452,9 +476,8 @@ impl<'a> Sorted<'a> {
         let keys = assets.block_state_models(state).ok();
         let models =
             (keys.iter().flat_map(|k| k.iter())).filter_map(|k| assets.baked_model(k).ok());
-        let quads: Rc<[Quad]> = models
-            .flat_map(|m| m.quads().map(|q| self.quad(state, &q)).collect::<Vec<_>>())
-            .collect();
+        let quads: Vec<_> = models.flat_map(|m| m.quads()).collect();
+        let quads: Rc<[Quad]> = textured(&quads).map(|q| self.quad(state, q)).collect();
         self.quads.insert(state, quads.clone());
         quads
     }
@@ -664,6 +687,14 @@ fn face_frame(frame: &Pose, camera: [f64; 3]) -> Vec<u8> {
         .collect()
 }
 
+/// `quads` without those of no material, which the game doesn't draw: `mechanical_roller/wheel.obj`
+/// has boxes of them many blocks wide. A model with no texture at all keeps its faces.
+fn textured<'a>(quads: &'a [BakedQuad<'a>]) -> impl Iterator<Item = &'a BakedQuad<'a>> {
+    let bare = |q: &BakedQuad<'_>| q.sprite == "minecraft:missingno";
+    let all = quads.iter().all(bare);
+    quads.iter().filter(move |q| all || !bare(q))
+}
+
 /// The rows of what turns a face's normal along with `frame`.
 fn normal_turn(frame: &Pose) -> [[f32; 3]; 3] {
     let (_, linear) = frame.parts();
@@ -743,22 +774,6 @@ fn hidden_face_mask(local: [i32; 3], solid_cells: &HashSet<[i32; 3]>) -> u8 {
         }
     }
     hidden
-}
-
-fn sample_light(
-    host: &dyn ClientHost,
-    level: Option<LevelRef>,
-    at: [f64; 3],
-    emission: u8,
-) -> LightCoords {
-    let pos = at.map(|v| v.floor() as i32);
-    level
-        .and_then(|l| {
-            let b = l.brightness(host, LightLayer::Block, pos)?;
-            let s = l.brightness(host, LightLayer::Sky, pos)?;
-            LightCoords::new((b.clamp(0, 15) as u8).max(emission), s.clamp(0, 15) as u8)
-        })
-        .unwrap_or(LightCoords::FULL_BRIGHT)
 }
 
 fn is_air(host: &dyn ClientHost, state: BlockState) -> bool {
@@ -877,5 +892,187 @@ mod tests {
         assert_eq!(variant_index(1.0, -1.0), 2);
         // Both negative is a 180-degree rotation of the unmirrored variant.
         assert_eq!(variant_index(-1.0, -1.0), 0);
+    }
+
+    #[test]
+    fn faces_of_no_material_are_left_out() {
+        let quad = |sprite| {
+            crate::platform::__private::built::baked_quad(
+                &[[0.0; 3]; 4],
+                &[[0.0; 2]; 4],
+                sprite,
+                Direction::Up,
+                None,
+                -1,
+                None,
+                true,
+                0,
+            )
+        };
+        let (wheel, bare) = (
+            quad("create:block/roller_wheel"),
+            quad("minecraft:missingno"),
+        );
+        let left = |quads: &[BakedQuad<'_>]| textured(quads).count();
+        assert_eq!(left(&[bare, wheel, bare]), 1);
+        assert_eq!(left(&[bare, bare]), 2);
+    }
+
+    /// `SchematicLevel.getBrightness`: a block standing in the ghost's place makes it no darker.
+    #[test]
+    fn a_ghost_is_fully_lit() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        isolated_assembly(
+            "glue::schematics::renderer::tests::a_ghost_is_fully_lit",
+            || {
+                let (s, world) = TestServer::with_create(&[], &[]);
+                crate::glue::world::with_test_world(world, || {
+                    let mut looks = Looks {
+                        lit: vec![([0; 3], 0), ([1, 0, 0], 7)],
+                        ..Looks::default()
+                    };
+                    let _ = Standing::new(&s, &mut looks, Pose::at([0.0, 64.0, 0.0]), 0, None);
+                    assert_eq!(looks.coloured.0, [LightCoords::FULL_BRIGHT; 2]);
+                });
+            },
+        );
+    }
+
+    /// Issue #1652: a ghost's curves are where the print lays them.
+    #[test]
+    fn a_ghost_s_curve_lies_where_the_print_lays_it() {
+        use crate::glue::schematics::body::to_engine;
+        use crate::glue::trains::saved::{curves_to_nbt, secondary_to_nbt};
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+        use create_engine::schematic::{BlockInfo, Nbt, PaletteState};
+        use create_engine::track_curves::Saved;
+        use create_engine::track_render::{Piece as Part, girder_parts, segment_parts};
+        isolated_assembly(
+            "glue::schematics::renderer::tests::a_ghost_s_curve_lies_where_the_print_lays_it",
+            || {
+                let track = "create:track[shape=xo,turn=true,waterlogged=false]";
+                let parts = [
+                    "create:part_track_tie[facing=south]",
+                    "create:part_track_segment_left[facing=south]",
+                    "create:part_track_segment_right[facing=south]",
+                    "create:part_girder_segment_middle[facing=south]",
+                    "create:part_girder_segment_top[facing=south]",
+                    "create:part_girder_segment_bottom[facing=south]",
+                ];
+                let extra: Vec<_> = [track].iter().chain(&parts).map(|s| (*s, 0)).collect();
+                let (s, world) = TestServer::with_create(&extra, &[]);
+                let laid = |girder| Saved {
+                    from: [40, 64, 40],
+                    to: [48, 66, 48],
+                    starts: [[41.0, 64.0, 40.5], [48.5, 66.0, 48.0]],
+                    axes: [[1.0, 0.0, 0.0], [0.0, 0.0, -1.0]],
+                    normals: [[0.0, 1.0, 0.0]; 2],
+                    girder,
+                    material: create_engine::track::STOCK_MATERIAL.to_owned(),
+                };
+                let mut long = laid(false);
+                long.to[0] += 2000;
+                long.starts[1][0] += 2000.0;
+                // The other end is past the schematic's edge.
+                let of = |curves: Tag| {
+                    let props = [("shape", "xo"), ("turn", "true"), ("waterlogged", "false")];
+                    let props = props.map(|(k, v)| (k.to_owned(), v.to_owned()));
+                    Structure {
+                        data_version: None,
+                        size: [3, 1, 2],
+                        palette: vec![
+                            PaletteState::new("create:track".into(), props.into()).unwrap(),
+                        ],
+                        blocks: vec![BlockInfo {
+                            pos: [1, 0, 0],
+                            state: 0,
+                            nbt: Some(Nbt::compound([("Connections", to_engine(&curves))])),
+                        }],
+                        entities: Vec::new(),
+                    }
+                };
+                with_test_world(world, || {
+                    let camera = (&s as &dyn ClientHost).camera().unwrap();
+                    let view = WorldRenderView::new(&camera, None, 0.0, 0, 0.0, false, &[]);
+                    let parts = parts.map(|name| s.state(name));
+                    let points = [[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+                    // Each piece's state and four of its points, in the world.
+                    let shown = |variant: &Variant, frame: Pose| -> Vec<_> {
+                        let pieces = variant.recorded(&s, &view).pieces();
+                        (pieces.iter())
+                            .filter_map(|p| match p.what {
+                                What::Block(b) if parts.contains(&b) => {
+                                    Some((b, points.map(|at| frame.then(&p.pose).apply(at))))
+                                }
+                                _ => None,
+                            })
+                            .collect()
+                    };
+                    for girder in [false, true] {
+                        let laid = laid(girder);
+                        let whole = of(curves_to_nbt(&[laid.clone(), long.clone()]));
+                        for mirror in Mirror::ALL {
+                            let variant = Variant::build(&s, &whole, mirror);
+                            for rotation in Rotation::ALL {
+                                let mut placing = Placing::default();
+                                placing.init([-7, 70, 9], rotation, mirror, whole.size);
+                                let (origin, linear) = placing.block_transform(0.0);
+                                let frame = Pose::of(origin, linear);
+                                let shown = shown(&variant, frame);
+
+                                let at = variant.blocks[0].at.map(|v| f64::from(v) + 0.5);
+                                let pos = frame.apply(at).map(|v| v.floor() as i32);
+                                let print = laid.clone().read_at(pos).transformed(mirror, rotation);
+                                let curve = print.curve();
+                                let mut printed = if girder {
+                                    girder_parts(&curve, [0; 3])
+                                } else {
+                                    Vec::new()
+                                };
+                                printed.extend(segment_parts(&curve, [0; 3]));
+                                let printed: Vec<_> = (printed.iter())
+                                    .map(|(part, m)| {
+                                        let part = match part {
+                                            Part::Tie => 0,
+                                            Part::RailLeft => 1,
+                                            Part::RailRight => 2,
+                                            Part::GirderMiddle => 3,
+                                            Part::GirderTop => 4,
+                                            Part::GirderBottom => 5,
+                                        };
+                                        let put = |at: [f64; 3]| {
+                                            let of = |c: usize, r: usize| f64::from(m[c][r]);
+                                            [0, 1, 2].map(|r| {
+                                                (0..3).map(|c| of(c, r) * at[c]).sum::<f64>()
+                                                    + of(3, r)
+                                            })
+                                        };
+                                        (parts[part], points.map(put))
+                                    })
+                                    .collect();
+
+                                let case = format!("{mirror:?} {rotation:?} girder {girder}");
+                                let each = if girder { 9 } else { 3 };
+                                assert_eq!(shown.len(), laid.curve().segments * each, "{case}");
+                                assert_eq!(printed.len(), shown.len(), "{case}");
+                                for (a, b) in shown.iter().zip(&printed) {
+                                    assert_eq!(a.0, b.0, "{case}");
+                                    let apart = (a.1.as_flattened().iter())
+                                        .zip(b.1.as_flattened())
+                                        .map(|(a, b)| (a - b).abs())
+                                        .fold(0.0, f64::max);
+                                    assert!(apart < 2e-3, "{case}: {a:?} {b:?}");
+                                }
+                            }
+                        }
+                    }
+                    // Its far end alone draws none, as `TrackRenderer` draws a primary only.
+                    let far = of(Tag::List(vec![secondary_to_nbt(&laid(false))]));
+                    let far = Variant::build(&s, &far, Mirror::None);
+                    assert!(shown(&far, Pose::at([0.0; 3])).is_empty());
+                });
+            },
+        );
     }
 }

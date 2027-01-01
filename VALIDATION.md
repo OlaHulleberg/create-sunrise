@@ -47,7 +47,43 @@ one in a deployer stays in its hand. A palette of 60,000, 300 compounds deep, wr
 How a cart turns as it is placed, rides and is taken apart was compared with the port's own cart on the same track and with
 Create's source: a cart assembled over an east-west rail that isn't reversed faces west, so sent east it turns around, and an assembler sets it to its own way.
 
-Not played: an item saved by Create for Java itself, an addon's block on such a cart (a unit test has one), several players at one cart.
+**After review:** the filter slots of basins, funnels, tunnels and smart chutes show their filters while the cart rides and after it landed. A cart of exactly `maxBlocksMoved`
+(2,048) blocks is placed and lands whole, one of 2,049 is refused; both modes. 65 kinds of block on one cart, killed riding and landed, every field compared: the port's own cart as on
+main, Java's with nothing missing. Killed 0 to 13 s after placing, 23 of 23 times the item or the cart, never both. Not drawn while it rides: a basin's contents, a saw's log, a belt's items.
+
+Not played: an item saved by Create for Java itself, an addon's block on such a cart (a unit test has one), a claimed area, such a cart through a portal.
+
+## The railway of a world of Create for Java, its stations (branch `fix/java-railway-1`), in game on Dev `814d486`
+
+A railway made by hand after Create's code, blocks and `data/create_tracks.dat`: 8 stations (one on a curve, one in the Nether through a track portal, one
+390 blocks off with a postbox, one whose track is broken, one in assembly mode), 4 signals, 3 observers, a curve, a rising curve. Built in creative; a train
+put together by hand and assembled by the debug command got its schedule and ran in survival with 20 health. Single player and a dedicated server with a joined client gave the same, beside `main`.
+
+| | `main` | Branch |
+| --- | --- | --- |
+| Names of the stations | all "Track Station" | the old ones, a station far off as its chunk first loads |
+| The station whose track is broken | "Track Station" | its old name |
+| The station in assembly mode | idle | in assembly mode |
+| Two packages that waited for the far postbox (14 emeralds) | gone; the postbox belongs to no station | both there, and the train takes the one for elsewhere along |
+| A schedule by the old names, 9 stops in all, through the portal and back | goes nowhere until each station is named again by hand | runs |
+| Signals, power held to one | the train waits, goes on when it is off | the same |
+| Observer without a filter | sees the train | the same |
+| Observer filtered to diamonds, train with 33 diamonds; one filtered to emeralds | neither sees any train (by its code; the train didn't get that far) | 2 of 2 passes; none |
+| The train's cargo (33 diamonds, 7 iron) | all there | all there |
+
+The far postbox's column loaded and left, then the game killed, three times in each mode: the same 14 emeralds each time. The game was killed twice after a save and the world opened again each time: nothing read twice, Java's file byte for byte as it was. The train in that file isn't placed; the log says so.
+
+Also played, both modes: that file cut short, empty, not gzip, 4 GB unpacked, nested 3 million deep and with a list of 2^31 entries. The world opens each
+time, with one line in the log and the names missing; once the whole file is back, the names come. In single player, a world `main` had opened first gets its names too, where nobody had
+given one; its postbox's mail and assembly mode are not made up for.
+
+Not played: a world saved by Create for Java itself, several players at a time.
+
+- **After review:** mail kept by a station whose track is broken now reaches a postbox in its own chunk (0 of 14 emeralds before). A kill between the chunk's save and the
+  world's no longer loses that station's name and mail, nor brings mail twice that was taken out before it: the postbox and `station_ports.nbt` count what was
+  handed over (`News`). 18 of 18 checks with kills at different moments, each in single player and on a server. 14 observer filters, east, west and after a kill: 42 of 42;
+  `main` lit only the one without a filter. 10 trains and 50 observers cost no more than on `main`.
+- **Tests:** seventeen new tests and six from the review, each seen failing with its fix or its check taken out.
 
 ## Curved track as part of the chunk sections (branch `fix/curve-sections-g2`, #1371), in game on Dev `814d486`
 
@@ -139,6 +175,47 @@ time; a print under way in single player, which opens paused as in Java and goes
 opens it itself. What drops at the cannon is lost if the game is killed before its first full save (4 of 4). The log names the first 100 places or so.
 
 Not played: a world saved by Create for Java itself, several players at a time, the Nether and the End.
+
+## Curves, brackets and flags in ghosts (branch `fix/ghost-curves`, #1652, #1561), in game on Dev `814d486`
+
+The preview of a deployed schematic (the ghost) beside the build it was saved from and beside its print. Single player and
+a dedicated server with a joined client, building in creative, curves laid by hand in survival with 20 health; main
+beside it with the same scripts.
+
+| | Main | Branch, single player | Branch, server |
+| --- | --- | --- | --- |
+| Two curves, one with girders, in the ghost | only the tracks at their ends | all there | all there |
+| The ghost turned three ways, mirrored two, turned and mirrored two | no curves | each lies where it should | the same |
+| Turned and mirrored, then printed by a schematicannon | the print is right, its ghost had no curves | the print lies on the ghost; same curves, girders and material | the same |
+| Tracks and girders laid by hand | 14 a curve, 24 girders | the same | the same |
+| Printed in part (2 and 4 blocks stand, the cannon taken away), then the rest by another | no curves in the ghost | the ghost's curves stay whole; the finished print has the same 37 blocks and curves as the build | the same |
+| A schematic that cuts a curve off; one of Create's own, with places as before 1.20.5 | no curves | drawn whole past the edge; all there | the same |
+| One that has only a curve's far end; one of 2000 curves on a track, over the limit for data | the tracks alone | the tracks alone | the same |
+| One with bad data | game goes on | what can be read of its curves is drawn, the game goes on | the same |
+| Brackets of a girder at a wall or a block, in the ghost and on a moving structure | none | as in the world: standing, moving and set down | as single player |
+| A station's flag and a signal's light in the ghost | none | there; no marks on the tracks, as `TrackTargetingBehaviour.render` draws none in a schematic | the same |
+| A mechanical roller in the ghost | boxes 32 blocks wide in the missing texture around it | the roller alone | the same |
+| A full block standing in the ghost's place; the ghost at night | the ghost black; dark | fully lit, as Catnip's `SchematicLevel` answers 15 | the same |
+| 99 kinds of blocks in the ghost, beside those in the world | an encased cog's casing stretched, no shaft on a flywheel, a smouldering burner lit | as in the world but for what is left out below | the same |
+| The same 99 lifted by a piston (those Create lets move) | no shaft on a flywheel | as in the world | the same |
+| Belts laid in all four directions, printed, three diamonds put on each | off the same end | off the same end | off the same end |
+
+- **Cost** (single player, machine not idle, load 6 to 7): 0.6 to 1.0 ms a frame with 0, 40 or 256 curves in the ghost,
+  0.5 without a ghost. With 50,000 blocks around them the first build takes 148, 158 and 184 ms, once; new light every
+  half second 0.5, 0.8 and 0.8 ms, 4.0 ms at worst.
+- **Belts:** a belt laid to the east is printed as `facing=west` with its ends the other way round. Create's
+  `LaunchedItem.ForBelt` does the same, and it runs the same way. Nothing was changed; a test holds it now.
+- **Tests:** the curve's place and turn, the rule for brackets, the station's flag and its turn, the ghost's light, faces
+  without a material, the flywheel's shaft, the burner and the old curve entries each have a test that fails without the
+  change. The encased cog's casing, the brackets reaching a moving structure and the signal's light are checked in game
+  only, and the belt's test passes on main too.
+- **On main too:** a resource pack's animated sheet of joined textures is garbled in a ghost. Not changed here.
+- **Left:** a ghost shows no items, fluids and texts, no controller on a lectern. A structure can't carry
+  tracks or stations, as in Create.
+- **From #1561's list of what wasn't played:** a steam engine with a stressometer and goggles, a cannon printing over a
+  chunk's edge (75 of 75 blocks) and leaving to the title with a ghost shown, on both sides. A pack with joined
+  textures of 2 and 4 times the size looks the same in the ghost as in the world (single player). Still not played: an
+  addon's bogey renderer and track material in a ghost.
 
 ## Carts, printing, loops and packages after a crash or restart (branch `fix/safe-carts-d5`), in game on Dev `814d486`
 
@@ -716,6 +793,24 @@ engine on a server, a world of 0.2.12 opened here, there and here again, 324 fil
 explosions, pistons, `/clone` and casings, and clipboards and cloths broken in eleven ways: one each time.
 
 Not played: Create itself beside it, tunnel and train filters with fluid items, a hopper pulling from a drain.
+
+## Release 6.0.11-0.2.14, played before the tag, on Dev `814d486`
+
+Built as released but for the version number, beside 0.2.13 with the same scripts, by two testers. Building in creative, playing in survival with 20 health; single
+player and a dedicated server with a joined client. #1653 to #1657 came to `main` after the cut and aren't in it.
+
+- **Updating**: worlds of 0.2.13 (4,790 blocks, 2,658 kinetic parts, seven trains, sixteen moving rigs) and 0.2.12: nothing lost, over restarts and a kill, and back to 0.2.13 and up again. A 0.2.13 game and a
+  0.2.14 server refuse each other, both ways.
+- **Blocks**: 605 items placed and broken and 5,164 block states set and broken in single player: no fault that 0.2.13 hasn't.
+- **Crashes**: 72 of 72 cart machines whole through `kill -9` at random moments (0.2.13: 67); worlds torn while a cannon printed 54 of 54 checks (44). Everything together, twelve rounds: 52 of 61
+  checks in single player and 48 of 60 on a server (52 and 47); the misses are goods after a kill (#1449, #1425).
+- **Worlds of Create for Java** (data made by hand): contents read once, nothing doubled, also when killed while opening.
+- **Speed**: a ghost of 50,000 blocks 152 to 9.7 ms a frame, 1,000 long belts 41 to 49 down to 12 to 15 ms a tick. Ten minutes on a server with two clients: ticks, frames and memory as with 0.2.13.
+- **Riding**: as in 0.2.13. A wheel's open cabin at 32 rpm or more throws its rider in both (#1655 cures it on `main`).
+- **Worse than 0.2.13, by Create's own rule**: a scheduled train whose dead-end station is broken under way and put back stands at the track's end until it is driven back and its driver clicked.
+- **The notes' lines** that were tried are true.
+
+Not played on this build: several track types, a hinge's angle, edge points, large cabins, a free half hour by hand.
 
 ## Release 6.0.11-0.2.13, played before the tag, on Dev `814d486`
 

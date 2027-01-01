@@ -12,8 +12,9 @@ use crate::platform::{
     Tag,
 };
 use create_engine::gzip;
+use create_engine::java_railway::{self, Railway};
 use std::fs;
-use std::io::{self, Write as _};
+use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, RwLock};
 use std::time::{Duration, Instant};
@@ -118,12 +119,7 @@ const MOST_OF_JAVAS: usize = 1 << 26;
 /// What Create for Java saved for the world as `name` (`SavedData`): in the world's `data`, or in
 /// the overworld's folder of a world this game made.
 pub(super) fn read_javas(host: &dyn ServerHost, name: &str) -> Option<Compound> {
-    let world = host.world_dir()?;
-    let overworld = world.join("dimensions/minecraft/overworld");
-    let file = [world, overworld]
-        .map(|dir| dir.join("data").join(format!("{name}.dat")))
-        .into_iter()
-        .find(|file| file.is_file())?;
+    let file = javas(host, name)?;
     match read_named(&file) {
         Ok(data) => Some(data),
         Err(e) => {
@@ -133,8 +129,37 @@ pub(super) fn read_javas(host: &dyn ServerHost, name: &str) -> Option<Compound> 
     }
 }
 
+fn javas(host: &dyn ServerHost, name: &str) -> Option<PathBuf> {
+    let world = host.world_dir()?;
+    let overworld = world.join("dimensions/minecraft/overworld");
+    [world, overworld]
+        .map(|dir| dir.join("data").join(format!("{name}.dat")))
+        .into_iter()
+        .find(|file| file.is_file())
+}
+
+/// The railway of Create for Java the world has a file of, and that file.
+pub(super) fn javas_railway(host: &dyn ServerHost) -> Option<(PathBuf, io::Result<Railway>)> {
+    let file = javas(host, "create_tracks")?;
+    let railway = unpacked(&file).and_then(|raw| java_railway::read(&raw).map_err(invalid));
+    Some((file, railway))
+}
+
+/// What a file of Create for Java's holds, its compression taken off.
+fn unpacked(file: &Path) -> io::Result<Vec<u8>> {
+    let mut packed = Vec::new();
+    let most = MOST_OF_JAVAS as u64;
+    fs::File::open(file)?
+        .take(most + 1)
+        .read_to_end(&mut packed)?;
+    if packed.len() > MOST_OF_JAVAS {
+        return Err(invalid("too large"));
+    }
+    gzip::decode(&packed, MOST_OF_JAVAS).map_err(invalid)
+}
+
 fn read_named(file: &Path) -> io::Result<Compound> {
-    let mut raw = gzip::decode(&fs::read(file)?, MOST_OF_JAVAS).map_err(invalid)?;
+    let mut raw = unpacked(file)?;
     // The root's name, which the network form leaves out.
     let named = raw.get(1..3).map(|n| u16::from_be_bytes([n[0], n[1]]));
     let name = 1..3 + usize::from(named.ok_or_else(|| invalid("cut short"))?);

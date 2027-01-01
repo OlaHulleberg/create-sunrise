@@ -18,6 +18,7 @@
 
 use super::super::server::ServerLevel;
 use super::super::world::with_world;
+use crate::glue::{Riding, Submit};
 use crate::platform::{
     BlockEntityClientTickEvent, BlockEntityDrawContext, BlockEntityPart, BlockPart, ClientHost,
     Compound, Tag,
@@ -413,15 +414,7 @@ pub fn refresh(lv: &mut ServerLevel<'_>) {
                 [d[0], d[2]]
             }
             // `resolveFlagAngle`: the nearest way to the axis times the step.
-            None if picked => {
-                let axis = shape.axes()[0];
-                let s = target.step();
-                if (axis[0] * s).abs() >= (axis[2] * s).abs() {
-                    [(axis[0] * s).signum() as i32, 0]
-                } else {
-                    [0, (axis[2] * s).signum() as i32]
-                }
-            }
+            None if picked => flag_way(shape, target.step()),
             None => DIRS.with_borrow(|m| m.get(&(dim, pos)).copied()).unwrap_or(
                 if shape == TrackShape::Xo {
                     [1, 0]
@@ -483,6 +476,16 @@ fn light_near(lv: &ServerLevel<'_>, p: [i32; 3], own: bool) -> u32 {
     }
     let c = |v: i32| (v.clamp(0, 15) as u32) * 16;
     c(sky) | c(block) << 8
+}
+
+/// `resolveFlagAngle`: the nearest way to the axis of the track times the step.
+fn flag_way(shape: TrackShape, step: f64) -> [i32; 2] {
+    let [x, _, z] = shape.axes()[0].map(|v| v * step);
+    if x.abs() >= z.abs() {
+        [x.signum() as i32, 0]
+    } else {
+        [0, z.signum() as i32]
+    }
 }
 
 /// `Direction.toYRot` of a horizontal unit.
@@ -735,32 +738,8 @@ pub fn draw(
         return;
     };
     let assembly = s.assembling && !s.present;
-    let (flag, progress) = flag_pose(pos, draw.partial(), assembly);
-    // `resolveFlagAngle`: turned to the track's way, flipped by the side the track is on.
-    let flag_y_rot = -y_rot(s.dir) - 90.0;
-    let clockwise = [-s.dir[1], s.dir[0]];
-    let flipped = s.track[0] * clockwise[0] + s.track[2] * clockwise[1] > 0;
-    if let Some(m) = model(host, flag) {
-        let nudge = 1.0 / 512.0;
-        draw.push();
-        draw.rotate_about([0.0, 1.0, 0.0], flag_y_rot, [0.5, 0.5, 0.5]);
-        draw.translate([
-            nudge,
-            9.5 / 16.0,
-            if flipped {
-                14.0 / 16.0 - nudge
-            } else {
-                2.0 / 16.0 + nudge
-            },
-        ]);
-        let sign = if flipped { 1.0 } else { -1.0 };
-        draw.rotate_about([1.0, 0.0, 0.0], sign * (progress * 90.0 + 270.0), [0.0; 3]);
-        draw.translate([0.5 / 16.0, 0.0, 0.0]);
-        draw.rotate_about([0.0, 1.0, 0.0], if flipped { 0.0 } else { 180.0 }, [0.0; 3]);
-        draw.translate([-0.5 / 16.0, 0.0, 0.0]);
-        let _ = draw.terrain_model(m, crate::platform::TerrainModelOptions::default());
-        draw.pop();
-    }
+    let flag = flag_pose(pos, draw.partial(), assembly);
+    draw_flag(host, draw, flag, s.track, s.dir);
     draw.set_light(s.light[1] as u32);
     if !assembly {
         // The station's marker on its track.
@@ -799,6 +778,65 @@ pub fn draw(
     keep(draw, pos, nbt);
 }
 
+/// `renderFlag`: its model and how far up it is, at a station whose track is at `track` from it and
+/// goes `dir`.
+fn draw_flag(
+    host: &dyn ClientHost,
+    draw: &mut dyn BlockEntityDrawContext,
+    (flag, progress): (&str, f32),
+    track: [i32; 3],
+    dir: [i32; 2],
+) {
+    // `resolveFlagAngle`: turned to the track's way, flipped by the side the track is on.
+    let flag_y_rot = -y_rot(dir) - 90.0;
+    let clockwise = [-dir[1], dir[0]];
+    let flipped = track[0] * clockwise[0] + track[2] * clockwise[1] > 0;
+    if let Some(m) = model(host, flag) {
+        let nudge = 1.0 / 512.0;
+        draw.push();
+        draw.rotate_about([0.0, 1.0, 0.0], flag_y_rot, [0.5, 0.5, 0.5]);
+        draw.translate([
+            nudge,
+            9.5 / 16.0,
+            if flipped {
+                14.0 / 16.0 - nudge
+            } else {
+                2.0 / 16.0 + nudge
+            },
+        ]);
+        let sign = if flipped { 1.0 } else { -1.0 };
+        draw.rotate_about([1.0, 0.0, 0.0], sign * (progress * 90.0 + 270.0), [0.0; 3]);
+        draw.translate([0.5 / 16.0, 0.0, 0.0]);
+        draw.rotate_about([0.0, 1.0, 0.0], if flipped { 0.0 } else { 180.0 }, [0.0; 3]);
+        draw.translate([-0.5 / 16.0, 0.0, 0.0]);
+        let _ = draw.terrain_model(m, crate::platform::TerrainModelOptions::default());
+        draw.pop();
+    }
+}
+
+/// Where the track the pick in `nbt` names lies from its station and which way the flag looks, if
+/// the ghost has that track too.
+fn picked(
+    host: &dyn ClientHost,
+    nbt: &Compound,
+    riding: Riding<'_>,
+) -> Option<([i32; 3], [i32; 2])> {
+    let target = super::tracks::data_target([0; 3], nbt)?;
+    let [x, y, z] = [0, 1, 2].map(|i| riding.at[i].checked_add(target.track[i]));
+    let shape = super::tracks::shape_of(host, (riding.block)([x?, y?, z?])?)?;
+    (!shape.axes().is_empty()).then(|| (target.track, flag_way(shape, target.step())))
+}
+
+/// `StationRenderer` in a schematic's ghost: the flag alone, as `TrackTargetingBehaviour.render`
+/// draws no marker in a `SchematicLevel`.
+pub(super) fn draw_ghost_flag(host: &dyn ClientHost, event: &mut Submit<'_>) {
+    if let Some((track, way)) =
+        (event.riding).and_then(|riding| picked(host, event.entity.nbt(), riding))
+    {
+        draw_flag(host, event.draw, (FLAG_OFF, 0.0), track, way);
+    }
+}
+
 /// The drawing is kept until the data changes, unless the flag moves (drawn again next frame).
 fn keep(draw: &mut dyn BlockEntityDrawContext, pos: [i32; 3], nbt: &Compound) {
     if !animating(pos, nbt) {
@@ -817,6 +855,40 @@ fn valid_bogey_offset(i: i32, count: usize, bogeys: &[i32]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Issue #1652: a ghost's station has its flag, by the track it picked.
+    #[test]
+    fn a_ghost_s_station_has_its_flag_by_its_own_track() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        isolated_assembly(
+            "glue::trains::station_draw::tests::a_ghost_s_station_has_its_flag_by_its_own_track",
+            || {
+                let track = "create:track[shape=xo,turn=false,waterlogged=false]";
+                let (s, world) = TestServer::with_create(&[(track, 0)], &[]);
+                crate::glue::world::with_test_world(world, || {
+                    let there = s.state(track);
+                    let block = |p: [i32; 3]| (p == [4, 0, 2]).then_some(there);
+                    let shown = |by: [i32; 3], front: bool| {
+                        let nbt = Compound::from([
+                            ("TargetTrack".into(), Tag::IntArray(by.to_vec())),
+                            ("TargetDirection".into(), Tag::Byte(front.into())),
+                        ]);
+                        let riding = Riding {
+                            at: [4, 0, 5],
+                            block: &block,
+                            centre: None,
+                            camera: None,
+                        };
+                        picked(&s, &nbt, riding)
+                    };
+                    assert_eq!(shown([0, 0, -3], true), Some(([0, 0, -3], [1, 0])));
+                    assert_eq!(shown([0, 0, -3], false), Some(([0, 0, -3], [-1, 0])));
+                    // Past the ghost's edge.
+                    assert_eq!(shown([0, 0, 3], true), None);
+                });
+            },
+        );
+    }
 
     #[test]
     fn a_station_first_seen_with_a_train_rises_from_zero() {

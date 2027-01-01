@@ -14,8 +14,8 @@ use create_engine::schedule::{
 use create_engine::track::TrackShape;
 use create_engine::track_curves::Saved;
 use create_engine::trains::{
-    AddonBogey, Announce, Bogey, BogeySize, CarriageShape, Dimensional, Nav, Placed, SavedMotion,
-    SavedStation, Status, Train, TrainOnTrack,
+    AddonBogey, Announce, AwaitedStation, Bogey, BogeySize, CarriageShape, Dimensional, Nav,
+    Placed, SavedMotion, SavedStation, Status, Train, TrainOnTrack,
 };
 use create_engine::world::CreateWorld;
 
@@ -1425,6 +1425,13 @@ impl Palette {
     }
 }
 
+/// The parts of Create for Java's railway file this one has taken in ([`JAVAS_POINTS`]). Its trains
+/// aren't among them yet: they are still to be read from it.
+const JAVAS_READ: &str = "JavasRead";
+/// The points of Java's `RailGraphs`.
+pub(super) const JAVAS_POINTS: &str = "points";
+/// The stations of Java's file whose column hasn't come since (`Railway::awaited`).
+const AWAITED: &str = "Awaited";
 /// The railway file's stations, by level.
 pub(super) const STATIONS: &str = "Stations";
 
@@ -1596,6 +1603,29 @@ pub fn structure_to_nbt(w: &CreateWorld) -> Compound {
         })
         .collect();
     data.insert(STATIONS.into(), Tag::List(stations));
+
+    if !r.javas_read.is_empty() {
+        let parts = r.javas_read.iter().map(|p| Tag::String(p.as_str().into()));
+        data.insert(JAVAS_READ.into(), Tag::List(parts.collect()));
+    }
+    let mut awaited: Vec<_> = r.awaited.iter().collect();
+    awaited.sort_by_key(|(p, _)| **p);
+    let awaited: Vec<Tag> = awaited
+        .into_iter()
+        .filter_map(|(p, s)| {
+            let mut c = Compound::from([
+                ("Pos".into(), Tag::IntArray(palette.place(*p)?.to_vec())),
+                ("Assembling".into(), Tag::Byte(i8::from(s.assembling))),
+            ]);
+            if let Some(name) = &s.name {
+                c.insert("Name".into(), Tag::String(name.as_str().into()));
+            }
+            Some(Tag::Compound(c))
+        })
+        .collect();
+    if !awaited.is_empty() {
+        data.insert(AWAITED.into(), Tag::List(awaited));
+    }
 
     let curves = w
         .dims
@@ -1787,6 +1817,29 @@ pub fn structure_from_nbt(w: &mut CreateWorld, levels: &[Option<usize>], data: &
     for (dim, c) in levelled(STATIONS) {
         w.railway
             .load_stations(dim, stations_of(c.get(&"Stations".into())));
+    }
+    let listed = |key: &str| match data.get(&key.into()) {
+        Some(Tag::List(list)) => list.as_slice(),
+        _ => &[],
+    };
+    for part in listed(JAVAS_READ) {
+        if let Tag::String(part) = part {
+            w.railway.javas_read.insert(part.to_string_lossy());
+        }
+    }
+    for t in listed(AWAITED) {
+        let Tag::Compound(c) = t else { continue };
+        let at = ints(c, "Pos").filter(|p| p.len() == 4);
+        if let Some(at) = at.and_then(|p| place(p)) {
+            let station = AwaitedStation {
+                name: match c.get(&"Name".into()) {
+                    Some(Tag::String(name)) => Some(name.to_string_lossy()),
+                    _ => None,
+                },
+                assembling: matches!(c.get(&"Assembling".into()), Some(Tag::Byte(1))),
+            };
+            w.railway.awaited.insert(at, station);
+        }
     }
     for (dim, c) in levelled("Curves") {
         for curve in curves_of(c.get(&"Curves".into())) {

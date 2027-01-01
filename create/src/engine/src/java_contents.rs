@@ -1180,7 +1180,8 @@ fn parcel(item: Nbt) -> Map {
     ])
 }
 
-/// `PackagePortTarget.CODEC`.
+/// `PackagePortTarget.CODEC`. A place there is as far from the port as Java's is, so its own (`At`)
+/// is the origin.
 fn port_target(t: &Nbt) -> Vec<(String, Nbt)> {
     let at = |key: &str| t.get(key).and_then(schematic_java::place);
     let Some([x, y, z]) = at("relative_pos") else {
@@ -1195,12 +1196,16 @@ fn port_target(t: &Nbt) -> Vec<(String, Nbt)> {
             let pos = f64::from(float(t.get("chain_pos")));
             let target = vec![x, y, z, has, a, b, c, flipped];
             vec![
+                ("At".to_owned(), Nbt::IntArray(vec![0; 3])),
                 ("Target".to_owned(), Nbt::IntArray(target)),
                 ("ChainPos".to_owned(), Nbt::Double(pos.to_bits())),
             ]
         }
         Some("create:train_station") => {
-            vec![("Station".to_owned(), Nbt::IntArray(vec![x, y, z]))]
+            vec![
+                ("At".to_owned(), Nbt::IntArray(vec![0; 3])),
+                ("Station".to_owned(), Nbt::IntArray(vec![x, y, z])),
+            ]
         }
         _ => Vec::new(),
     }
@@ -1582,6 +1587,19 @@ fn ours(name: &str, value: &Nbt, up: Upgrade<'_>) -> Option<(String, Nbt)> {
         }
         _ => return None,
     })
+}
+
+/// A postbox's buffer (`GlobalPackagePort.offlineBuffer`), as the port saves one.
+pub fn offline_buffer(buffer: &Nbt, up: Upgrade<'_>) -> Nbt {
+    let own = |(slot, item): (usize, Nbt)| match item {
+        Nbt::Compound(mut c) => {
+            c.insert("Slot".into(), Nbt::Int(slot as i32));
+            Nbt::Compound(c)
+        }
+        item => item,
+    };
+    let all = slots(buffer.get("Items"), crate::port::SLOTS, up);
+    Nbt::List(all.into_iter().map(own).collect())
 }
 
 /// `LogisticsNetworkSavedData.save` of the world, as the port saves the networks.

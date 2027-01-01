@@ -12,6 +12,7 @@
 mod ahead;
 mod arrival;
 mod assembly;
+mod awaited;
 mod carriage;
 mod collision;
 mod conductor;
@@ -40,6 +41,7 @@ mod train;
 pub use ahead::*;
 pub use arrival::*;
 pub use assembly::*;
+pub use awaited::*;
 pub use carriage::*;
 pub use collision::*;
 pub use conductor::*;

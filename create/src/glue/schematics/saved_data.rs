@@ -644,6 +644,13 @@ pub(in crate::glue) fn javas_networks(host: &dyn Host, data: &Compound) -> Optio
     }
 }
 
+/// A postbox's buffer in Create for Java's railway file, as the port saves one.
+pub(in crate::glue) fn javas_buffer(host: &dyn Host, buffer: &Tag) -> Tag {
+    let up = |item, old| java_item(host, item, old);
+    let buffer = super::body::to_engine(buffer);
+    super::body::to_game(&create_engine::java_contents::offline_buffer(&buffer, &up))
+}
+
 /// Whether [`from_java`] reads more in `tag` than [`settings_from_java`], or stacks to bring up to
 /// this game's.
 pub(in crate::glue) fn holds_javas(block: Block, tag: &Compound) -> bool {
@@ -697,6 +704,10 @@ pub(super) fn shown(
         changed(printed_keys(block), &mut data, |own| turn(block, own, by));
     } else if matches!(block, Block::CopycatPanel | Block::CopycatStep) {
         adopt_material(host, (mirror, rotation), &mut data, |_, _| true);
+    } else if block == Block::Track {
+        turn_curves([0; 3], (mirror, rotation), &mut data);
+    } else if tracks::PRINTED_PICK == *printed_keys(block) {
+        turn_pick(Turn { mirror, rotation }, &mut data);
     }
     let Tag::Compound(mut own) = super::body::to_game(&data) else {
         return Compound::new();
@@ -704,6 +715,11 @@ pub(super) fn shown(
     if let Some(Tag::Compound(bracket)) = own.get(&BRACKET.into()) {
         let shown = shown_bracket(bracket);
         own.insert(crate::glue::decor::BRACKET.into(), shown);
+    }
+    if block == Block::Track
+        && let Some(curves) = own.remove(&CONNECTIONS.into())
+    {
+        own.insert(tracks::CURVES.into(), curves);
     }
     if matches!(block, Block::CopycatPanel | Block::CopycatStep) {
         let material = match own.get(&COPYCAT_MATERIAL.into()) {
@@ -1983,6 +1999,32 @@ mod tests {
                 }),
                 Some(clean)
             );
+        }
+    }
+
+    #[test]
+    fn a_ghost_s_pick_is_turned_with_it() {
+        use crate::glue::trains::test_server::TestServer;
+        let (s, _world) = TestServer::with_create(&[], &[]);
+        let host: &dyn crate::platform::ClientHost = &s;
+        let level = host.level(host.dimension()).unwrap();
+        let pick = Compound::from([
+            (tracks::TARGET_TRACK.into(), Tag::IntArray(vec![0, 0, -3])),
+            (tracks::TARGET_DIRECTION.into(), Tag::Byte(1)),
+        ]);
+        let at = |block, turn| {
+            let data = super::super::body::to_engine(&Tag::Compound(pick.clone()));
+            let own = shown(&s, level, block, turn, data);
+            tracks::data_target([0; 3], &own).unwrap().track
+        };
+        for block in [
+            Block::TrackStation,
+            Block::TrackSignal,
+            Block::TrackObserver,
+        ] {
+            let quarter = (Mirror::None, Rotation::Clockwise90);
+            assert_eq!(at(block, quarter), [3, 0, 0]);
+            assert_eq!(at(block, (Mirror::LeftRight, Rotation::None)), [0, 0, 3]);
         }
     }
 }

@@ -537,6 +537,12 @@ API, and remove it once the API has it and the port uses it.
   water wheel), in the instanced route and the baked one; the same blocks in the world have their holes. A schematic's
   ghost draws such states face by face instead. To ask for: the cut-out layer for those faces, as the chunk mesher picks
   it. Asked in sunrise-org/sunrise#8796.
+- **Whether a section being meshed has a block, on a client**: `ChunkRef::sections_with_block` answers None on a client's
+  level, and `SectionGeometryContext` and its `BlockAndTintGetter` have no palette to ask. The brackets of girders are section
+  geometry, so every meshed section is walked block by block for a girder, about 65 µs each on the mesher's threads, most of
+  them without one. Create does it as each girder is meshed
+  ([`ConnectedGirderModel.java`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/decoration/girder/ConnectedGirderModel.java)).
+  To ask for: whether the section's palette may have one of some blocks, from the geometry hook. sunrise-org/sunrise#9030.
 
 ## Blocks and world
 

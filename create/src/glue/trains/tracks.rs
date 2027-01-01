@@ -1274,6 +1274,7 @@ pub fn sync(lv: &mut ServerLevel<'_>) {
         set_curves(lv, pos);
     }
     write_turned(lv);
+    super::javas::settle(lv);
     if LOADED.with_borrow(Vec::is_empty) {
         return;
     }
@@ -1283,6 +1284,7 @@ pub fn sync(lv: &mut ServerLevel<'_>) {
         *l = rest;
         here.into_iter().map(|e| e.1).collect()
     });
+    let mut migrated = Vec::new();
     for pos in loaded {
         let state = lv.block(pos);
         match with_world(|w| w.table.get(state).map(|(b, _)| b)).flatten() {
@@ -1301,6 +1303,12 @@ pub fn sync(lv: &mut ServerLevel<'_>) {
                 if block == Block::TrackObserver {
                     with_world(|w| w.railway.show_observer(place));
                 }
+                if block == Block::TrackStation
+                    && let Some(data) = &data
+                    && super::javas::migrated(lv, pos, data)
+                {
+                    migrated.push(pos);
+                }
                 if block != Block::TrackSignal {
                     continue;
                 }
@@ -1312,6 +1320,7 @@ pub fn sync(lv: &mut ServerLevel<'_>) {
             _ => {}
         }
     }
+    super::javas::forget_migrated(lv, &migrated);
 }
 
 /// `TrackBlockEntity.validateConnections` for the curves with an end in column `chunk` of `lv`, as
@@ -3039,6 +3048,13 @@ pub(super) fn draw_light(host: &dyn ClientHost, event: &mut crate::glue::Submit<
         return true;
     }
     false
+}
+
+/// The light of a signal no server tells of: `indicator_off`.
+pub(super) fn draw_dark_light(host: &dyn ClientHost, event: &mut crate::glue::Submit<'_>) {
+    if let Some(b) = partial_state(host, "part_signal_indicator_off", "up") {
+        event.draw.block(b);
+    }
 }
 
 /// The state of partial model `name` facing `facing`.

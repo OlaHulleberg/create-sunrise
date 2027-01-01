@@ -9,10 +9,9 @@ use crate::network::Place;
 /// (`tickPoints` both times), so an observer stays lit 3 ticks after the last one leaves.
 pub const OBSERVER_KEEP_ALIVE: i32 = 8;
 
-/// A track observer (`TrackObserver` with its block): whether its filter holds anything (trains
-/// carry no cargo in this port, so a filtered one sees none: `tickOccupiedObservers` finds no
-/// item or fluid passing), its `activated` count, the train it last saw (`currentTrain`), and
-/// whether its block is lit (`powered`).
+/// A track observer (`TrackObserver` with its block): whether its filter holds anything (it then
+/// sees only trains with cargo that passes: [`Railway::observers_asking`]), its `activated` count,
+/// the train it last saw (`currentTrain`), and whether its block is lit (`powered`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ObserverBlock {
     pub filtered: bool,
@@ -87,6 +86,19 @@ impl Railway {
         }
     }
 
+    /// The trains over an observer whose filter holds something, with their carriages: it sees one
+    /// only if something in its cargo passes (`tickOccupiedObservers`).
+    pub fn observers_asking(&self) -> Vec<(u32, usize, Place)> {
+        let running = |t: &&TrainOnTrack| t.train.bound && !t.train.crashed;
+        let mut asking = Vec::new();
+        for t in self.trains.iter().filter(running) {
+            let over = self.occupied.get(&t.id).into_iter().flatten();
+            let filtered = over.filter(|p| self.observers.get(p).is_some_and(|o| o.filtered));
+            asking.extend(filtered.map(|p| (t.id, t.cars.len(), *p)));
+        }
+        asking
+    }
+
     /// `tickOccupiedObservers`: each train keeps the observers and addon edge points it stands
     /// over alive, but for one off the track or crashed (`graph` null).
     pub(super) fn keep_observers_alive(&mut self) {
@@ -101,7 +113,7 @@ impl Railway {
             };
             for p in &over {
                 if let Some(o) = self.observers.get_mut(p) {
-                    if !o.filtered {
+                    if !o.filtered || self.observers_passed.contains(&(t.id, *p)) {
                         o.activated = OBSERVER_KEEP_ALIVE;
                         o.train = Some(t.id);
                     }
@@ -183,6 +195,27 @@ mod tests {
         r.trains.clear();
         r.tick(&mut events);
         assert!(r.idle(std::iter::once((0, &Curves::default()))));
+    }
+
+    #[test]
+    fn a_filtered_observer_sees_a_train_whose_cargo_passes() {
+        let mut r = straight(60);
+        let filtered = at([20, 64, 1]);
+        r.add_observer(filtered, false);
+        r.add_observer(at([21, 64, 1]), false);
+        r.set_observer_filtered(filtered, true);
+        r.ensure(std::iter::empty());
+        assemble(&mut r, &[[22, 64, 0], [18, 64, 0]], [1.0, 0.0, 0.0]);
+        r.occupy_observers(|_| true);
+        let id = r.trains[0].id;
+        assert_eq!(r.observers_asking(), [(id, 2, filtered)]);
+        r.keep_observers_alive();
+        assert_eq!(r.observers[&filtered].train, None);
+        r.observers_passed.insert((id, filtered));
+        r.keep_observers_alive();
+        assert_eq!(r.observers[&filtered].train, Some(id));
+        r.trains[0].train.crashed = true;
+        assert_eq!(r.observers_asking(), []);
     }
 
     #[test]

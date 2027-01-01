@@ -2,6 +2,7 @@
 //! from them, its trains and the tick that runs them.
 
 use super::assembly::AssemblyLength;
+use super::awaited::AwaitedStation;
 use super::collision::Crash;
 use super::motion::Event;
 use super::navigation::Nav;
@@ -14,7 +15,7 @@ use crate::network::{Laid, Network, Place, SignalType, dot};
 use crate::schedule::{Inputs, Known, KnownStation, Order, Schedule, station_matches};
 use crate::track::{TrackShape, TrackType};
 use crate::track_curves::Curves;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 /// GlobalStation's name until one is given.
@@ -43,6 +44,10 @@ pub struct Railway {
     /// (`TrackBlockEntity.remove`).
     pub partners_gone: Vec<Place>,
     pub stations: HashMap<Place, String>,
+    /// What Create for Java's railway file told of stations that have yet to take it.
+    pub awaited: HashMap<Place, AwaitedStation>,
+    /// The parts of Create for Java's railway file that were read, by name.
+    pub javas_read: BTreeSet<String>,
     pub signals: HashMap<Place, SignalBlock>,
     /// What each station, signal and track observer picked with its item
     /// (`TrackTargetingBehaviour`), as its block entity keeps it; one with none binds to the
@@ -102,6 +107,9 @@ pub struct Railway {
     pub observers: HashMap<Place, ObserverBlock>,
     pub(super) occupied: HashMap<u32, Vec<Place>>,
     pub observer_changes: Vec<(Place, bool)>,
+    /// The trains over a filtered observer whose cargo its filter lets through, as the glue looked
+    /// before the tick ([`Railway::observers_asking`]).
+    pub observers_passed: HashSet<(u32, Place)>,
     /// Addon edge points (`create::api::trains::points`) as the world has them (loaded or not, as
     /// the save keeps them), with the cost each charges; their picks are in `targets`. Each binds
     /// as a track observer when the graph is built.
@@ -179,8 +187,10 @@ impl Railway {
     }
 
     pub fn add_station(&mut self, pos: Place) {
-        if let std::collections::hash_map::Entry::Vacant(e) = self.stations.entry(pos) {
-            e.insert(DEFAULT_STATION_NAME.to_owned());
+        if !self.stations.contains_key(&pos) {
+            let name = self.awaited_name(pos);
+            let name = name.unwrap_or_else(|| DEFAULT_STATION_NAME.to_owned());
+            self.stations.insert(pos, name);
             self.dirty = true;
         }
     }
@@ -206,6 +216,7 @@ impl Railway {
             self.dropped_schedules.push((pos, s));
         }
         let station = self.stations.remove(&pos);
+        self.awaited.remove(&pos);
         if let Some(name) = &station {
             self.removed_stations.push(pos);
             self.station_gone(pos, name);

@@ -599,6 +599,8 @@ pub(crate) struct Drawn {
     render: Option<(super::addon::Renderer, String)>,
     /// Its faces joined to its neighbours' (`joined`), by the resource load they are of.
     pub(super) joined: std::cell::RefCell<Option<(u32, super::joined::Faces)>>,
+    /// The brackets on it, a girder, worked out with them.
+    pub(super) brackets: std::cell::RefCell<Vec<crate::platform::ModelRef>>,
 }
 
 impl Drawn {
@@ -620,17 +622,20 @@ impl Drawn {
             parts: Vec::new(),
             render: None,
             joined: std::cell::RefCell::default(),
+            brackets: std::cell::RefCell::default(),
         };
         let Some((block, info)) = create else {
             return drawn;
         };
         let whole = whole_model(block);
+        // A flywheel's model is its wheel alone (`FlywheelRenderer`).
+        let has_parts = !whole || block == Block::Flywheel;
         for d in parts_at_rest(state, at, block, &info) {
             if d.model == Model::Own {
                 if (whole || block == Block::LargeCogwheel) && d.phase != 0.0 {
                     drawn.own.get_or_insert((d.axis, d.phase));
                 }
-            } else if !whole
+            } else if has_parts
                 && let Some((key, prop)) = super::super::kinetics::part_model(block, d.model)
                 && let Some(part) = match prop {
                     Some(p) => state_of(host, key, &[p]),
@@ -1476,6 +1481,7 @@ pub(crate) fn draw_blocks(
                 super::joined::draw(draw, b);
             }
         }
+        super::joined::draw_brackets(draw, b);
         if let Some((block, info)) = create {
             let actor = actors.filter(|f| f.draws(block));
             draw_parts(draw, b, block, actor.is_some());
@@ -1522,6 +1528,7 @@ pub(crate) fn draw_blocks(
 /// Whether the others hide `b` whole and nothing on it is drawn besides its faces.
 fn draws_nothing(b: &Drawn) -> bool {
     super::joined::hidden(b)
+        && b.brackets.borrow().is_empty()
         && b.parts.is_empty()
         && b.entity.is_none()
         && b.render.is_none()
@@ -1626,6 +1633,9 @@ impl Stands {
     }
 }
 
+/// What a schematic's ghost goes by among the structures drawn: no anchor is there.
+pub(crate) const GHOST: [i32; 3] = [i32::MIN, i32::MAX, i32::MIN];
+
 /// Whether `b` is a burner holding a blaze, which moves in each frame.
 fn blaze(b: &Drawn) -> bool {
     matches!(b.create, Some((Block::BlazeBurner, info))
@@ -1672,6 +1682,12 @@ fn draw_burner(
         .is_some_and(|e| e.contains_key(&basin::GOGGLES_KEY.into()));
     let hash = (local[0] * 31 + local[1]) * 31 + local[2];
     let heat = info.heat.unwrap_or(create_engine::fan::Heat::None);
+    // A ghost's is the block entity's renderer's.
+    let heat = if key == GHOST {
+        heat
+    } else {
+        heat.max(create_engine::fan::Heat::Fading)
+    };
     burner_draw::draw_moving(draw, heat, angle, goggles, conductor, hash);
     true
 }
@@ -5798,6 +5814,53 @@ mod carried_draw_tests {
                     SHOWN.with_borrow_mut(|m| m.insert([0, 70, 0], shown));
                     record_away(&mut s);
                     assert_eq!(TOLD.take(), [[0.25, 0.0, 0.0]]);
+                });
+            },
+        );
+    }
+
+    /// `FlywheelRenderer`: a flywheel's shaft goes along with its wheel.
+    #[test]
+    fn a_carried_flywheel_has_its_shaft() {
+        isolated_assembly(
+            "glue::contraptions::draw::carried_draw_tests::a_carried_flywheel_has_its_shaft",
+            || {
+                let wheel = "create:flywheel[axis=y]";
+                let shaft = "create:shaft[axis=y,waterlogged=false]";
+                let (s, world) = TestServer::with_create(&[(wheel, 0), (shaft, 0)], &[]);
+                with_test_world(world, || {
+                    let state = s.state(wheel);
+                    let create = super::super::super::client_state(&s, state);
+                    let b = Drawn::new(&s, [0.0; 3], state, None, create, &[]);
+                    let parts: Vec<_> = b.parts.iter().map(|p| p.3).collect();
+                    assert_eq!(parts, [s.state(shaft)]);
+                });
+            },
+        );
+    }
+
+    /// A ghost's burner is as the block's own renderer has it; one on a structure at least fades.
+    #[test]
+    fn a_ghost_s_burner_may_smoulder() {
+        isolated_assembly(
+            "glue::contraptions::draw::carried_draw_tests::a_ghost_s_burner_may_smoulder",
+            || {
+                let heats: states::tests::Props =
+                    &[("blaze", &["smouldering"]), ("facing", &["north"])];
+                let mut all = states::tests::every_state("create:blaze_burner", heats, &[]);
+                for part in ["inert", "idle", "rods_small", "rods_large"] {
+                    let name = format!("create:part_blaze_{part}").leak();
+                    let up: states::tests::Props = &[("facing", &["up"])];
+                    all.extend(states::tests::every_state(name, up, &[]));
+                }
+                let (s, world) = TestServer::with_create(&all, &[]);
+                with_test_world(world, || {
+                    // The burner itself, its head and, on a fading one, two rings of rods.
+                    let models = |key| {
+                        let (lines, _) = drawn_as(&s, key, &[(all[0].0, [0; 3])], Vec::new(), 0);
+                        lines.iter().filter(|l| *l == "other").count()
+                    };
+                    assert_eq!((models(GHOST), models([0; 3])), (2, 4));
                 });
             },
         );

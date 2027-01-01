@@ -730,7 +730,7 @@ impl Subsystem for Decor {
 
 pub(crate) use brackets::{BracketTaken, add_bracket, is_bracket_item, is_registered_bracket};
 pub(in crate::glue) use carried::{stage_clipboard, unlanded_clipboard};
-pub(crate) use girder_brackets::Finder as GirderFinder;
+pub(crate) use girder_brackets::{Finder as GirderFinder, Riding as RidingGirders};
 pub(crate) use girders::add_family as add_girder_family;
 pub(crate) use hatch::FILTER as HATCH_FILTER;
 

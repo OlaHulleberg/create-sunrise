@@ -104,8 +104,8 @@ use create_engine::schematicannon::{
 use create_engine::structure_log::Taken;
 use saved_data::Access;
 pub(in crate::glue) use saved_data::{
-    carried, entity_from_java, from_java, holds_javas, javas_networks, settings_from_java,
-    stack_from_java, state_from_java,
+    carried, entity_from_java, from_java, holds_javas, javas_buffer, javas_networks,
+    settings_from_java, stack_from_java, state_from_java,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
