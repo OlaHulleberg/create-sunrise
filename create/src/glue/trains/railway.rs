@@ -421,6 +421,7 @@ impl Subsystem for Trains {
     fn idle_tick(&self, lv: &mut ServerLevel<'_>) {
         super::changes::idle_tick(lv);
         super::left_over::tick(lv);
+        super::trades::tick(lv);
         run_trains(lv);
         riding::idle_tick(lv);
     }

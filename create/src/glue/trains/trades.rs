@@ -12,7 +12,7 @@ use crate::glue::world::{level_id, level_index, with_world};
 use crate::platform::{Compound, Host, ItemResource, ItemStack, PlayerRef, ServerHost, Tag};
 use create_engine::kept::column;
 use create_engine::tank::Fluid;
-use create_engine::trade_log::{File, Owed, Trade, TradeLog};
+use create_engine::trade_log::{File, Owed, Trade, TradeLog, UNKNOWN};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
@@ -34,6 +34,7 @@ const ITEM: &str = "item";
 const FLUID: &str = "fluid";
 const SCHEDULE: &str = "schedule";
 const COUNT: &str = "count";
+const HELD: &str = "held";
 
 #[derive(Clone, PartialEq)]
 pub(crate) enum Good {
@@ -160,6 +161,40 @@ pub(crate) fn mail_written(waiting: impl IntoIterator<Item = (usize, [i32; 3])>)
     }
 }
 
+/// How much of `good` `player` has in their inventory.
+fn holds(host: &dyn Host, player: PlayerRef, good: &Good) -> i64 {
+    let Good::Item(one) = good else {
+        return UNKNOWN;
+    };
+    let Some(resource) = ItemStack::from_nbt(host, one).map(|s| ItemResource::of(&s)) else {
+        return UNKNOWN;
+    };
+    let count = player.with_inventory(host, |view| {
+        let stacks = view.iter().filter_map(|(_, held)| held.project());
+        let same = stacks.filter(|s| resource.matches(s));
+        same.map(|s| i64::from(s.count())).sum()
+    });
+    count.unwrap_or(UNKNOWN)
+}
+
+/// What players still have of what the train they traded with has without it, or is to have as the
+/// railway's file is `written`, goes in the log. Whether that changed.
+pub(super) fn look(host: &dyn ServerHost, written: bool) -> bool {
+    with(|l| {
+        l.look(written, |player, good| {
+            host.player(player)
+                .map_or(UNKNOWN, |p| holds(host, p, good))
+        })
+    })
+}
+
+/// The log on disk says so before a column with what they put down can.
+pub(super) fn tick(lv: &ServerLevel<'_>) {
+    if lv.dim == 0 && !is_empty() && look(&*lv.host, false) {
+        log::file();
+    }
+}
+
 /// The railway's file was written.
 pub(super) fn railway_written() {
     with(TradeLog::railway_written);
@@ -212,7 +247,10 @@ pub(crate) fn player_joined(host: &mut dyn ServerHost, player: PlayerRef) {
         _ => 0,
     };
     kept::known(name);
-    with(|l| l.on_disk(file, name));
+    with(|l| {
+        l.player_came(uuid, name, |good| holds(&*host, player, good));
+        l.on_disk(file, name);
+    });
     if let Some(mut lv) = ServerLevel::new(host, "minecraft:overworld") {
         settle(&mut lv);
     }
@@ -467,6 +505,9 @@ pub(crate) fn to_nbt() -> Tag {
         if !players.is_empty() {
             c.insert(WITH.into(), Tag::List(players));
         }
+        if !t.held.is_empty() {
+            c.insert(HELD.into(), Tag::LongArray(t.held.clone()));
+        }
         if let Some(aboard) = t.aboard.filter(|_| !t.unsure) {
             c.insert(ABOARD.into(), Tag::Byte(aboard.into()));
         }
@@ -506,6 +547,9 @@ fn from_nbt(tag: &Tag) -> Option<Trade<Good>> {
         files.extend(players.iter().filter_map(uuid_from_nbt).map(File::Player));
     }
     let mut trade = Trade::new(*id, on, at, files, goods);
+    if let Some(Tag::LongArray(held)) = c.get(&HELD.into()) {
+        trade.held.clone_from(held);
+    }
     if let Some(Tag::Byte(aboard)) = c.get(&ABOARD.into()) {
         trade.aboard = Some(*aboard != 0);
     }

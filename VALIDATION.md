@@ -53,8 +53,12 @@ side to another's just before the crash (see [API_GAPS.md](API_GAPS.md); the tes
 After the merge with #1664 to #1666 played again, both modes: 8 kills, 20 of the random rounds, the cut `railway.nbt` and three kills in the opening, nothing off; after #1667 two kills a mode, nothing off. The rest
 was played before those merges.
 
-Tests: `engine/src/trade_log.rs` (6), `glue/trains/trades_tests.rs` (2) and `station_ports::tests::mail_is_there_once_whenever_the_game_dies`; each fails without what it
-guards.
+Played again in review with other scripts, both modes: 60 rounds with crashes at random moments (two trains at four addressed postboxes, hoppers at interfaces, hands in every chest,
+packages in packages, chunks unloaded, kills during a save and in the opening): nothing off; main 25 in single player and 26 on a server. Found there and mended: 64 items taken out of a train by
+hand and put into a chest beside it were there twice, and 64 the other way were gone, if another train was assembled before the kill (right on main); now 64 both ways. "Mail into a postbox"
+above was not delivered in the first script, its packages had another address; in review's it was, and was right. 10 busy trains and 50 of 200 blocks cost a tick what they do on main.
+
+Tests: `engine/src/trade_log.rs`, `glue/trains/trades_tests.rs` and `station_ports::tests::mail_is_there_once_whenever_the_game_dies`. Most calls that tell the log of a trade have no test (#1638).
 
 ## Small finds: what is left of a Create for Java world, a broken station, the wand and tanks (branch `fix/small-finds-4`, #1493, #1651, #1638, #1571), in game on Dev `814d486`
 

@@ -157,6 +157,9 @@ fn what_a_train_traded_is_there_once_whenever_the_game_dies() {
                     let good = Good::item(&*s, &ItemResource::of(&one)).unwrap();
                     if by_hand {
                         trades::by_hand(car(), &[PLAYER], good, -n);
+                        let held = now.player;
+                        holds(s, held);
+                        trades::tick(&s.level());
                     } else {
                         trades::through(0, car(), AT, good, -n);
                         persist::publish(&mut s.level());
@@ -195,6 +198,7 @@ fn what_a_train_traded_is_there_once_whenever_the_game_dies() {
                     now = disk.clone();
                     let host = player(s);
                     put_data(s, host, own.clone());
+                    holds(s, now.player);
                     trades::player_joined(s, host);
                     // What a player put in and the column got, and only that one was written, is
                     // in both: the train can't have less than nothing.
@@ -246,6 +250,50 @@ fn a_railway_s_file_put_back_later_has_what_it_had() {
             load(Some(s.stack(GOODS, ALL as u32)));
             railway_data::mark_unsaved();
             assert!(railway_data::flush(&mut s.level()));
+        }
+    });
+}
+
+/// The player has `count` of it.
+fn holds(s: &mut TestServer, count: i64) {
+    use crate::platform::prelude::*;
+    let stack = (count > 0).then(|| s.stack(GOODS, count as u32));
+    let player = s.player(PLAYER).unwrap();
+    player.set_inventory_slot(s, 3, stack).unwrap();
+}
+
+/// A player takes all out of a train, or puts all in, the railway's file is written, and the game
+/// dies before theirs is: the train is what it was only as far as they had it from there.
+#[test]
+fn what_a_player_put_into_a_chest_isn_t_given_back() {
+    let test = "glue::trains::trades_tests::what_a_player_put_into_a_chest_isn_t_given_back";
+    run(test, |s| {
+        s.join(PLAYER);
+        let good = Good::item(&*s, &ItemResource::of(&s.stack(GOODS, 1))).unwrap();
+        // What the train got, what they had by their file, then, and as the game died.
+        for (got, had, then, last, left) in [
+            (-ALL, 0, ALL, ALL, ALL),
+            (-ALL, 0, ALL, 0, 0),
+            (-ALL, 0, 0, 0, 0),
+            (ALL, ALL, 0, 0, 0),
+            (ALL, 0, 0, 0, ALL),
+        ] {
+            let now = (got > 0).then(|| s.stack(GOODS, ALL as u32));
+            load(now);
+            trades::by_hand(car(), &[PLAYER], good.clone(), got);
+            holds(s, then);
+            railway_data::mark_unsaved();
+            assert!(railway_data::flush(&mut s.level()));
+            holds(s, last);
+            trades::tick(&s.level());
+            let column = write(s);
+            dies(s, &column);
+            turn(s);
+            holds(s, had);
+            use crate::platform::prelude::*;
+            let player = s.player(PLAYER).unwrap();
+            trades::player_joined(s, player);
+            assert_eq!(aboard(), left, "{got} {had} {then} {last}");
         }
     });
 }

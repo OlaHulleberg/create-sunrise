@@ -200,6 +200,7 @@ fn write(lv: &mut ServerLevel<'_>, fresh: bool) -> bool {
     super::station_map::to_nbt(&mut data);
     changes::unnamed_to_nbt(&mut data);
     left_over::to_nbt(&mut data);
+    trades::look(&*lv.host, true);
     trades::to_railway(&mut data);
     let with_log = structures::to_railway(&mut data);
     let raw = encode(lv, &trains, data, fresh);

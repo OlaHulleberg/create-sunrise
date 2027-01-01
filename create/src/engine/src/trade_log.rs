@@ -34,6 +34,9 @@ pub struct Trade<T> {
     pub files: Vec<File>,
     /// What the train got of each, or gave where that is below 0.
     pub goods: Vec<(T, i64)>,
+    /// How much of each the player it was with held as the railway's file got it, or later; none
+    /// if not looked at, [`UNKNOWN`] of what can't be told.
+    pub held: Vec<i64>,
     /// Read back, and the other files not all looked at: whether the train on disk has it.
     pub aboard: Option<bool>,
     /// Read back, and what `aboard` says waits for the railway's file.
@@ -61,6 +64,7 @@ impl<T> Trade<T> {
             at,
             files,
             goods,
+            held: Vec::new(),
             aboard: None,
             unsure: false,
             there: false,
@@ -70,11 +74,22 @@ impl<T> Trade<T> {
         }
     }
 
+    /// The one player it was with.
+    fn player(&self) -> Option<u128> {
+        match self.files[..] {
+            [File::Player(player)] => Some(player),
+            _ => None,
+        }
+    }
+
     /// No file names it: more can be told as the same trade.
     fn is_open(&self) -> bool {
         self.aboard.is_none() && !self.in_railway && !self.in_file
     }
 }
+
+/// What a player has of something isn't known.
+pub const UNKNOWN: i64 = -1;
 
 /// What a train is to get, or to lose where it is below 0, for the files to fit together.
 #[derive(Clone, Debug, PartialEq)]
@@ -133,6 +148,7 @@ impl<T: PartialEq> TradeLog<T> {
             for (good, count) in trade.goods {
                 add(&mut t.goods, good, count);
             }
+            t.held.clear();
             return t.id;
         }
         self.last = self.last.max(trade.id);
@@ -149,6 +165,80 @@ impl<T: PartialEq> TradeLog<T> {
     pub fn railway_written(&mut self) {
         for t in &mut self.trades {
             t.in_railway |= t.aboard.is_none();
+        }
+    }
+
+    /// `holds` tells what a player has of what they traded, for the trades the railway's file has
+    /// and their own lacks, and as it is about to be `written` all theirs lacks. What they put
+    /// down since isn't theirs to lose as the game dies. Whether that changed.
+    pub fn look(&mut self, written: bool, mut holds: impl FnMut(u128, &T) -> i64) -> bool {
+        let has = |t: &Trade<T>| t.in_railway || written;
+        let mut looked = Vec::new();
+        for (i, t) in self.trades.iter().enumerate() {
+            let Some(player) = t.player() else { continue };
+            if t.aboard.is_some() || t.in_file || !has(t) {
+                continue;
+            }
+            // What they traded since is undone with the railway's file as it is.
+            let since = |good: &T| -> i64 {
+                let later = self.trades.iter().filter(|t| t.player() == Some(player));
+                let later = later.filter(|t| t.aboard.is_none() && !has(t));
+                let same = later.flat_map(|t| &t.goods).filter(|g| g.0 == *good);
+                same.map(|g| g.1).sum()
+            };
+            let held = |good: &T| match holds(player, good) {
+                UNKNOWN => UNKNOWN,
+                now => (now + since(good)).max(0),
+            };
+            looked.push((
+                i,
+                t.goods.iter().map(|g| &g.0).map(held).collect::<Vec<_>>(),
+            ));
+        }
+        let mut changed = false;
+        for (i, held) in looked {
+            changed |= held != self.trades[i].held;
+            self.trades[i].held = held;
+        }
+        self.unfiled |= changed;
+        changed
+    }
+
+    /// `player` came with a file that names trade `name`, and `has` tells what they have by it. A
+    /// trade it lacks and the train has is undone only as far as they lost by that, or got twice.
+    pub fn player_came(&mut self, player: u128, name: i64, mut has: impl FnMut(&T) -> i64)
+    where
+        T: Clone,
+    {
+        let theirs = |t: &Trade<T>| {
+            let undone = t.id > name && (t.unsure || t.aboard == Some(true));
+            undone && t.player() == Some(player) && t.held.len() == t.goods.len()
+        };
+        let mut all: Vec<(T, i64, i64)> = Vec::new();
+        for t in self.trades.iter().filter(|t| theirs(t)) {
+            for ((good, count), held) in t.goods.iter().zip(&t.held) {
+                match all.iter_mut().find(|a| a.0 == *good) {
+                    Some(a) => (a.1, a.2) = (a.1 + count, *held),
+                    None => all.push((good.clone(), *count, *held)),
+                }
+            }
+        }
+        for (good, net, held) in all {
+            let had = has(&good);
+            if held == UNKNOWN || had == UNKNOWN {
+                continue;
+            }
+            // What they lost: the train gave it them, or it is with both where that is below 0.
+            let lost = (held - had) * -net.signum();
+            let mut done = net.abs() - lost.clamp(0, net.abs());
+            for t in self.trades.iter_mut().filter(|t| theirs(t)) {
+                let same = |g: &&mut (T, i64)| g.0 == good && g.1.signum() == net.signum();
+                for g in t.goods.iter_mut().filter(same) {
+                    let n = g.1.abs().min(done);
+                    g.1 -= n * net.signum();
+                    done -= n;
+                }
+            }
         }
     }
 
@@ -376,6 +466,42 @@ mod tests {
         log.on_disk(PLAYER, 0);
         let owed = log.settle();
         assert_eq!(owed.iter().map(|o| o.count).collect::<Vec<_>>(), [24]);
+    }
+
+    /// The railway's file has what a player traded and theirs not: they kept it, put it into a
+    /// chest, or had it from one.
+    #[test]
+    fn a_player_s_trade_is_undone_as_far_as_they_had_it() {
+        const PLAYER: File = File::Player(9);
+        // What the train got, what the player had by their file and then, and what it is to get.
+        for (got, had, held, owed) in [
+            (-64, 0, 64, 64),
+            (-64, 0, 0, 0),
+            (-64, 10, 30, 20),
+            (-64, 100, 0, 0),
+            (64, 64, 0, -64),
+            (64, 0, 0, 0),
+            (64, 64, 64, 0),
+            (64, 10, 0, -10),
+            (64, UNKNOWN, 0, -64),
+            (-64, 0, UNKNOWN, 64),
+        ] {
+            let mut log = TradeLog::default();
+            log.traded(trade(5, &[PLAYER], got));
+            assert!(!log.look(false, |_, _| 7), "the railway's file lacks it");
+            log.look(true, |_, _| 7);
+            log.railway_written();
+            log.filed();
+            log.look(false, |_, _| held);
+            assert!(log.is_unfiled());
+            let mut next = TradeLog::default();
+            next.read(log.trades()[0].clone());
+            next.railway_read(5);
+            next.player_came(9, 0, |_| had);
+            next.on_disk(PLAYER, 0);
+            let sum: i64 = next.settle().iter().map(|o| o.count).sum();
+            assert_eq!(sum, owed, "got {got}, had {had}, held {held}");
+        }
     }
 
     #[test]
