@@ -64,6 +64,8 @@ struct Kept {
     open: bool,
     opened: Option<i64>,
     closed: Option<i64>,
+    /// The tick its mouth is shut again after it was closed.
+    shut: Option<i64>,
 }
 
 thread_local! {
@@ -140,6 +142,13 @@ fn manual_open(opened: Option<i64>, closed: Option<i64>, now: f32) -> f32 {
     }
 }
 
+/// How many ticks a mouth opened at `opened` and let go at `now` takes to shut.
+fn shutting(opened: Option<i64>, now: i64) -> i64 {
+    (1..3)
+        .find(|t| manual_open(opened, Some(now), (now + t) as f32) <= 0.0)
+        .unwrap_or(3)
+}
+
 /// Each frogport's state to its block entity's data, when it changed; an animation starting
 /// brings the tick it started.
 pub(super) fn sync(lv: &mut ServerLevel<'_>) {
@@ -147,6 +156,7 @@ pub(super) fn sync(lv: &mut ServerLevel<'_>) {
     let now = lv.game_time();
     let host: &dyn crate::platform::Host = &*lv.host;
     let mut rattling = Vec::new();
+    let mut shut = Vec::new();
     let shown: Vec<([i32; 3], Shown)> = with(dim, |pk| {
         pk.ports
             .iter()
@@ -163,8 +173,13 @@ pub(super) fn sync(lv: &mut ServerLevel<'_>) {
                     }
                     if kept.viewed && !kept.open {
                         kept.opened = Some(now);
+                        kept.shut = None;
                     } else if kept.open && !kept.viewed {
                         kept.closed = Some(now);
+                        kept.shut = Some(now + shutting(kept.opened, now));
+                    }
+                    if kept.shut.take_if(|t| *t <= now).is_some() {
+                        shut.push(*pos);
                     }
                     kept.open = kept.viewed;
                     (kept.anticipated, kept.opened, kept.closed)
@@ -220,6 +235,11 @@ pub(super) fn sync(lv: &mut ServerLevel<'_>) {
             .level
             .play_sound(&mut *lv.host, chain, at, blocks, 0.25, 1.2, None);
     }
+    for pos in shut {
+        // `sounds.close`.
+        let pitch = 1.25 + random(lv, pos) * 0.25;
+        play(lv, pos, "create:frogport_close", 1.0, pitch);
+    }
     for (pos, s) in shown {
         let before = SENT.with_borrow(|m| m.get(&(dim, pos)).cloned());
         if before.as_ref() == Some(&s) {
@@ -231,19 +251,6 @@ pub(super) fn sync(lv: &mut ServerLevel<'_>) {
         };
         if started {
             sounds_on_start(lv, pos, &s);
-        }
-        if before.is_some()
-            && s.closed.is_some()
-            && before.as_ref().is_some_and(|b| b.closed != s.closed)
-        {
-            // `sounds.close` when the screen's animation has closed again: at once here.
-            play(
-                lv,
-                pos,
-                "create:frogport_close",
-                1.0,
-                1.25 + random(lv, pos) * 0.25,
-            );
         }
         if before.is_some()
             && s.opened.is_some()
@@ -670,4 +677,16 @@ pub(super) fn submit_custom_geometry(
             .with_faded_alpha(0x20)
             .with_exact_light(),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `manualOpenAnimationProgress` falls 0.35 a tick from where it is: `sounds.close` waits for it.
+    #[test]
+    fn a_mouth_shuts_over_as_many_ticks_as_it_opened() {
+        let shut = [1, 2, 3, 40].map(|t| shutting(Some(100), 100 + t));
+        assert_eq!(shut, [1, 2, 3, 3]);
+    }
 }

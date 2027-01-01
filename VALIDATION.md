@@ -9,6 +9,35 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## What machines do each tick, second round (branch `fix/machine-ticks-2`, #906), in game on Dev `814d486`
+
+Main (`aa621811`) and the branch by the same script, in a single player world and on a dedicated server with a joined client; building in creative, playing in survival
+with 20 health and no effects. Where the two modes differ, single player comes first.
+
+| | Main | Branch |
+| --- | --- | --- |
+| An extending piston meets a stone and a chest with five diamonds, bedrock six blocks on | stops with its head at the stone | pushes both up to the bedrock, five diamonds in the chest |
+| Two rope pulleys over one platform, the first one turned, the platform 8 down | 8 blocks of rope under the first, none under the second | 8 and 8; back up none, with the six planks and the chest's diamonds, and nothing dropped |
+| The world closed on the way and opened again | 10 and 0 | 9 and 9; 10 and 10 |
+| One of the two pulleys broken on the way with an iron pickaxe | six planks, one pulley dropped | the same, and the other pulley keeps its rope |
+| An elevator with two pulleys | one cable; a click on the second does nothing | two cables; a click on the second takes it apart, six planks, nothing dropped |
+| An arm puts three gold into a funnel with observers beside it | the observers see nothing | an observer sees it; three gold in the chest in both |
+| A crafter with its exit blocked: ticks from making room to the planks, five times | 1 each time | 17, 10, 8, 6, 2; 12, 8, 6, 3, 1 |
+| A gauge that keeps 10 iron: two taken, three more 1.5 seconds later | a package of two at once, the rest later | one package of five after 3.4 to 4.1 seconds; six ordered for six taken in both |
+| A schematicannon clears 3x3x3 in a pool, set to replace with empty | 26 dry blocks stay | water in all 26; one gold block paid in both |
+
+Held by tests only: a frogport's closing sound, which now comes once the mouth is shut. Not every piece of the fixes has a test; those without one are in #1571.
+
+Four older tests changed with the rules they hold: a crafter that is handed a blocked result is at its lazy tick; the piston that the world stops now meets bedrock, since stone is pushed; the gauge's rule is told the tick; a printed
+gauge's settings have one more number, its timer.
+
+Played again in review, both modes. Two older faults of a restocking gauge were found and mended there: it ordered again after the world was opened, for goods still on their way
+(8 of 8 before, 4 of 4 on main, 0 of 8 now), and it ran short for good when goods came by hopper instead of in a package (8 of 20 kept, now 20). Sixteen pistons at 8 to 256 rpm, through
+kills too, and pulleys broken, closed and killed on the way: nothing doubled or dropped. Gauges over ten minutes: 118 and 164 items ordered for as many taken. A gauge without an address sends
+nothing; one whose promises are cleared asks again once, after 2.2 seconds.
+
+Not played: the sounds by ear, the funnel's flap by eye (the observer saw its state change), other mods' blocks on a piston.
+
 ## What machines do each tick, and the warnings at startup (branch `fix/machine-ticks-1`, #906, #851), in game on Dev `814d486`
 
 Main (`aa621811`) and the branch by the same scripts, in a single player world and on a dedicated server with a joined client, with the same results in both; building

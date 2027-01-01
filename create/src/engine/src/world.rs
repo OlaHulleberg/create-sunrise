@@ -793,13 +793,17 @@ impl Dimension {
     }
 
     /// `LinearActuatorBlockEntity.waitingForSpeedChange` of the piston or rope pulley at `pos`:
-    /// its `tick` returns before it looks at `assembleNextTick`.
+    /// its `tick` returns before it looks at `assembleNextTick`. So does that of a pulley that mirrors
+    /// another (`isPassive`).
     fn waits_for_speed_change(&self, block: Block, pos: [i32; 3]) -> bool {
         match block {
             Block::MechanicalPiston | Block::StickyMechanicalPiston => {
                 self.pistons.get(&pos).is_some_and(|m| m.waiting)
             }
-            Block::RopePulley => self.lifts.pulleys.get(&pos).is_some_and(|p| p.waiting),
+            Block::RopePulley | Block::ElevatorPulley => {
+                let pulley = self.lifts.pulleys.get(&pos);
+                pulley.is_some_and(|p| p.waiting || p.mirrors.is_some())
+            }
             _ => false,
         }
     }
@@ -923,7 +927,9 @@ impl Dimension {
         let turned = crate::bearing::sign_changed(previous, speed);
         if block == Block::RopePulley {
             self.lifts.pulley_checks.push(pos);
-            if let Some(p) = self.lifts.pulleys.get_mut(&pos) {
+            if let Some(p) = self.lifts.pulleys.get_mut(&pos)
+                && p.mirrors.is_none()
+            {
                 p.speed_changed(previous, speed);
                 p.limit = limit;
                 if turned {

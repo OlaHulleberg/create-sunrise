@@ -581,6 +581,8 @@ fn a_crafter_hands_its_result_to_what_refuses_the_side_as_create_s_does() {
                 let c = d.crafters.entry(crafter).or_default();
                 c.phase = Phase::Inserting;
                 c.grid = vec![((0, 0), Stack::plain(COAL, 5))];
+                // Its next tick is a lazy one, which tries again.
+                c.lazy = create_engine::block_entity::SmartBlockEntity::new(0);
                 d.crafting.push(crafter);
             });
             crafter_turn(&mut s.level(), crafter);

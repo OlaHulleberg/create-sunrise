@@ -1336,6 +1336,20 @@ impl CannonWorld for World<'_, '_> {
     fn finish_blueprint(&mut self) {
         self.leave_blank(true);
     }
+    fn wake_water(&mut self, pos: [i32; 3]) {
+        let water = (self.lv.level.fluid_state(&*self.lv.host, pos))
+            .filter(|f| f.is_source() && f.fluid.name(&*self.lv.host) == "minecraft:water");
+        if let Some(f) = water {
+            // `Fluids.WATER.getTickDelay`.
+            let _ = self.lv.level.schedule_fluid_tick(
+                &mut *self.lv.host,
+                pos,
+                f.fluid,
+                5,
+                crate::platform::TickPriority::Normal,
+            );
+        }
+    }
     fn expire_blueprint(&mut self) {
         self.leave_blank(false);
     }
@@ -5522,7 +5536,7 @@ mod hardening_tests {
                     let one = |slot, count| {
                         (
                             Some(Tag::Byte(slot)),
-                            Some(Tag::IntArray(vec![count, 1, 1, -1, 0, 0, 0, 0])),
+                            Some(Tag::IntArray(vec![count, 1, 1, -1, 0, 0, 0, 0, 0])),
                             Some(Tag::IntArray(vec![0, 0, 0, 5])),
                             false,
                         )

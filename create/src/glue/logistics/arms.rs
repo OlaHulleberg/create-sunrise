@@ -1166,8 +1166,12 @@ impl ArmWorld<'_, '_> {
                     let room = items::insert_room(lv, behind, face(f.facing), &stack).unwrap_or(0);
                     return count - room.min(u32::from(count)) as u8;
                 }
-                items::insert_item(lv, behind, face(f.facing), stack)
-                    .map_or(0, |l| l.count().min(255) as u8)
+                let left = items::insert_item(lv, behind, face(f.facing), stack.clone())
+                    .map_or(0, |l| l.count().min(255) as u8);
+                if left != count {
+                    exported(lv, pos, &stack);
+                }
+                left
             }
             // MillstoneInventoryHandler.isItemValid: only what it can mill (`canProcess`).
             Kind::Millstone => {
@@ -1670,7 +1674,7 @@ fn into_belt_funnel(
     Some(left)
 }
 
-/// The belt funnel at `pos` let `stack` through: its flap swings, and observers hear of it.
+/// The funnel at `pos` let `stack` through: its flap swings, and observers hear of it.
 fn exported(lv: &mut ServerLevel<'_>, pos: [i32; 3], stack: &crate::platform::ItemStack) {
     super::flaps::funnel(lv, pos, true);
     crate::glue::redstone::detectors::funnel_transfer(lv, pos, stack);
