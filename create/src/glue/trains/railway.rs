@@ -385,6 +385,7 @@ impl Subsystem for Trains {
             railway_ready();
         }
         super::changes::players_save(&*overworld.host, None);
+        super::trades::players_save(&mut *overworld.host, None);
         railway_data::flush(overworld);
     }
 
@@ -400,6 +401,7 @@ impl Subsystem for Trains {
     fn player_saved(&self, host: &mut dyn ServerHost, player: u128) {
         super::changes::player_saved(host, player);
         super::left_over::player_saved(host, player);
+        super::trades::player_saved(player);
     }
 
     fn entities_unloaded(&self, dim: usize, chunk: [i32; 2]) {
@@ -419,6 +421,7 @@ impl Subsystem for Trains {
     fn idle_tick(&self, lv: &mut ServerLevel<'_>) {
         super::changes::idle_tick(lv);
         super::left_over::tick(lv);
+        super::trades::tick(lv);
         run_trains(lv);
         riding::idle_tick(lv);
     }
@@ -714,6 +717,7 @@ impl Subsystem for Trains {
     }
 
     fn player_joined(&self, host: &mut dyn ServerHost, player: PlayerRef) {
+        super::trades::player_joined(host, player);
         send_level_trains(host, player);
         super::station_map::send_all(host, player);
     }

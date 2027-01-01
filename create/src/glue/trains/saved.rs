@@ -431,6 +431,14 @@ pub(super) fn key_to_ints(key: u128) -> [i32; 4] {
     ]
 }
 
+/// The lasting key of the train saved as `train`.
+pub(super) fn key_of(train: &Compound) -> Option<u128> {
+    match train.get(&"key".into()) {
+        Some(Tag::IntArray(ints)) => ints_to_key(ints),
+        _ => None,
+    }
+}
+
 pub(super) fn ints_to_key(ints: &[i32]) -> Option<u128> {
     if ints.len() != 4 {
         return None;

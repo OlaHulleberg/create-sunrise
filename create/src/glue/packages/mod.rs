@@ -39,7 +39,7 @@ mod hand;
 mod inv;
 pub(crate) mod port_screen;
 pub(crate) mod riding;
-mod station_ports;
+pub(in crate::glue) mod station_ports;
 pub(crate) mod unpacking;
 
 use super::kept::{Kept, MAX_PLACES};
@@ -638,6 +638,10 @@ impl Subsystem for Packages {
 
     fn world_save_start(&self, overworld: &mut ServerLevel<'_>) {
         station_ports::world_save_start(overworld);
+    }
+
+    fn world_saved(&self, _overworld: &mut ServerLevel<'_>, flushed: bool) {
+        station_ports::world_saved(flushed);
     }
 
     fn drop_gone(&self, lv: &mut ServerLevel<'_>) -> bool {

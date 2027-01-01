@@ -258,6 +258,16 @@ ambience), packages, stock, schematics, decor, copycats, items and equipment, ad
    that player's own file. Where that isn't sure it is put back, as one too many is the smaller harm. The rules of when the file
    forgets a change are `engine/src/train_changes.rs`; it forgets it once all of its columns are on disk and nothing it let off
    waits, and those columns then stop naming it; until each is written so, the file lists them.
+   What a train trades at a stop is in two files too: in the railway's, and in a column, the postboxes' file or a player's. So that
+   log also has each trade, numbered, with what the train got of each item and fluid or gave (`engine/src/trade_log.rs`,
+   `glue/trains/trades.rs`): mail, what goes through an interface, what players take out of a carriage or put in, and
+   schedules. The column names the last one it has, the postboxes' file one for each postbox (`Traded`), a player's own data theirs
+   (`create:traded`), the railway's file the last of all (`traded`). The log is on disk before any of these but the railway's. As
+   the world opens, the train gets or loses what the world's side has and it lacks, or the other way around, in one write
+   with the log that says so no more. The railway's file itself isn't written at a stop. A postbox that took what waited in the
+   postboxes' file stays in there as it was until its column is on disk. A player counts as they join; the log
+   also has how much of the goods they still held (`held`), so that what they had put down by then isn't given back. What went through a
+   train from one of these files to another can be in both after a crash: a train can't have less than nothing.
    A curve is kept in the data of the track that draws it. Taken up from its other end, it goes from there too: that
    column is loaded for it, as Create loads it (`tracks::take_up_both_ends`).
 

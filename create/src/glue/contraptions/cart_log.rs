@@ -383,9 +383,7 @@ pub(crate) fn is_at(cart: u128, place: Place) {
 
 /// The game is about to write entities or players: what it writes is older than the log then.
 pub(crate) fn file_first() {
-    if is_unfiled() {
-        log::file();
-    }
+    log::file_first();
 }
 
 /// The carts still to be compared with the game's files.

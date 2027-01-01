@@ -9,6 +9,57 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## What a train trades, and a crash (branch `fix/mail-crash`, #1659), in game on Dev `814d486`
+
+Eleven trains, each with its own goods: mail into a postbox and out of one, portable interfaces for items and fluids both ways, a chest a player takes
+from and one they fill, a schedule given and one taken back, a cow put on a seat. Built in creative, played in survival with 20 health and no effects, in
+single player and on a dedicated server with a joined client, `main` beside the branch by the same script. The game is killed a while after the last trade and
+opened again, and everything is counted in the saved files and with the player.
+
+| Killed after 0, 2, 5, 12, 25 and 60 s | `main` | Branch |
+| --- | --- | --- |
+| 18 emeralds taken from a postbox | gone (right in 1 of 12 kills) | right |
+| Iron and gold through interfaces, 128 each | 1 off at first, 25 after 12 s, 50 after 25 s, 128 after 60 s: what trains gave doubled, what they took gone | right |
+| A schedule given | with the train and the player | in one place |
+| One taken back | gone | in one place |
+| Out of a train's chest by hand, 64, and another train assembled before the kill | gone (single player) | right |
+| Into it by hand, the same | twice | right |
+| Mail into a postbox, water, the cow | right | right |
+| All of it, 20 kills, also after and during a save | 2 of 20 right | 20 of 20 |
+| Mail into a postbox whose chunk isn't loaded, killed 5 s after coming back (21 sent) | 42 | 21 |
+| Random trips, hands, schedules, saves and kills, some twice in a row, 60 rounds a mode or more | 31 of 60 rounds off in single player, 13 of 60 on the server | 0 of 100 rounds a mode off |
+
+"In one place" is the train or the player, as the newer of the two was on disk: a player's data is written seldom, so after a kill what they had just done by hand
+is often undone on both sides.
+
+**Files damaged** (both modes, 13 s after the trades). With `structures.nbt` gone or cut short: off as on `main`, no worse. `station_ports.nbt` gone or cut
+short: nothing off. `railway.nbt` cut short, the world played for 20 s beside it, killed, the whole file put back: nothing off. Killed three times in a row 1 to 10 s into
+opening the world, 4 times a mode: nothing off.
+
+**Cost**, on a server, `main` and branch in turn, 5 runs each of 5 minutes: 10 trains going to and fro all the time between stations with postboxes and
+interfaces took 5.1 ms a tick on `main` and 5.4 on the branch (the runs' medians from 4.1 to 5.5 and from 4.7 to 7.1, on a machine with other work), P99 9.0 and 10.4. The
+log was written 100 to 112 times, 250 KB in all, 4.4 KB at most; the railway's file once, as on `main`. With 50 trains of about 200 blocks: 11.9 and 11.2 ms; 35 writes of
+the log in 3 minutes, 9.3 KB at most, and none of the railway's file (18.8 KB) at a stop. Killed 20 s after the last of 1650 packages was put in, all 1650 were there.
+
+**Older worlds**, both modes: 0.2.13 and 0.2.14 to the branch, back and to the branch again, each closed normally: nothing off. Killed with the branch and opened with
+the old version, a world has what the old version gets wrong after its own crash, and the branch makes that no worse afterwards.
+
+A hopper over, one under and one beside a standing train's chest and a running deployer facing it moved nothing (single player).
+Create for Java's deployers pass over contraptions too.
+
+Not played: two players in one open chest at the crash, a power cut (the kill ends the game, not the disk), addons' storages, a train that passes goods from one file's
+side to another's just before the crash (see [API_GAPS.md](API_GAPS.md); the tests cover it).
+
+After the merge with #1664 to #1666 played again, both modes: 8 kills, 20 of the random rounds, the cut `railway.nbt` and three kills in the opening, nothing off; after #1667 two kills a mode, nothing off. The rest
+was played before those merges.
+
+Played again in review with other scripts, both modes: 60 rounds with crashes at random moments (two trains at four addressed postboxes, hoppers at interfaces, hands in every chest,
+packages in packages, chunks unloaded, kills during a save and in the opening): nothing off; main 25 in single player and 26 on a server. Found there and mended: 64 items taken out of a train by
+hand and put into a chest beside it were there twice, and 64 the other way were gone, if another train was assembled before the kill (right on main); now 64 both ways. "Mail into a postbox"
+above was not delivered in the first script, its packages had another address; in review's it was, and was right. 10 busy trains and 50 of 200 blocks cost a tick what they do on main.
+
+Tests: `engine/src/trade_log.rs`, `glue/trains/trades_tests.rs` and `station_ports::tests::mail_is_there_once_whenever_the_game_dies`. Most calls that tell the log of a trade have no test (#1638).
+
 ## What machines do each tick, second round (branch `fix/machine-ticks-2`, #906), in game on Dev `814d486`
 
 Main (`aa621811`) and the branch by the same script, in a single player world and on a dedicated server with a joined client; building in creative, playing in survival
