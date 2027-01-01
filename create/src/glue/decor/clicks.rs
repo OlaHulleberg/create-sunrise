@@ -332,6 +332,11 @@ fn use_placard(
             power(lv, pos, true);
             let due = lv.game_time() + i64::from(decor::PLACARD_PULSE);
             with(dim, |d| d.timers.push((pos, due, Timer::Placard)));
+            if let (Some(wall), Some(dust)) = (support(lv, pos), super::effects::placard()) {
+                lv.throw(&dust, |r| {
+                    create_engine::machine_fx::placard(pos, wall.opposite(), r)
+                });
+            }
             InteractionResult::Success
         }
         // AllSoundEvents.DENY: the note block's bass at 1, .5.

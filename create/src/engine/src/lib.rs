@@ -95,6 +95,7 @@ pub mod ladder;
 pub mod lamp;
 pub mod language;
 pub mod latch;
+pub mod layered_ore;
 pub mod legacy;
 pub mod lever;
 pub mod lifts;

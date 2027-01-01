@@ -351,6 +351,14 @@ with `client::still` and keep it with `client::keep`. The game lends your render
 `draw.spin` turns a part about the wrong place, what is drawn after `draw.still()` doesn't ride along on a bearing, and
 `draw.keep()` stops a structure that is drawn anew each frame.
 
+While your renderer draws a block that rides, `event.pos` is the position of the structure's anchor. From the release after
+`6.0.11-0.2.15`, `client::speed`, `face_speed`, `theoretical_speed`, `overstressed` and `speed_requirement_fulfilled` answer
+at `event.pos` for the riding block itself, from the data it rides with, as Create's own renderers read it
+(`ClientContraption.readBlockEntity`), and `client::flash_color` answers `None`. Before, they answered for the anchor.
+At another position they answer for the block there, as they did.
+Read the block's other data from `event.entity`. Don't read the block entity at `event.pos` yourself:
+it is the anchor's, and its data holds the whole structure, which `data` copies at each call.
+
 Because `synced_keys` includes `Freezes`, kept draws (`client::keep`) stop cleanly on `/tick freeze` and re-submit
 automatically on `/tick unfreeze`, including when a player first sees the block while frozen.
 
@@ -1075,13 +1083,14 @@ selection, range, motion and the held stack. The full contract is in [mechanical
 | `.with_input(Input::new(slots, extract))` | `getSlotCount`, `extract` |
 | `.with_top_face()` | `TopFaceArmInteractionPoint` (the claw aims at the centre otherwise) |
 | `.with_offset([x, y, z])` | `ArmInteractionPoint.getInteractionPositionVector` at a block-local offset in `[-1.0, 2.0]` |
+| `.with_offset_by_state(fn)` | the same, by the point's `cachedState`; from the release after `6.0.11-0.2.15` |
 | `Transfer::Simulate`, `Transfer::Commit` | the `simulate` flag |
 
 Each offset coordinate must be finite and in `[-1.0, 2.0]`; `register_point` refuses any other with
 `RegisterPointError::InvalidOffset`. `.with_offset` overrides `.with_top_face()`, and `.with_top_face()` clears an
 offset. Java subclasses can also return any vector and point the claw in another direction; here the claw points down.
-The offset is fixed along the world's axes and doesn't turn with the block's facing: keep x and z at 0.5 for a block
-that can be turned.
+`.with_offset` is fixed along the world's axes; for a block that can be turned, `.with_offset_by_state` gives the offset by
+its state.
 
 ```rust
 use create::api::arms::{Input, InteractionPoint, register_point};

@@ -429,6 +429,10 @@ pub(super) fn land_removed(
         Held::Pulley(_) | Held::Elevator(_) => origin,
         Held::Clock(c) => add(pos, c.facing.offset()),
     };
+    let hung = match &held {
+        Held::Pulley(p) => create_engine::pulley::grid_offset(p.offset, p.range),
+        _ => 0,
+    };
     if !matches!(&held, Held::Pulley(p) if p.blocks.is_empty()) {
         super::contraption_sound(lv, sound_at, false);
     }
@@ -449,6 +453,7 @@ pub(super) fn land_removed(
     FLOORS_SENT.with_borrow_mut(|m| m.remove(&(dim, pos)));
     draw::hide(lv, pos);
     mark_unsaved(lv, pos);
+    release_mirrors(lv, pos, hung);
 }
 
 /// What rode with the pulley or elevator at `pos`, its actors stopped before its `blocks` go back.
@@ -907,6 +912,9 @@ fn tick_pulley_actors(lv: &mut ServerLevel<'_>) {
     let running: Vec<[i32; 3]> =
         with_world(|w| w.dims[dim].lifts.pulleys.keys().copied().collect()).unwrap_or_default();
     for pos in running {
+        if follow(lv, pos) {
+            continue;
+        }
         let Some(mut carried) = PULLEY_CARRIED.with_borrow_mut(|c| c.remove(&(dim, pos))) else {
             continue;
         };
@@ -940,6 +948,9 @@ pub(super) fn move_pulley(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     use create_engine::pulley::Step;
     let dim = lv.dim;
     let rpm = speed(dim, pos);
+    if mirrored(dim, pos).is_some() {
+        return;
+    }
     let Some(mut p) = with_world(|w| w.dims[dim].lifts.pulleys.remove(&pos)).flatten() else {
         return;
     };
@@ -1120,7 +1131,9 @@ fn assemble_pulley(lv: &mut ServerLevel<'_>, pos: [i32; 3], rpm: f32) {
         PULLEY_CARRIED.with_borrow_mut(|c| c.insert((dim, pos), carried));
     }
     crate::glue::advancements::assembled(lv, pos, &p.blocks);
+    let under = pulley::mirror_cells(pos, anchor, &p.blocks);
     with_world(|w| w.dims[dim].lifts.pulleys.insert(pos, p));
+    start_mirrors(lv, pos, under);
     let steadies = Steadies::sliding(&config::rules());
     super::cabins::ride(lv, Owner::Anchor(pos, 0), anchor, steadies);
     super::log::touch(dim, [pos]);
@@ -1159,8 +1172,14 @@ fn stop_pulley(lv: &mut ServerLevel<'_>, pos: [i32; 3], grid: i32) {
         return;
     };
     // The pair it started with, saved with it: a family whose mod is gone puts back none.
-    let parts = super::ropes::parts(&*lv.host, p.family.as_deref());
-    let rest = place_ropes(lv, pos, grid, parts.as_ref());
+    let rest = match create_info(lv.block(pos)) {
+        // One that mirrors another: an elevator pulley hangs no blocks (`shouldCreateRopes`).
+        Some((Block::ElevatorPulley, _)) => -1,
+        _ => {
+            let parts = super::ropes::parts(&*lv.host, p.family.as_deref());
+            place_ropes(lv, pos, grid, parts.as_ref())
+        }
+    };
     p.offset = grid as f32;
     draw::set_pulley_rest(lv, pos, rest);
     let origin = p.placed_at(create_engine::pulley::grid_offset(p.offset, p.range));
@@ -1176,19 +1195,135 @@ fn stop_pulley(lv: &mut ServerLevel<'_>, pos: [i32; 3], grid: i32) {
     actors::release(lv, pos, origin, &mut carried, |p| written.contains(&p));
     draw::hide(lv, pos);
     mark_unsaved(lv, pos);
+    release_mirrors(lv, pos, grid);
+}
+
+/// The pulley the one at `pos` mirrors (`mirrorParent`).
+fn mirrored(dim: usize, pos: [i32; 3]) -> Option<[i32; 3]> {
+    with_world(|w| w.dims[dim].lifts.mirrored(pos)).flatten()
+}
+
+/// `startMirroringOther` of the still pulleys at `cells` of the kind of the one at `parent`, which
+/// has just taken its structure: their ropes leave the world, and go where its goes.
+fn start_mirrors(lv: &mut ServerLevel<'_>, parent: [i32; 3], cells: Vec<[i32; 3]>) {
+    let dim = lv.dim;
+    let kind = |lv: &ServerLevel<'_>, p| create_info(lv.block(p)).map(|(b, _)| b);
+    let block = kind(lv, parent);
+    let family = family_at(lv, parent);
+    let range = create_engine::pulley::extension_range(
+        config::rules().max_rope_length,
+        parent[1],
+        lv.build_range().0,
+    );
+    for pos in cells {
+        let holds = with_world(|w| w.dims[dim].holds(pos)) == Some(true);
+        if holds || kind(lv, pos) != block || family_at(lv, pos) != family {
+            continue;
+        }
+        let Some(out) = with_world(|w| w.dims[dim].lifts.hangs_at(parent)).flatten() else {
+            return;
+        };
+        let mut hung = 0;
+        if block == Some(Block::RopePulley)
+            && let Some(parts) = super::ropes::parts(&*lv.host, family.as_deref())
+        {
+            hung = rope_length(lv, pos, &parts);
+            let ropes = ropes_below(lv, pos, hung, &parts);
+            let Some((air, water)) = super::preflight_targets(lv, &ropes) else {
+                continue;
+            };
+            remove_ropes(lv, &ropes, air, water);
+        }
+        let mut p = create_engine::pulley::Pulley::mirroring(pos, hung, parent, out, range);
+        p.family.clone_from(&family);
+        with_world(|w| w.dims[dim].lifts.pulleys.insert(pos, p));
+        super::log::touch(dim, [pos]);
+        mark_unsaved(lv, pos);
+    }
+}
+
+/// `notifyMirrorsOfDisassembly` of the pulley at `parent`, which stopped `grid` blocks out: so do
+/// those that mirror it, each with its own rope and magnet.
+fn release_mirrors(lv: &mut ServerLevel<'_>, parent: [i32; 3], grid: i32) {
+    let children = with_world(|w| w.dims[lv.dim].lifts.mirrors_of(parent)).unwrap_or_default();
+    for pos in children {
+        stop_pulley(lv, pos, grid);
+    }
+}
+
+/// Whether the pulley at `pos` mirrors another: its rope is as far out as that one's. Where that one
+/// is there and moves nothing (it stopped while this one wasn't loaded), this one stops too.
+fn follow(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> bool {
+    let dim = lv.dim;
+    let Some(parent) = mirrored(dim, pos) else {
+        return false;
+    };
+    let (out, awaited, own) = with_world(|w| {
+        let l = &mut w.dims[dim].lifts;
+        let out = l.hangs_at(parent);
+        let awaited = l.awaits(parent);
+        let p = l.pulleys.get_mut(&pos)?;
+        p.offset = out.unwrap_or(p.offset);
+        let own = create_engine::pulley::grid_offset(p.offset, p.range);
+        Some((out, awaited, own))
+    })
+    .flatten()
+    .unwrap_or_default();
+    if out.is_none()
+        && !awaited
+        && lv.is_loaded(parent)
+        && crate::glue::column_told(dim, [parent[0] >> 4, parent[2] >> 4])
+        && !crate::glue::entity_data::unread(dim, parent)
+    {
+        // It may have gone on since this one was saved.
+        let hangs = matches!(create_info(lv.block(parent)), Some((Block::RopePulley, _)));
+        let out = if hangs { hanging_rope(lv, parent) } else { own };
+        stop_pulley(lv, pos, out);
+    }
+    true
+}
+
+/// Those that mirror the pulley at `parent`, to their clients as it moves now.
+fn show_mirrors(lv: &mut ServerLevel<'_>, parent: [i32; 3]) {
+    let children = with_world(|w| w.dims[lv.dim].lifts.mirrors_of(parent)).unwrap_or_default();
+    for pos in children {
+        show_mirror(lv, pos, parent);
+    }
+}
+
+/// The pulley at `pos` to its clients: the rope of the one at `parent` under it, and nothing on it.
+fn show_mirror(lv: &mut ServerLevel<'_>, pos: [i32; 3], parent: [i32; 3]) {
+    let elevator = with_world(|w| w.dims[lv.dim].lifts.elevators.contains_key(&parent));
+    if elevator == Some(true) {
+        show_elevator_at(lv, pos, parent);
+    } else {
+        show_pulley_at(lv, pos, parent);
+    }
 }
 
 /// A rope pulley to its clients: its structure (offsets from its anchor) gliding down from its
 /// offset now at its blocks a tick (positive down), within its range, rope down to it.
 fn show_pulley(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
+    if let Some(parent) = mirrored(lv.dim, pos) {
+        return show_mirror(lv, pos, parent);
+    }
+    show_pulley_at(lv, pos, pos);
+    show_mirrors(lv, pos);
+}
+
+/// The rope pulley at `of`, at `pos`: itself, or one that mirrors it, without its structure.
+fn show_pulley_at(lv: &mut ServerLevel<'_>, pos: [i32; 3], of: [i32; 3]) {
     let dim = lv.dim;
-    let Some(p) = with_world(|w| w.dims[dim].lifts.pulleys.get(&pos).cloned()).flatten() else {
+    let Some(mut p) = with_world(|w| w.dims[dim].lifts.pulleys.get(&of).cloned()).flatten() else {
         return;
     };
+    if pos != of {
+        p.blocks.clear();
+    }
     let stalled =
-        PULLEY_CARRIED.with_borrow(|c| c.get(&(dim, pos)).is_some_and(|carried| carried.stalled));
+        PULLEY_CARRIED.with_borrow(|c| c.get(&(dim, of)).is_some_and(|carried| carried.stalled));
     // The magnet and rope are drawn with it (`draw_hanging`).
-    let origin = saturating_sub(add(p.anchor, [0, p.initial, 0]), pos);
+    let origin = saturating_sub(add(p.anchor, [0, p.initial, 0]), of);
     draw::show_glide(
         lv,
         pos,
@@ -1216,19 +1351,30 @@ fn show_pulley(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
 }
 
 fn show_elevator(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
+    show_elevator_at(lv, pos, pos);
+    show_mirrors(lv, pos);
+}
+
+/// The elevator of the pulley at `of`, at `pos`: itself, or one that mirrors it, without its
+/// structure.
+fn show_elevator_at(lv: &mut ServerLevel<'_>, pos: [i32; 3], of: [i32; 3]) {
     let dim = lv.dim;
-    let Some((e, target, rpm)) = with_world(|w| {
+    let Some((mut e, target, rpm)) = with_world(|w| {
         let l = &w.dims[dim].lifts;
-        let e = l.elevators.get(&pos)?.clone();
+        let e = l.elevators.get(&of)?.clone();
         let target = l.columns.get(&e.column).and_then(|c| c.target);
-        Some((e, target, w.speed(dim, pos).unwrap_or(0.0)))
+        Some((e, target, w.speed(dim, of).unwrap_or(0.0)))
     })
     .flatten() else {
         return;
     };
+    if pos != of {
+        e.blocks.clear();
+        e.anchor = [pos[0], e.anchor[1], pos[2]];
+    }
     // A stalled elevator is shown at rest (`ContraptionStallPacket`).
     let stalled =
-        PULLEY_CARRIED.with_borrow(|c| c.get(&(dim, pos)).is_some_and(|carried| carried.stalled));
+        PULLEY_CARRIED.with_borrow(|c| c.get(&(dim, of)).is_some_and(|carried| carried.stalled));
     draw::show_elevator(lv, pos, &e, if stalled { 0.0 } else { rpm }, target);
 }
 
@@ -1454,7 +1600,14 @@ pub(super) fn elevator_controls_clicked(
 /// (`disassemble`); a still one assembles at its next turn (`assembleNextTick`).
 fn elevator_clicked(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let dim = lv.dim;
-    if with_world(|w| w.dims[dim].lifts.elevators.contains_key(&pos)) == Some(true) {
+    let runs = |p| with_world(|w| w.dims[dim].lifts.elevators.contains_key(&p)) == Some(true);
+    if let Some(parent) = mirrored(dim, pos) {
+        if runs(parent) {
+            disassemble_elevator(lv, parent);
+        } else {
+            stop_pulley(lv, pos, 0);
+        }
+    } else if runs(pos) {
         disassemble_elevator(lv, pos);
     } else {
         with_world(|w| w.dims[dim].lifts.elevator_clicks.push(pos));
@@ -1990,6 +2143,7 @@ fn assemble_elevator(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         pos[1], anchor, offset, range, column, contact_y, blocks, rope,
     );
     let target = e.floor_now(pos[1]);
+    let under = pulley::mirror_cells(pos, anchor, &e.blocks);
     // `ElevatorColumn.gatherAll`: redstone contacts in the column facing it join it.
     for y in min_y..min_y.saturating_add(height) {
         let p = [column.x, y, column.z];
@@ -2017,6 +2171,7 @@ fn assemble_elevator(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         l.elevators.insert(pos, e);
         l.travelling.insert(pos);
     });
+    start_mirrors(lv, pos, under);
     let visiting = with_world(|w| {
         w.dims[dim]
             .lifts
@@ -2072,6 +2227,7 @@ fn disassemble_elevator(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         super::actor_draw::write_key(lv, pos, FLOORS, None);
     }
     mark_unsaved(lv, pos);
+    release_mirrors(lv, pos, 0);
 }
 
 /// Whether the block `facing` of a contact is a contact facing back
@@ -2611,19 +2767,18 @@ fn lift_numbers(c: &mut Compound, held: &Held, target: Option<i32>) {
                 Some(f) => c.insert(ROPE_FAMILY.into(), Tag::String(f.as_str().into())),
                 None => c.remove(&ROPE_FAMILY.into()),
             };
-            (
-                1,
-                vec![
-                    p.anchor[0],
-                    p.anchor[1],
-                    p.anchor[2],
-                    p.initial,
-                    bits(p.offset),
-                    p.range,
-                    bits(p.rpm),
-                    i32::from(p.waiting),
-                ],
-            )
+            let mut nums = vec![
+                p.anchor[0],
+                p.anchor[1],
+                p.anchor[2],
+                p.initial,
+                bits(p.offset),
+                p.range,
+                bits(p.rpm),
+                i32::from(p.waiting),
+            ];
+            nums.extend(p.mirrors.into_iter().flatten());
+            (1, nums)
         }
         Held::Elevator(e) => {
             let (y_hi, y_lo) = crate::glue::f64_to_halves(e.y);
@@ -2776,6 +2931,10 @@ fn decode_saved(host: &dyn crate::platform::Host, c: &Compound) -> Option<Saved>
             x.offset = f(at(4)?).clamp(0.0, range as f32);
             x.rpm = f(at(6)?);
             x.waiting = at(7) == Some(1);
+            x.mirrors = match n.get(8..) {
+                Some(&[x, y, z]) => Some([x, y, z]),
+                _ => None,
+            };
             // A family that isn't text is damage, not Create's rope.
             x.family = match c.get(&ROPE_FAMILY.into()) {
                 None => None,
@@ -4108,7 +4267,7 @@ mod family_tests {
     use crate::glue::server::update_all;
     use crate::glue::subsystem::Subsystem as _;
     use crate::glue::trains::test_server::{
-        AIR, MOTOR as MOTOR_EAST, ROPE, ROPE_PULLEY_X, STONE, TestServer, isolated_assembly,
+        AIR, MOTOR as MOTOR_EAST, ROPE, ROPE_PULLEY_X, SLIME, STONE, TestServer, isolated_assembly,
     };
     use crate::glue::world::{with_test_world, with_world};
     use crate::platform::{BlockUpdateFlags, Compound, PushReaction, Registrar, Tag};
@@ -4434,6 +4593,124 @@ mod family_tests {
                         }),
                         "never Create's rope"
                     );
+                });
+            },
+        );
+    }
+
+    /// The cells of the column `z` beside the pulley's, from y 70 to y 62.
+    fn beside(s: &TestServer, z: i32) -> Vec<Option<crate::platform::BlockState>> {
+        let air = s.state(AIR);
+        let at = |y| s.blocks.get(&[PULLEY[0], y, z]).copied();
+        (62..=70)
+            .rev()
+            .map(|y| at(y).filter(|b| *b != air))
+            .collect()
+    }
+
+    /// `PulleyBlockEntity.startMirroringOther` and `notifyMirrorsOfDisassembly`: a pulley that
+    /// doesn't turn, over the same structure, lets its rope out and in with the one that moves it.
+    #[test]
+    fn a_pulley_over_the_same_structure_goes_along() {
+        isolated_assembly(
+            "glue::contraptions::lifts::family_tests::a_pulley_over_the_same_structure_goes_along",
+            || {
+                let (mut s, world) = server();
+                s.tag_block("create:brittle", "create:rope");
+                s.tag_block("create:brittle", "create:pulley_magnet");
+                with_test_world(world, || {
+                    let other = [PULLEY[0], PULLEY[1], 2];
+                    // Another mod's pulley is no child of Create's.
+                    let foreign = [PULLEY[0], PULLEY[1], 4];
+                    place(&mut s, [PULLEY[0], 62, 0], STONE);
+                    for z in 0..5 {
+                        place(&mut s, [PULLEY[0], 69, z], SLIME);
+                    }
+                    place(&mut s, other, ROPE_PULLEY_X);
+                    place(&mut s, foreign, CHAIN_PULLEY);
+                    place(&mut s, MOTOR, MOTOR_EAST);
+                    place(&mut s, PULLEY, ROPE_PULLEY_X);
+                    with_world(|w| w.read_motor_setting(0, MOTOR, 16));
+                    let mirrors = |p| with_world(|w| w.dims[0].lifts.mirrored(p)).flatten();
+
+                    tick_until(&mut s, true, 20);
+                    assert_eq!(mirrors(other), Some(PULLEY));
+                    assert_eq!(mirrors(foreign), None);
+                    tick_until(&mut s, false, 400);
+                    let down = beside(&s, 0);
+                    let [rope, magnet, slime] = [ROPE, CREATE_MAGNET, SLIME].map(|n| s.state(n));
+                    assert_eq!(down[1], Some(rope));
+                    assert_eq!(down[6..8], [Some(magnet), Some(slime)]);
+                    assert_eq!(beside(&s, 2)[..8], down[..8]);
+                    assert_eq!(beside(&s, 4)[1], None);
+                    assert_eq!(mirrors(other), None);
+
+                    with_world(|w| w.read_motor_setting(0, MOTOR, -16));
+                    tick_until(&mut s, true, 20);
+                    assert_eq!(beside(&s, 2)[1..], [None; 8]);
+                    for _ in 0..40 {
+                        game_tick(&mut s);
+                    }
+
+                    // Saved and read back, it still follows; the one it follows broken, both hang.
+                    let mut saved = |pos: [i32; 3]| {
+                        let held = with_world(|w| w.dims[0].lifts.column(pos[0] >> 4, pos[2] >> 4))
+                            .unwrap();
+                        let (_, held) = held.into_iter().find(|(p, _)| *p == pos).unwrap();
+                        super::lift_to_nbt(&s.level(), pos, &held, None)
+                    };
+                    let tag = saved(other);
+                    let was = with_world(|w| w.dims[0].lifts.pulleys[&other].clone()).unwrap();
+                    let (_, held, _) = super::decode_saved(&s, &tag).unwrap();
+                    assert_eq!(held, create_engine::lifts::Held::Pulley(was));
+
+                    place(&mut s, PULLEY, AIR);
+                    for _ in 0..3 {
+                        crate::glue::contraptions::put_back_removed(&mut s.level());
+                        game_tick(&mut s);
+                    }
+                    assert_eq!(mirrors(other), None);
+                    let hangs = beside(&s, 2);
+                    let end = hangs.iter().position(|b| *b == Some(magnet)).unwrap();
+                    assert!(hangs[1..end].iter().all(|b| *b == Some(rope)));
+                    assert_eq!(hangs[end + 1], Some(slime));
+                });
+            },
+        );
+    }
+
+    /// One that wasn't loaded as the one it mirrors stopped hangs as far down as that one.
+    #[test]
+    fn a_pulley_that_comes_back_late_hangs_as_far_as_the_one_it_mirrors() {
+        isolated_assembly(
+            "glue::contraptions::lifts::family_tests::a_pulley_that_comes_back_late_hangs_as_far_as_the_one_it_mirrors",
+            || {
+                let (mut s, world) = server();
+                s.tag_block("create:brittle", "create:rope");
+                s.tag_block("create:brittle", "create:pulley_magnet");
+                with_test_world(world, || {
+                    crate::glue::ensure_column_in(&mut s.level(), [PULLEY[0] >> 4, 0]);
+                    let other = [PULLEY[0], PULLEY[1], 2];
+                    place(&mut s, [PULLEY[0], 62, 0], STONE);
+                    for z in 0..3 {
+                        place(&mut s, [PULLEY[0], 69, z], SLIME);
+                    }
+                    place(&mut s, other, ROPE_PULLEY_X);
+                    place(&mut s, MOTOR, MOTOR_EAST);
+                    place(&mut s, PULLEY, ROPE_PULLEY_X);
+                    with_world(|w| w.read_motor_setting(0, MOTOR, 16));
+                    tick_until(&mut s, true, 20);
+                    let take = || with_world(|w| w.dims[0].lifts.pulleys.remove(&other));
+                    let mut kept = take().flatten().unwrap();
+                    tick_until(&mut s, false, 400);
+                    kept.offset = 2.0;
+                    with_world(|w| w.dims[0].lifts.pulleys.insert(other, kept));
+                    for _ in 0..3 {
+                        game_tick(&mut s);
+                    }
+                    let down = beside(&s, 0);
+                    assert_eq!(down[6], Some(s.state(CREATE_MAGNET)));
+                    assert_eq!(beside(&s, 2)[..8], down[..8]);
                 });
             },
         );

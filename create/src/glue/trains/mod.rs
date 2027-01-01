@@ -306,7 +306,7 @@ pub(crate) fn carriage_states(key: [i32; 3]) -> Option<Vec<([i32; 3], BlockState
     )
 }
 
-/// `ConditionContext::blocks` of train `train`.
+/// `ConditionContext::blocks` and `StartContext::blocks` of train `train`.
 pub(crate) fn carried_blocks(
     cargo: crate::api::trains::schedule::Cargo<'_>,
     train: u32,
@@ -346,7 +346,7 @@ pub(crate) fn carried_blocks(
     })
 }
 
-/// `ConditionContext::items` of train `train`.
+/// `ConditionContext::items` and `StartContext::items` of train `train`.
 pub(crate) fn carried_stacks(
     cargo: crate::api::trains::schedule::Cargo<'_>,
     train: u32,
@@ -354,7 +354,7 @@ pub(crate) fn carried_stacks(
     cargo.read(|host| cargo::stacks(host, 0, train, cargo.cars))
 }
 
-/// `ConditionContext::fluids` of train `train`.
+/// `ConditionContext::fluids` and `StartContext::fluids` of train `train`.
 pub(crate) fn carried_fluids(
     cargo: crate::api::trains::schedule::Cargo<'_>,
     train: u32,

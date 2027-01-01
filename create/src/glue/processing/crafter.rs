@@ -955,23 +955,29 @@ pub fn show_crafters(lv: &mut ServerLevel<'_>) {
 /// powered starts its chain with what it has (`wasPoweredBefore`, `checkCompletedRecipe(true)`:
 /// gaps are empty cells; covers don't count), and one at work runs its phases: the grid
 /// assembles, is passed on to the crafter pointed at (`EXPORTING`, 1000), the last one crafts
-/// (2000) and puts the result out.
+/// (2000) and puts the result out, trying again at each lazy tick, or each tick on to a belt.
 pub(crate) fn crafter_turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let dim = lv.dim;
-    let Some((check, accepting, power, working)) = with_world(|w| {
+    let Some((check, accepting, power, working, retry)) = with_world(|w| {
         let d = &mut w.dims[dim];
-        let lazy = d
-            .crafters
-            .get_mut(&pos)
-            .is_some_and(|c| c.lazy.tick() && c.phase == Phase::Idle);
+        let lazy = d.crafters.get_mut(&pos).is_some_and(|c| c.lazy.tick());
+        let phase = d.crafters.get(&pos).map(|c| c.phase);
+        let retry = lazy || phase != Some(Phase::Inserting);
+        let lazy = lazy && phase == Some(Phase::Idle);
         let changed = d.crafter_checks.contains(&pos);
         d.crafter_checks.retain(|p| *p != pos);
-        let accepting = d.crafters.get(&pos).map(|c| c.phase) == Some(Phase::Accepting);
+        let accepting = phase == Some(Phase::Accepting);
         let power = !accepting && d.crafter_power_checks.contains(&pos);
         if power {
             d.crafter_power_checks.retain(|p| *p != pos);
         }
-        (lazy || changed, accepting, power, d.crafting.contains(&pos))
+        (
+            lazy || changed,
+            accepting,
+            power,
+            d.crafting.contains(&pos),
+            retry,
+        )
     }) else {
         return;
     };
@@ -999,7 +1005,9 @@ pub(crate) fn crafter_turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
             crafter_check(lv, pos, true);
         }
     }
-    if with_world(|w| w.dims[dim].crafting.contains(&pos)) == Some(true) {
+    if with_world(|w| w.dims[dim].crafting.contains(&pos)) == Some(true)
+        && (retry || targets_belt(lv, pos))
+    {
         crafter_work(lv, pos);
     }
 }
@@ -1045,6 +1053,14 @@ pub fn drop_removed(lv: &mut ServerLevel<'_>) -> bool {
         }
     }
     any
+}
+
+/// `isTargetingBelt`.
+fn targets_belt(lv: &ServerLevel<'_>, pos: [i32; 3]) -> bool {
+    crafter_at(lv, pos).is_some_and(|(facing, pointing)| {
+        let dir = crafter::target(facing, pointing);
+        super::direct_input(lv, super::step(pos, dir, 1), dir)
+    })
 }
 
 /// `checkCompletedRecipe`: an idle, turning crafter holding an item (or newly powered) starts
@@ -1695,6 +1711,28 @@ mod tests {
                 );
             },
         );
+    }
+
+    /// `lazyTick`: a crafter facing anything but a belt tries again every 21 ticks.
+    #[test]
+    fn a_blocked_result_is_tried_again_at_each_lazy_tick() {
+        run("a_blocked_result_is_tried_again_at_each_lazy_tick", |s| {
+            s.container(ABOVE, BARREL, 1);
+            s.put_slot(ABOVE, 0, Some(s.stack(STICK, 64)));
+            s.whole_transactions = false;
+            assembling(vec![((0, 0), cell(s, &s.stack(IRON_SWORD, 1)))]);
+            with_world(|w| {
+                w.dims[0].crafters.get_mut(&POS).unwrap().phase = Phase::Inserting;
+            });
+            crafter_turn(&mut s.level(), POS);
+            assert_eq!(phase(), Phase::Inserting);
+            s.put_slot(ABOVE, 0, None);
+            let waited = (1..50).find(|_| {
+                crafter_turn(&mut s.level(), POS);
+                s.barrel_slot(ABOVE).is_some()
+            });
+            assert!(waited.is_some_and(|w| w > 15), "{waited:?}");
+        });
     }
 
     #[test]

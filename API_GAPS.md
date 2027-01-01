@@ -409,6 +409,10 @@ API, and remove it once the API has it and the port uses it.
   draw whose `spin` counts from its own pose and adds to the caller's, whose `still` ends only its own, and whose `keep` does
   nothing or only says that it doesn't mind.
   sunrise-org/sunrise#8839.
+  And `BlockEntitySubmitEvent::pos` is the caller's block there, whose data is the whole structure's. Create's own readers
+  (`client::speed`) answer for the riding block; a renderer that reads the block entity at `event.pos` itself copies the
+  structure for each block it draws (`BlockEntityRef::data`, sunrise#8369): 400 blocks on a piston took 11 ms a frame
+  so, and 3 without. Needed: a mark on the event that the block rides, or its own position (asked there too).
 - **The items a vanilla block entity shows, drawn by `block_entity`**: `BlockEntityDrawContext::block_entity` draws a shelf
   and a campfire without their items (Dev `814d486`: the `SceneBlockEntity` had them in `fields.nbt` as saved and in `fields.items`),
   so both look empty while a structure carries them and show their items again where it lands. The
@@ -562,6 +566,17 @@ API, and remove it once the API has it and the port uses it.
 
 ## Blocks and world
 
+- **A list in a feature's settings**: `register_feature_type` takes numbers, texts and flags (`DatapackFieldKind`), and Create's
+  `layer_patterns` is a list of lists of blocks and tags. The port's own features carry it as JSON in a text, so its striated stones
+  are laid as Create's are, but a data pack's `create:layered_ore` feature written for Create for Java isn't read
+  ([`LayeredOreConfiguration.java`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/infrastructure/worldgen/LayeredOreConfiguration.java)).
+  sunrise-org/sunrise#7733.
+- **A mod's entity in an entity tag**: the game takes no mod's entity type into a tag of entity types, and one that isn't
+  optional leaves the whole tag empty. Create puts its moving structures in `c:teleporting_not_supported`; the port's file names
+  them as optional so that the tag isn't dropped, but `#c:teleporting_not_supported` doesn't hold a structure
+  (`create:stationary_contraption` on Dev `814d486`). Create uses:
+  [`teleporting_not_supported.json`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/generated/resources/data/c/tags/entity_type/teleporting_not_supported.json).
+  sunrise-org/sunrise#9058.
 - **Looking into the source in `inventory_move_item`**: while a hopper asks, `BlockEntityRef::item_slot` of the container it
   takes from answers `Unavailable`, and the event names only the item's id, not its components. The port reads stacks of
   Create for Java as a hopper takes them, so it holds the first such move back and reads the container at the level's next
@@ -734,6 +749,12 @@ API, and remove it once the API has it and the port uses it.
   does (seen on Dev `814d486`). The port keeps such a package out of the hand and says why. A chest or an inventory that has one still
   disconnects. A component clients aren't sent, that
   a creative client can't take off either, would do. sunrise-org/sunrise#1243
+- **A mod's tests asking the parts of a block**: `dispatch_use_item_on` and the other calls for a block's parts answer
+  nothing until the blocks' definitions are published (`resolve_block_keys`), and the type it takes (`BlockDefinition`)
+  is in no crate a mod can name: with the SDK's runtime crate as a dev-dependency, `cargo sunrise-mod run --with` no longer
+  builds the mod for another one. The port's tests read from `prepare_parts`' refusal which parts are attached, and call their
+  functions themselves. Needed: a call beside `part_tests::install_parts_fixture` that publishes blocks by name and state count.
+  sunrise-org/sunrise#9045.
 
 ## Commands
 

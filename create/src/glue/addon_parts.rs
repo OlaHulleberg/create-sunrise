@@ -463,11 +463,19 @@ pub(crate) fn minimum_speed(
     block: Option<create_engine::Block>,
     rules: &create_engine::config::Server,
 ) -> Option<f32> {
+    minimum_speed_of(block, rules, || described(host, level, pos))
+}
+
+/// [`minimum_speed`] of Create's `block`, or without one of `part()`.
+pub(crate) fn minimum_speed_of(
+    block: Option<create_engine::Block>,
+    rules: &create_engine::config::Server,
+    part: impl FnOnce() -> Option<KineticPart>,
+) -> Option<f32> {
     if let Some(block) = block {
         return create_engine::gauge::minimum_speed(block, rules);
     }
-    let needs =
-        crate::api::kinetics::engine_speed_level(described(host, level, pos)?.minimum_speed);
+    let needs = crate::api::kinetics::engine_speed_level(part()?.minimum_speed);
     (needs != create_engine::gauge::SpeedLevel::None).then(|| needs.speed_value(rules))
 }
 
@@ -480,7 +488,8 @@ pub(crate) fn client_part_of(
     part_of(host, state, data).map(engine_part)
 }
 
-fn part_of(
+/// The part of `state`, if its block is registered, with its block entity's `data`.
+pub(crate) fn part_of(
     host: &dyn crate::platform::Host,
     state: BlockState,
     data: &Compound,

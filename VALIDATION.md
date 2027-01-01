@@ -60,6 +60,111 @@ above was not delivered in the first script, its packages had another address; i
 
 Tests: `engine/src/trade_log.rs`, `glue/trains/trades_tests.rs` and `station_ports::tests::mail_is_there_once_whenever_the_game_dies`. Most calls that tell the log of a trade have no test (#1638).
 
+## What machines do each tick, second round (branch `fix/machine-ticks-2`, #906), in game on Dev `814d486`
+
+Main (`aa621811`) and the branch by the same script, in a single player world and on a dedicated server with a joined client; building in creative, playing in survival
+with 20 health and no effects. Where the two modes differ, single player comes first.
+
+| | Main | Branch |
+| --- | --- | --- |
+| An extending piston meets a stone and a chest with five diamonds, bedrock six blocks on | stops with its head at the stone | pushes both up to the bedrock, five diamonds in the chest |
+| Two rope pulleys over one platform, the first one turned, the platform 8 down | 8 blocks of rope under the first, none under the second | 8 and 8; back up none, with the six planks and the chest's diamonds, and nothing dropped |
+| The world closed on the way and opened again | 10 and 0 | 9 and 9; 10 and 10 |
+| One of the two pulleys broken on the way with an iron pickaxe | six planks, one pulley dropped | the same, and the other pulley keeps its rope |
+| An elevator with two pulleys | one cable; a click on the second does nothing | two cables; a click on the second takes it apart, six planks, nothing dropped |
+| An arm puts three gold into a funnel with observers beside it | the observers see nothing | an observer sees it; three gold in the chest in both |
+| A crafter with its exit blocked: ticks from making room to the planks, five times | 1 each time | 17, 10, 8, 6, 2; 12, 8, 6, 3, 1 |
+| A gauge that keeps 10 iron: two taken, three more 1.5 seconds later | a package of two at once, the rest later | one package of five after 3.4 to 4.1 seconds; six ordered for six taken in both |
+| A schematicannon clears 3x3x3 in a pool, set to replace with empty | 26 dry blocks stay | water in all 26; one gold block paid in both |
+
+Held by tests only: a frogport's closing sound, which now comes once the mouth is shut. Not every piece of the fixes has a test; those without one are in #1571.
+
+Four older tests changed with the rules they hold: a crafter that is handed a blocked result is at its lazy tick; the piston that the world stops now meets bedrock, since stone is pushed; the gauge's rule is told the tick; a printed
+gauge's settings have one more number, its timer.
+
+Played again in review, both modes. Two older faults of a restocking gauge were found and mended there: it ordered again after the world was opened, for goods still on their way
+(8 of 8 before, 4 of 4 on main, 0 of 8 now), and it ran short for good when goods came by hopper instead of in a package (8 of 20 kept, now 20). Sixteen pistons at 8 to 256 rpm, through
+kills too, and pulleys broken, closed and killed on the way: nothing doubled or dropped. Gauges over ten minutes: 118 and 164 items ordered for as many taken. A gauge without an address sends
+nothing; one whose promises are cleared asks again once, after 2.2 seconds.
+
+Not played: the sounds by ear, the funnel's flap by eye (the observer saw its state change), other mods' blocks on a piston.
+
+## What machines do each tick, and the warnings at startup (branch `fix/machine-ticks-1`, #906, #851), in game on Dev `814d486`
+
+Main (`aa621811`) and the branch by the same scripts, in a single player world and on a dedicated server with a joined client, with the same results in both; building
+in creative, playing in survival with 20 health and no effects. Particles are the client's own count of each kind, the most at once.
+
+| | Main | Branch |
+| --- | --- | --- |
+| Create's stones in 144 new chunks, Overworld (single player, with a new seed each time; server, with one seed) | 0, 0 | 24,360 blocks of five stones; 9,515 of two |
+| The same in the Nether | 0, 0 | 14,518 and 23,376 scoria and scorchia |
+| Zinc ore in the same Overworld chunks | 8,476 and 10,346 | 10,159 and 10,295 |
+| The Nether's new chunks with `disableWorldGen` on (server) | not run | none of the stones |
+| A placard, a desk bell and an item hatch on, the world closed and opened again | all three stay on; the placard takes no click any more | all three go off, the placard works |
+| A placard given its item | no particles | 10 red dust |
+| A peculiar bell hung over soul fire | turns haunted, no flames | turns haunted, 16 to 24 soul flames, and souls |
+| A haunted bell put down | nothing | souls |
+| Six blocks of experience | nothing | sparkle |
+| Two crushing wheels turning | no crits | crits |
+| A sticker that grabs a block | nothing | 40 crumbs of slime |
+| A slime ball on a chassis | nothing | one speck |
+| A blaze caught with an empty burner | no flames | 40 flames |
+| A nozzle on a fan at 256 rpm, -256 and 32 | no puffs | puffs, fewer at 32 |
+| The first bucket into a tank (creative, as in Create) | nothing | a splash |
+
+The warnings at every start: the one on a missing renderer, for seats and for what stands under a moving structure, is gone. The one on the tag
+`c:teleporting_not_supported`, whose entities of Create's the game takes into no tag, so that it dropped all of it (`API_GAPS.md`), is now one line that says the port's file
+replaces Create's. Two stay. `c:tea` is read once before the port's tea exists: a temporary log line showed it with `create:flowing_tea` and `create:tea`
+as the server's data was loaded and 100 ticks later. The line on the jar's `worldgen/configured_feature` is about Create's own files in the older game's form; the
+port's have the new one.
+
+Held by tests only: the chain heard as a frogport hangs a package on it, a bucket's pitch by how full the tank is, which falls of a package are heard. A package dropped 9 blocks onto smooth stone
+landed with one thud and the stone's own sound, and one dropped 2 blocks with none, by a temporary log line in both modes. Experience nuggets were used in both modes; their new sound wasn't recorded.
+
+Played again in review: 300 deposits for each dimension against Create's own maths run on the game's noise, the same amounts of each stone; 1,296 chunks of the Overworld
+and 1,623 of the Nether compared block by block with main, only natural ground replaced; 1,024 chunks made in the same time as on main, three times each; `disableWorldGen` in new chunks of
+both dimensions; a world of main opened and continued. Pulses on a platform that lands went off, and 240 on as the world was closed were off after it was opened (240 on main). New
+chunks have zinc in other spots than main for the same seed, as much of it. 50 crushing wheels, 100 nozzles and 200 falling packages cost what they do on main.
+
+Not played: the sounds by ear, comparators, an item hatch through a reload, other mods' ores beside Create's.
+
+## Four finds for addons (branch `fix/addon-finds-1`, #1629, #1543, #1369, #1266), in game on Dev `814d486`
+
+Main and the branch by the same scripts with the same probe addon, in a single player world and on a dedicated server with a joined client; building in creative,
+playing in survival with 20 health and no effects. The games ran on the branch before #1666 was merged into it; the checks after it.
+
+400 blocks of another mod on one moving structure, each drawn by that mod and asking Create for its speed. Milliseconds a frame, the median. Other games ran on the
+machine all the while (load 3 to 8 on 14 cores), so read them against each other only.
+
+| | Main, single player | Branch, single player | Main, server | Branch, server |
+| --- | --- | --- | --- | --- |
+| On a piston, moving | 11.0 | 3.1 | 9.8 | 3.1 |
+| The same, standing | 1.5 | 1.4 | 1.4 | 1.4 |
+| On a bearing | 3.8 | 3.3 | 3.1 | 2.9 |
+| On a cart | 3.5 | 4.0 | 3.1 | 3.3 |
+| 400 of Create's own encased shafts on a piston, moving | 1.9 | 1.9 | 1.9 | 1.8 |
+
+A profile of main on the piston had 88% of the time for drawing these blocks in the question for the speed: it copied the data of the piston, the whole structure in it, for
+each block and frame. The pictures of piston, bearing and cart look the same on both. The cart was measured ten more times on each in single player, in turns:
+median 2.9 on main (2.7 to 3.2), 3.0 on the branch (2.8 to 3.7).
+
+| | Main | Branch, single player | Branch, server |
+| --- | --- | --- | --- |
+| Arms with an addon's point whose aim follows its block, four facings | the claw goes to the same spot on all four | to each block's own mark | the same |
+| The block turned in place | the same spot | to the mark | the same |
+| The arm and its block turned a quarter on a bearing, landed | the same spot | to the mark | the same |
+| 20 iron for each arm, counted in both containers and on the ground | all there | all there | all there |
+| An addon's schedule instruction on a train with 900 energy, 16 items and 2,000 mB | sees no cargo, goes to "Empty" | sees all three, goes to "Full" | the same |
+| The same on an empty train with 100 energy | sees no cargo, goes to "Empty" | goes to "Empty" | the same |
+
+#1266 is tests only. Each new test was seen to fail with its line of the game's code taken out.
+
+Played again in review, both modes: blocks registered with `register_part` on a piston took 320 ms a frame on main and take 3. A rider's renderer that asks for
+another block's speed gets that block's, as on main (mended in review; seen on bearing, piston, gantry, pulley, elevator, cart and train). Arms on a ceiling, aims that are NaN or
+far off, blocks turned or replaced mid-swing, and four schematics turned and mirrored (single player): every item there. An instruction that tries again, after a kill too, and through a portal.
+
+Not played: real addons, a chosen arm point whose block is turned before the arm is placed.
+
 ## Small finds: what is left of a Create for Java world, a broken station, the wand and tanks (branch `fix/small-finds-4`, #1493, #1651, #1638, #1571), in game on Dev `814d486`
 
 Main and the branch played by the same scripts, in single player and on a dedicated server with a joined client, the same results in both: building in

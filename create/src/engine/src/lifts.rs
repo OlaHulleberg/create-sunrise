@@ -185,14 +185,22 @@ impl Lifts {
                 }
             }
             Block::ElevatorPulley => {
-                if !self.elevators.contains_key(&pos)
-                    && let Some(Held::Elevator(e)) = self.saved.remove(&pos)
-                {
-                    let c = self.columns.entry(e.column).or_default();
-                    c.active = true;
-                    self.travelling.insert(pos);
-                    self.elevators.insert(pos, e);
-                    self.changes.push(pos);
+                if self.elevators.contains_key(&pos) || self.pulleys.contains_key(&pos) {
+                    return;
+                }
+                match self.saved.remove(&pos) {
+                    Some(Held::Elevator(e)) => {
+                        let c = self.columns.entry(e.column).or_default();
+                        c.active = true;
+                        self.travelling.insert(pos);
+                        self.elevators.insert(pos, e);
+                        self.changes.push(pos);
+                    }
+                    Some(Held::Pulley(p)) if p.mirrors.is_some() => {
+                        self.pulleys.insert(pos, p);
+                        self.changes.push(pos);
+                    }
+                    _ => {}
                 }
             }
             Block::ElevatorContact => {
@@ -241,10 +249,12 @@ impl Lifts {
             Block::RopePulley => self.pulleys.remove(&pos).map(Held::Pulley),
             Block::ElevatorPulley => {
                 self.travelling.remove(&pos);
-                self.elevators.remove(&pos).map(|e| {
+                let mirror = self.pulleys.remove(&pos).map(Held::Pulley);
+                let elevator = self.elevators.remove(&pos).map(|e| {
                     self.set_active(e.column, false);
                     Held::Elevator(e)
-                })
+                });
+                elevator.or(mirror)
             }
             Block::ElevatorContact => {
                 if let Some(f) = info.facing {
@@ -267,6 +277,33 @@ impl Lifts {
             self.changes.push(pos);
         }
         held
+    }
+
+    /// `mirrorParent` of the rope or elevator pulley at `pos`.
+    pub fn mirrored(&self, pos: [i32; 3]) -> Option<[i32; 3]> {
+        self.pulleys.get(&pos)?.mirrors
+    }
+
+    /// `mirrorChildren` of the pulley at `pos`.
+    pub fn mirrors_of(&self, pos: [i32; 3]) -> Vec<[i32; 3]> {
+        let children = self.pulleys.iter();
+        let mut children: Vec<_> = children
+            .filter(|(_, p)| p.mirrors == Some(pos))
+            .map(|(p, _)| *p)
+            .collect();
+        children.sort_unstable();
+        children
+    }
+
+    /// How far out the rope of the pulley at `pos` is as its structure moves.
+    pub fn hangs_at(&self, pos: [i32; 3]) -> Option<f32> {
+        let pulley = self.pulleys.get(&pos).map(|p| p.offset);
+        pulley.or_else(|| self.elevators.get(&pos).map(|e| e.offset))
+    }
+
+    /// Whether what the pulley at `pos` moves waits for its block to be told of.
+    pub fn awaits(&self, pos: [i32; 3]) -> bool {
+        self.saved.contains_key(&pos)
     }
 
     /// What the contact at `pos` holds, taken away.

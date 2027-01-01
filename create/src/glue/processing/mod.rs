@@ -26,7 +26,7 @@
 
 pub(crate) mod addon;
 pub(crate) mod addon_recipes;
-mod air;
+pub(super) mod air;
 mod application;
 pub(crate) mod assembly_steps;
 pub(crate) mod automation;

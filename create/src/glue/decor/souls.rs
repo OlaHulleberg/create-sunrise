@@ -68,6 +68,14 @@ pub(super) fn rung(dim: usize, pos: [i32; 3]) {
     });
 }
 
+/// `HauntedBellBlock.onPlace`: a haunted bell put down, or a bell turned into one, gives off souls.
+pub(super) fn placed(dim: usize, pos: [i32; 3]) {
+    LEVELS.with_borrow_mut(|l| {
+        let effects = &mut l.entry(dim).or_default().effects;
+        effects.insert(pos, soul::EFFECT_TICKS);
+    });
+}
+
 /// `HauntedBellMovementBehaviour.visitNewPosition`: a haunted bell on a moving structure sends a
 /// pulse as far as one in the hand.
 pub(in crate::glue) fn carried(dim: usize, pos: [i32; 3]) {

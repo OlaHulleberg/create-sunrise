@@ -102,6 +102,9 @@ pub struct Pulley {
     /// `PulleyBlockEntity` restoring its own, as `ChainPulleyBlockEntity`). Saved with it, so a
     /// pair whose mod is gone is never put back as Create's rope.
     pub family: Option<String>,
+    /// `mirrorParent`: the pulley whose structure this one only holds on to with its own rope, going
+    /// where that one goes (`isPassive`). It has no blocks of its own, and hung `initial` down.
+    pub mirrors: Option<[i32; 3]>,
 }
 
 /// What a tick of a running pulley does.
@@ -131,7 +134,17 @@ impl Pulley {
             stalled: false,
             limit: None,
             family: None,
+            mirrors: None,
         }
+    }
+
+    /// `PulleyBlockEntity.startMirroringOther`: the pulley at `pos`, its rope `hung` down, follows the
+    /// one at `parent`, whose rope is `offset` out.
+    pub fn mirroring(pos: [i32; 3], hung: i32, parent: [i32; 3], offset: f32, range: i32) -> Self {
+        let mut p = Self::new([pos[0], pos[1] - hung - 1, pos[2]], hung, range, Vec::new());
+        p.offset = offset;
+        p.mirrors = Some(parent);
+        p
     }
 
     /// `LinearActuatorBlockEntity.getMovementSpeed`: [`movement`] held to the limit left.
@@ -227,6 +240,21 @@ impl Pulley {
         }
         Step::Move(speed)
     }
+}
+
+/// The pulleys that start mirroring the one at `pulley` as it takes `blocks`, as `assemble` looks for
+/// them: over each block at the anchor's own height with none of the structure above it.
+pub fn mirror_cells(
+    pulley: [i32; 3],
+    anchor: [i32; 3],
+    blocks: &[([i32; 3], u32)],
+) -> Vec<[i32; 3]> {
+    colliders(blocks, Dir::Up)
+        .into_iter()
+        .filter(|o| o[1] == 0)
+        .map(|o| [anchor[0] + o[0], pulley[1], anchor[2] + o[2]])
+        .filter(|p| *p != pulley)
+        .collect()
 }
 
 /// Where `PulleyBlockEntity.disassemble` puts rope (`ropes`, below the pulley) and the magnet

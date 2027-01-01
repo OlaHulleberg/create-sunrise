@@ -185,6 +185,11 @@ pub(in crate::glue) mod tests {
         dispatch_block_entity_on_load(BlockEntityOnLoadCall { id, subject });
     }
 
+    /// The block entities put over ones clients were sent, since this was last asked.
+    pub(in crate::glue) fn replaced() -> Vec<(usize, [i32; 3])> {
+        REPLACED.take()
+    }
+
     /// The game loads `data` into the block entity of type `id` at `pos`.
     pub(in crate::glue) fn load(
         server: &TestServer,
@@ -288,7 +293,7 @@ pub(in crate::glue) mod tests {
                         server.set_entity_kind(AT, id);
                         let mut came = || {
                             tell(&mut server, AT, id);
-                            REPLACED.with_borrow_mut(std::mem::take)
+                            replaced()
                         };
                         assert_eq!(came(), [], "{kind}: none was sent");
                         let used = Compound::from([(key.into(), Tag::Int(1))]);

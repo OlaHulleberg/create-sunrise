@@ -107,6 +107,12 @@ pub fn survives(facing: Dir, behind: Option<Dir>) -> bool {
     behind == Some(facing)
 }
 
+/// Where a nozzle on the front of the fan at `fan` stands.
+pub fn in_front(fan: [i32; 3], facing: Dir) -> [i32; 3] {
+    let o = facing.offset();
+    std::array::from_fn(|i| fan[i] + o[i])
+}
+
 /// `VecHelper.getCenterOf`.
 pub fn center(pos: [i32; 3]) -> [f64; 3] {
     pos.map(|v| f64::from(v) + 0.5)

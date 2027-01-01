@@ -87,7 +87,6 @@ pub(super) fn remove_panel(n: &mut Net, pp: PanelPos) -> bool {
     };
     n.unknown.remove(&pp);
     n.due.remove(&pp);
-    n.timers.remove(&pp);
     for (other, g) in n.gauges.iter_mut() {
         let before = (g.inputs.len(), g.outputs.len());
         g.inputs.retain(|i| i.from != pp);
@@ -136,7 +135,6 @@ pub(super) fn keep_only(n: &mut Net, pos: [i32; 3], listed: &[u8]) {
         if n.gauges.remove(&pp).is_some() {
             n.unknown.remove(&pp);
             n.due.remove(&pp);
-            n.timers.remove(&pp);
             n.redraw.push(pos);
             n.unsaved.push(chunk_of(pos));
         }
@@ -198,7 +196,7 @@ pub(super) fn check_redstone_input(lv: &ServerLevel<'_>, pp: PanelPos) {
             return;
         }
         g.redstone_powered = power;
-        n.timers.insert(pp, now);
+        g.set_timer(1);
         schedule(n, pp, now);
         n.redraw.push(pp.0);
         n.unsaved.push(chunk_of(pp.0));
@@ -287,6 +285,12 @@ pub(super) fn look(lv: &mut ServerLevel<'_>, dim: usize, pp: PanelPos, now: u64)
     } else {
         network_stock(lv, dim, panel.network, false).count_of(&item)
     };
+    // What arrived since the last look paid off its promises (`submitNewArrivals`).
+    if let Some(promises) = with(dim, |n| {
+        n.gauges.get(&pp).map(|g| g.restocker_promises.clone())
+    }) {
+        panel.restocker_promises = promises;
+    }
     let expiry = panel.promise_expiry();
     let promised = if panel.restocker {
         panel.restocker_promises.total(&item, expiry, now)
@@ -303,7 +307,17 @@ pub(super) fn look(lv: &mut ServerLevel<'_>, dim: usize, pp: PanelPos, now: u64)
         })
     };
     let before = panel.clone();
-    let mut step = panel.look(max, in_storage, promised, unloaded);
+    // `getConfigRequestIntervalInTicks`.
+    let interval = config::rules().factory_gauge_timer as u32;
+    let step = panel.look(max, in_storage, promised, unloaded, (now, interval));
+    if let Some(from) = panel.counts_from {
+        let at = from + u64::from(panel.timer);
+        with(dim, |n| {
+            if let Some(due) = n.due.get_mut(&pp) {
+                *due = at.min(*due);
+            }
+        });
+    }
     // `tickStorageMonitor`: the confirm sounds as it becomes satisfied.
     if !before.satisfied && panel.satisfied && panel.demand(max) > 0 {
         let at = pos.map(|v| f64::from(v) + 0.5);
@@ -326,18 +340,6 @@ pub(super) fn look(lv: &mut ServerLevel<'_>, dim: usize, pp: PanelPos, now: u64)
             None,
         );
     }
-    // `tickRequests`' timer (`getConfigRequestIntervalInTicks`).
-    if step != GaugeStep::Idle {
-        let due = with(dim, |n| n.timers.get(&pp).copied().unwrap_or(0));
-        if now < due {
-            step = GaugeStep::Idle;
-        } else {
-            with(dim, |n| {
-                n.timers
-                    .insert(pp, now + config::rules().factory_gauge_timer as u64)
-            });
-        }
-    }
     let changed = shown_changed(&before, &panel);
     if before.satisfied != panel.satisfied {
         notify_links(dim, &panel.links);
@@ -349,6 +351,10 @@ pub(super) fn look(lv: &mut ServerLevel<'_>, dim: usize, pp: PanelPos, now: u64)
         }
         if changed {
             n.redraw.push(pos);
+        }
+        // What it asks for is promised, and its timer starts again.
+        if step != GaugeStep::Idle {
+            n.unsaved.push(chunk_of(pos));
         }
     });
     match step {
@@ -1008,8 +1014,7 @@ pub(super) fn set_amount(lv: &mut ServerLevel<'_>, pp: PanelPos, row: i32, value
         g.count = count;
         g.up_to = up_to;
         // `resetTimerSlightly`.
-        n.timers
-            .insert(pp, now + config::rules().factory_gauge_timer as u64 / 2);
+        g.set_timer(config::rules().factory_gauge_timer as u32 / 2);
         schedule(n, pp, now);
         n.redraw.push(pp.0);
         n.unsaved.push(chunk_of(pp.0));
@@ -1196,12 +1201,13 @@ pub(super) fn configure(lv: &mut ServerLevel<'_>, player: PlayerRef, pp: PanelPo
             return;
         };
         if c.clear_promises {
-            // `forceClearPromises`.
+            // `forceClearPromises` and `resetTimerSlightly`.
             if let Some(u) = n.unknown.get_mut(&pp) {
                 u.promises.clear();
             }
             if let Some(item) = g.filter.clone() {
                 g.restocker_promises.clear(&item);
+                g.set_timer(config::rules().factory_gauge_timer as u32 / 2);
                 if let Some(p) = n.promises.get_mut(&g.network) {
                     p.clear(&item);
                     mark_dirty();
@@ -1326,14 +1332,8 @@ pub(super) fn relocate(lv: &mut ServerLevel<'_>, player: PlayerRef, from: PanelP
         let Some(p) = n.gauges.remove(&from) else {
             return;
         };
-        for (k, v) in [(n.due.remove(&from), true), (n.timers.remove(&from), false)] {
-            if let Some(t) = k {
-                if v {
-                    n.due.insert(to, t);
-                } else {
-                    n.timers.insert(to, t);
-                }
-            }
+        if let Some(t) = n.due.remove(&from) {
+            n.due.insert(to, t);
         }
         if let Some(f) = n.flashes.remove(&from) {
             n.flashes.insert(to, f);
@@ -1477,6 +1477,7 @@ pub(super) fn save(
                         i32::from(g.satisfied),
                         i32::from(g.promised_satisfied),
                         i32::from(g.waiting),
+                        g.timer_at(now) as i32,
                     ]),
                 ),
                 (
@@ -1604,6 +1605,7 @@ pub(super) fn load(host: &dyn crate::platform::Host, n: &mut Net, now: u64, list
         g.satisfied = at(5) != 0;
         g.promised_satisfied = at(6) != 0;
         g.waiting = at(7) != 0;
+        g.timer = at(8).max(0) as u32;
         g.recipe_address = text(c.get(&"RecipeAddress".into()));
         g.inputs = ints(c.get(&"Inputs".into()))
             .as_chunks::<6>()

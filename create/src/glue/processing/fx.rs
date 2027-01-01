@@ -18,8 +18,8 @@
 use super::stacks;
 use crate::glue::kinetics;
 use crate::platform::{
-    BlockEntityDataReceivedEvent, BlockState, ClientHost, Compound, LevelRef, ParticleKey,
-    ParticleOptions, Registrar, Tag,
+    BlockEntityDataReceivedEvent, BlockState, ClientHost, Compound, HostBlockStates, LevelRef,
+    ParticleKey, ParticleOptions, Registrar, Tag,
 };
 use create_engine::Block;
 use create_engine::kinetics::Dir;
@@ -38,6 +38,7 @@ struct Keys {
     lava: ParticleKey,
     soul: ParticleKey,
     enchanted_hit: ParticleKey,
+    end_rod: ParticleKey,
 }
 
 static KEYS: OnceLock<Keys> = OnceLock::new();
@@ -53,10 +54,13 @@ pub(super) fn register(r: &mut dyn Registrar) {
         lava: r.particle_key("minecraft:lava"),
         soul: r.particle_key("minecraft:soul"),
         enchanted_hit: r.particle_key("minecraft:enchanted_hit"),
+        end_rod: r.particle_key("minecraft:end_rod"),
     });
     let _ = WIFI.set(crate::glue::particle_type(r, "create:wifi"));
     crate::glue::states::block_part(r, Block::LitBlazeBurner, LitFlame);
     crate::glue::states::block_part(r, Block::BlazeBurner, Crackle);
+    crate::glue::states::block_part(r, Block::CrushingWheelController, Crits);
+    crate::glue::states::block_part(r, Block::ExperienceBlock, Sparks);
 }
 
 pub(super) fn particle_providers(providers: &mut dyn crate::platform::ParticleProviders) {
@@ -95,6 +99,47 @@ impl crate::platform::BlockPart for Crackle {
         }
         let tone = fx::burner_crackle(r.next_float(), r.next_float());
         crackle(host, [event.pos.x, event.pos.y, event.pos.z], tone);
+    }
+}
+
+/// `CrushingWheelControllerBlock.animateTick`: crits between two wheels that crush.
+struct Crits;
+
+#[crate::platform::sunrise_part]
+impl crate::platform::BlockPart for Crits {
+    fn animate_tick(
+        &self,
+        host: &mut dyn ClientHost,
+        event: &mut crate::platform::AnimateTickEvent<'_>,
+    ) {
+        let facts = host.block_states();
+        let valid = matches!(event.state.property(&facts, "valid"), Ok(Some("true")));
+        if let Some(keys) = KEYS.get().filter(|_| valid) {
+            let pos = [event.pos.x, event.pos.y, event.pos.z];
+            let at = fx::crusher_crit(pos, &mut || event.random.next_float());
+            host.add_particle(&ParticleOptions::simple(keys.crit), at, [0.0; 3]);
+        }
+    }
+}
+
+/// `ExperienceBlock.animateTick`: a block of experience sparkles.
+struct Sparks;
+
+#[crate::platform::sunrise_part]
+impl crate::platform::BlockPart for Sparks {
+    fn animate_tick(
+        &self,
+        host: &mut dyn ClientHost,
+        event: &mut crate::platform::AnimateTickEvent<'_>,
+    ) {
+        let Some(keys) = KEYS.get() else {
+            return;
+        };
+        let pos = [event.pos.x, event.pos.y, event.pos.z];
+        let drift = [0; 3].map(|_| event.random.next_gaussian());
+        if let Some(s) = fx::experience(pos, drift, &mut || event.random.next_float()) {
+            add(host, &ParticleOptions::simple(keys.end_rod), s);
+        }
     }
 }
 

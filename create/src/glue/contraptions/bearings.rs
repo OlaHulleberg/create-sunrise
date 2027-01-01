@@ -113,6 +113,14 @@ fn chassis_held(host: &dyn crate::platform::Host, held: Option<&str>) -> Held {
     }
 }
 
+/// A speck of slime where a slime ball was pressed on (`addParticle(ITEM_SLIME, ..)`).
+fn slime(host: &mut dyn ClientHost, click: &BlockClick<'_>) {
+    if let Some(&key) = ITEM_SLIME.get() {
+        let options = crate::platform::ParticleOptions::simple(key);
+        host.add_particle(&options, click.hit.point, [0.0; 3]);
+    }
+}
+
 /// `AbstractChassisBlock.useItemOn` on the client: the click is taken where the server would
 /// change the chassis.
 fn predict_chassis(
@@ -124,7 +132,7 @@ fn predict_chassis(
     let (name, props) = super::state_name_props(&*host, event.state)?;
     let level = host.level(host.dimension())?;
     let held = click.stack.map(|s| s.item().name(&*host));
-    glued_props(
+    let glued = glued_props(
         player.may_build(&*host) == Some(true),
         &name,
         props,
@@ -137,8 +145,11 @@ fn predict_chassis(
             let state = level.block_state(&*host, add(click.pos, f))?;
             super::state_name_props(&*host, state)
         },
-    )
-    .map(|(_, _)| InteractionResult::Success)
+    );
+    glued.map(|_| {
+        slime(host, click);
+        InteractionResult::Success
+    })
 }
 
 fn use_chassis(
@@ -391,14 +402,8 @@ fn predict_piston(
     if answer == create_engine::piston::Click::Pass {
         return None;
     }
-    if answer == create_engine::piston::Click::MakeSticky
-        && let Some(&key) = ITEM_SLIME.get()
-    {
-        host.add_particle(
-            &crate::platform::ParticleOptions::simple(key),
-            click.hit.point,
-            [0.0; 3],
-        );
+    if answer == create_engine::piston::Click::MakeSticky {
+        slime(host, click);
     }
     Some(InteractionResult::Success)
 }
@@ -1955,14 +1960,24 @@ fn move_piston(lv: &mut ServerLevel<'_>, pos: [i32; 3], rpm: f32) {
     // `moveAndCollideContraption`: moved into the world, it stops at the whole offset it
     // came from (`collided`).
     if !stalled && piston_collides(lv, pos, facing, rpm) {
-        with_world(|w| {
-            if let Some(m) = w.dims[dim].pistons.get_mut(&pos) {
-                use create_engine::piston::grid_offset;
-                let v = m.step(rpm, facing);
-                m.offset = grid_offset(grid_offset(m.offset, m.range) - v, m.range);
-            }
+        let extends = with_world(|w| {
+            use create_engine::piston::{grid_offset, movement};
+            let m = w.dims[dim].pistons.get_mut(&pos)?;
+            let v = m.step(rpm, facing);
+            m.offset = grid_offset(grid_offset(m.offset, m.range) - v, m.range);
+            Some(movement(rpm, facing, m.offset, m.range) > 0.0)
         });
         try_disassemble_piston(lv, pos);
+        // `MechanicalPistonBlockEntity.collided`: taken apart while it extends, it starts again with
+        // what it met.
+        if extends.flatten() == Some(true) {
+            with_world(|w| {
+                let d = &mut w.dims[dim];
+                if !d.pistons.contains_key(&pos) {
+                    d.request_assembly(Block::MechanicalPiston, pos);
+                }
+            });
+        }
         return;
     }
     let mut locked = false;
@@ -5366,18 +5381,24 @@ mod assembly_order_tests {
         );
     }
 
-    /// A piston that meets the world halfway stops there (`tryDisassemble`) with its speed
-    /// unchanged; the stop's own writes (`3 | 16`) are no speed change, so it stays put.
+    const BEDROCK: &str = "minecraft:bedrock";
+
+    /// A piston that meets what it can't move halfway stops there (`tryDisassemble`) with its speed
+    /// unchanged: it looks once more (`collided`), then stays put.
     #[test]
     fn a_piston_stopped_by_the_world_stays_stopped_at_its_speed() {
         isolated_assembly(
             "glue::contraptions::bearings::assembly_order_tests::a_piston_stopped_by_the_world_stays_stopped_at_its_speed",
             || {
-                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                let (mut s, world) = TestServer::with_extra_states(&[], &[(BEDROCK, 0)], |r| {
+                    r.block_key(BEDROCK);
+                });
                 with_test_world(world, || {
                     let wall = [3, 64, 0];
+                    let bedrock = s.state(BEDROCK);
+                    s.destroy_speeds.insert(bedrock, -1.0);
                     for (pos, name) in [
-                        (wall, STONE),
+                        (wall, BEDROCK),
                         (MOTOR, MOTOR_UP),
                         ([-1, 64, 0], POLE_EAST),
                         (POLE, POLE_EAST),
@@ -5398,7 +5419,8 @@ mod assembly_order_tests {
                         ticks += 1;
                     }
                     assert_eq!(s.level().block_state(SEGMENT), Some(s.state(HEAD_EAST)));
-                    assert_eq!(s.level().block_state(wall), Some(s.state(STONE)));
+                    assert_eq!(s.level().block_state(wall), Some(s.state(BEDROCK)));
+                    game_tick(&mut s);
                     s.writes.clear();
                     for _ in 0..20 {
                         game_tick(&mut s);
@@ -5409,6 +5431,36 @@ mod assembly_order_tests {
                         s.level().block_state(PISTON),
                         Some(s.state(PISTON_EAST_EXTENDED))
                     );
+                });
+            },
+        );
+    }
+
+    /// `MechanicalPistonBlockEntity.collided`: a piston that meets a block on its way out takes it
+    /// along and goes on; one that meets one on its way in stops.
+    #[test]
+    fn an_extending_piston_pushes_a_block_it_meets() {
+        isolated_assembly(
+            "glue::contraptions::bearings::assembly_order_tests::an_extending_piston_pushes_a_block_it_meets",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                with_test_world(world, || {
+                    for (pos, name) in [
+                        ([3, 64, 0], STONE),
+                        (MOTOR, MOTOR_UP),
+                        ([-1, 64, 0], POLE_EAST),
+                        (POLE, POLE_EAST),
+                        (PISTON, PISTON_EAST),
+                    ] {
+                        place(&mut s, pos, name);
+                    }
+                    with_world(|w| w.read_motor_setting(0, MOTOR, -16));
+                    for _ in 0..90 {
+                        game_tick(&mut s);
+                    }
+                    assert_eq!(with_world(|w| w.dims[0].pistons.is_empty()), Some(true));
+                    let at: Vec<_> = (2..5).map(|x| s.blocks.get(&[x, 64, 0]).copied()).collect();
+                    assert_eq!(at[1..], [Some(s.state(HEAD_EAST)), Some(s.state(STONE))]);
                 });
             },
         );

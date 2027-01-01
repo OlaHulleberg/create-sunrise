@@ -653,6 +653,24 @@ impl Hasher for Fnv {
 }
 
 impl Printer {
+    /// Every position of the one block thick shell round the print's bounds, in the world.
+    fn around(&self, mut each: impl FnMut([i32; 3])) {
+        let (lo, hi) = (self.min.map(|v| v - 1), self.max.map(|v| v + 1));
+        for z in lo[2]..=hi[2] {
+            for y in lo[1]..=hi[1] {
+                let side = [(y, 1), (z, 2)]
+                    .iter()
+                    .any(|(v, i)| [lo[*i], hi[*i]].contains(v));
+                let step = if side { 1 } else { (hi[0] - lo[0]) as usize };
+                for x in (lo[0]..=hi[0]).step_by(step) {
+                    if let Some(pos) = checked_add(self.anchor, [x, y, z]) {
+                        each(pos);
+                    }
+                }
+            }
+        }
+    }
+
     /// What the block at `rel` costs (`getCurrentRequirement`).
     pub fn requirement<'a>(&'a self, rel: [i32; 3], entry: &'a Entry) -> &'a Requirement {
         self.required.get(&rel).unwrap_or(&entry.requirement)
@@ -1236,6 +1254,10 @@ pub trait CannonWorld {
     fn output_empty(&mut self) -> bool;
     /// `finishedPrinting`: the schematic out of slot 0, one more empty schematic in slot 1.
     fn finish_blueprint(&mut self);
+    /// Water standing at `pos` flows again (`SchematicPrinter.sendBlockUpdates`).
+    fn wake_water(&mut self, pos: [i32; 3]) {
+        let _ = pos;
+    }
     /// An expired or broken schematic: slot 0 emptied, slot 1 a single empty schematic.
     fn expire_blueprint(&mut self);
     /// One gunpowder from slot 4.
@@ -2085,7 +2107,7 @@ impl Cannon {
         if self.missing.is_none() && !self.position_not_loaded {
             let entries = &l.entries;
             if !l.printer.advance(|i| entries[i as usize].defer) {
-                self.finished(w);
+                self.finished(w, &l.printer);
                 return false;
             }
         }
@@ -2296,8 +2318,11 @@ impl Cannon {
         false
     }
 
-    /// `finishedPrinting` (the water ticks Create schedules round a cleared print are not).
-    fn finished(&mut self, w: &mut impl CannonWorld) {
+    /// `finishedPrinting`.
+    fn finished(&mut self, w: &mut impl CannonWorld, printer: &Printer) {
+        if self.options.replace_mode == REPLACE_EMPTY {
+            printer.around(|pos| w.wake_water(pos));
+        }
         w.finish_blueprint();
         self.has_blueprint = false;
         self.state = State::Stopped;
@@ -3143,6 +3168,7 @@ mod tests {
 
     /// A small world: blocks by position, items in one inventory, gunpowder in slot 4.
     struct Fake {
+        woken: Vec<[i32; 3]>,
         blueprint: Blueprint,
         output: u32,
         gunpowder: u32,
@@ -3269,6 +3295,9 @@ mod tests {
         fn finish_blueprint(&mut self) {
             self.blueprint = Blueprint::Empty;
             self.output += 1;
+        }
+        fn wake_water(&mut self, pos: [i32; 3]) {
+            self.woken.push(pos);
         }
         fn expire_blueprint(&mut self) {
             self.blueprint = Blueprint::Empty;
@@ -3413,6 +3442,7 @@ mod tests {
             1,
         );
         Fake {
+            woken: Vec::new(),
             blueprint: deployed(),
             output: 0,
             gunpowder: 1,
@@ -3460,6 +3490,27 @@ mod tests {
             next = c.next_wake(t);
         }
         ticks
+    }
+
+    #[test]
+    fn a_print_that_clears_lets_the_water_round_it_flow() {
+        for (mode, woken) in [(REPLACE_SOLID, 0), (REPLACE_EMPTY, 5 * 3 * 3 - 3)] {
+            let mut f = fake(3);
+            let mut c = Cannon::new([0, 0, 0], Options::default());
+            c.options.replace_mode = mode;
+            c.tick(1, &mut f);
+            c.configure(2, Configure::Play);
+            run(&mut c, &mut f, 2, 200);
+            assert_eq!(c.status, Status::Finished);
+            f.woken.sort_unstable();
+            f.woken.dedup();
+            assert_eq!(f.woken.len(), woken);
+            assert!(
+                !f.woken
+                    .iter()
+                    .any(|p| (10..13).contains(&p[0]) && p[1..] == [0, 0])
+            );
+        }
     }
 
     #[test]

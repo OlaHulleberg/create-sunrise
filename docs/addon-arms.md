@@ -63,12 +63,36 @@ literals, so fields added later don't break your code.
   `[0.5, 1.0 / 16.0, 0.5]` for 1/16 above the bottom). Each offset coordinate must be
   finite and in `[-1.0, 2.0]` (one block of margin around the block); `register_point`
   rejects an invalid offset with `RegisterPointError::InvalidOffset`. `.with_offset`
-  clears `top_face` and `.with_top_face` clears any offset.
+  clears `top_face` and `.with_top_face` clears any offset. That offset is fixed along the
+  world's axes: for a block that can be turned, keep its x and z at 0.5 or use the next one.
+- From the release after `6.0.11-0.2.15`, `.with_offset_by_state(offset)` asks
+  `fn(BlockState, &[(&str, &str)]) -> [f32; 3]` for that offset, with the block's state and its
+  properties, as a Java point can read its `cachedState` in `getInteractionPositionVector`:
+
+  ```rust
+  /// Over the tray, an eighth from the front.
+  fn tray(_: BlockState, properties: &[(&str, &str)]) -> [f32; 3] {
+      let facing = properties.iter().find(|(key, _)| *key == "facing");
+      match facing.map(|(_, value)| *value) {
+          Some("east") => [0.875, 0.0625, 0.5],
+          Some("south") => [0.5, 0.0625, 0.875],
+          Some("west") => [0.125, 0.0625, 0.5],
+          _ => [0.5, 0.0625, 0.125],
+      }
+  }
+
+  InteractionPoint::new(|_, _| true, add_ingredient).with_offset_by_state(tray)
+  ```
+
+  - The server asks it each time the arm looks at the point, so the claw follows a block that is turned where it
+    stands. A Java point keeps its first angles until the arm is loaded again.
+  - On a structure or in a schematic that is turned, the aim turns with the block.
+  - An answer out of `[-1.0, 2.0]` or not finite counts as none: the claw goes by `.with_offset`, called before it,
+    else by the block's centre or its top face.
+  - `.with_offset` and `.with_top_face` after it take it away.
 - **Difference from Java:** a Java point overrides `getInteractionPositionVector` and
-  `getInteractionDirection` freely; here the aim is one of the block's centre, its top face
-  or a bounded block-local offset, and the claw always points down. The offset is fixed along
-  the world's axes: it doesn't turn with the block's facing, where a Java point can read its
-  state. Keep x and z at 0.5 for a block that can be turned (#1369).
+  `getInteractionDirection` freely; here the aim is the block's centre, its top face or an
+  offset within a block of it, and the claw always points down.
 
 ## Scope
 

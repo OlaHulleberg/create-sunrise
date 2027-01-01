@@ -319,7 +319,7 @@ mod tests {
     use crate::api::trains::bogeys as api;
     use crate::glue::contraptions::recorded::Recorder;
     use crate::glue::deployer_clicks::{FAKE, PLAYER, POS};
-    use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+    use crate::glue::trains::test_server::{TestServer, block_parts, isolated_assembly};
     use crate::glue::world::with_test_world;
     use crate::platform::{ItemStack, ModEntry, RegistrationContext};
     use std::sync::OnceLock;
@@ -721,12 +721,29 @@ mod tests {
         );
     }
 
+    /// The game asks a bogey's block, Create's or another mod's, what a click does to it.
+    #[test]
+    fn a_click_reaches_a_placed_bogey() {
+        run(
+            "glue::trains::bogey_placed::tests::a_click_reaches_a_placed_bogey",
+            |_| {
+                let parts = block_parts();
+                for (state, _) in STATES {
+                    let block = crate::glue::states::split(state).0;
+                    let asked = format!("{} to block {block}", std::any::type_name::<Cycles>());
+                    let n = parts.iter().filter(|p| **p == asked).count();
+                    assert_eq!(n, 1, "{asked}: {parts:?}");
+                }
+            },
+        );
+    }
+
     /// `SyncedBlockEntity`: clients are sent the style and data they draw a placed bogey by.
     #[test]
     fn clients_are_told_a_placed_bogey_s_data() {
         run(
             "glue::trains::bogey_placed::tests::clients_are_told_a_placed_bogey_s_data",
-            |_| {
+            |s| {
                 crate::platform::__private::resolve_block_entity_types(["mymod:bogey"], |_| {
                     Some(())
                 })
@@ -741,6 +758,10 @@ mod tests {
                 let mut held = bogey.clone();
                 held.insert("Owner".into(), Tag::Int(4));
                 assert_eq!(told(&held), Some(bogey));
+                // One put over it comes with no key it lacks: clients are told it anew.
+                stand(s, WIDE, Compound::new());
+                crate::glue::told::tests::tell(s, POS, *KIND.get().unwrap());
+                assert_eq!(crate::glue::told::tests::replaced(), [(0, POS)]);
             },
         );
     }
