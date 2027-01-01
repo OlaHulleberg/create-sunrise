@@ -253,6 +253,7 @@ impl Hooks for Create {
     ) {
         if let Some(dim) = world::level_index(&host.job().dimension.to_string()) {
             persist::written(dim, host.job().pos, event.data);
+            glue::trains::left_over::column_written(dim, host.job().pos);
         }
     }
 
@@ -439,6 +440,15 @@ impl Hooks for Create {
         event: &mut crate::platform::PlayerInventoryChangedEvent<'_>,
     ) {
         glue::items::inventory_changed(&*host, event.player, event.stacks);
+    }
+
+    fn inventory_move_item(
+        &self,
+        host: &dyn crate::platform::Host,
+        event: &mut crate::platform::InventoryMoveItemEvent<'_>,
+    ) -> Flow {
+        glue::items::hopper_moves(host, event);
+        Flow::Continue
     }
 
     fn player_logged_in(&self, host: &mut dyn ServerHost, event: &mut PlayerLoggedInEvent<'_>) {

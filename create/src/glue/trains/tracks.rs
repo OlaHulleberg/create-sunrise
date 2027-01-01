@@ -1370,6 +1370,35 @@ pub(super) fn validate_column(lv: &mut ServerLevel<'_>, chunk: [i32; 2]) {
     })
     .unwrap_or_default();
     validate(lv, held);
+    drop_lost_points(lv);
+}
+
+/// Stations, signals and track observers of `lv` whose block a loaded column lacks go: the column
+/// was written without it and the railway not (the game was killed in between). Create's stay in
+/// its file, but a new one there has its own id.
+fn drop_lost_points(lv: &mut ServerLevel<'_>) {
+    let dim = lv.dim;
+    let known: Vec<Place> = with_world(|w| {
+        let r = &w.railway;
+        let of = r.stations.keys().chain(r.signals.keys());
+        let of = of.chain(r.observers.keys()).filter(|p| p.dim == dim);
+        of.copied().collect()
+    })
+    .unwrap_or_default();
+    for place in known {
+        let pos = place.pos;
+        if !crate::glue::column_told(dim, [pos[0] >> 4, pos[2] >> 4])
+            || !lv.is_loaded(pos)
+            || lv.block_state(pos).is_none()
+        {
+            continue;
+        }
+        let stands = lv.create_block(pos);
+        if with_world(|w| w.railway.lacks_block(place, stands)) == Some(true) {
+            with_world(|w| w.railway.lose_points(place, stands));
+            super::railway_data::mark_unsaved();
+        }
+    }
 }
 
 /// [`validate_column`] for every column of `lv` the subsystems have had, once the railway's saved
@@ -1383,6 +1412,7 @@ pub(super) fn validate_loaded(lv: &mut ServerLevel<'_>) {
     })
     .unwrap_or_default();
     validate(lv, held);
+    drop_lost_points(lv);
 }
 
 /// [`validate_column`] for the curves of the tracks `held`.
@@ -3186,6 +3216,93 @@ mod tests {
     use crate::glue::world::with_world;
     use crate::platform::{BlockState, LevelHost, prelude::PlayersHost as _};
     use create_engine::network::Place;
+
+    /// The railway's file and the station's column come in either order.
+    #[test]
+    fn a_station_its_column_lacks_goes_and_takes_its_train_s_station_with_it() {
+        use super::validate_loaded;
+        use crate::glue::trains::railway_data::tests::straight;
+        use crate::glue::trains::test_server::isolated_assembly;
+        use crate::glue::world::with_test_world;
+        use create_engine::network::SignalType;
+        use create_engine::track::TrackShape;
+        const AT: [i32; 3] = [0, 64, 2];
+        isolated_assembly(
+            "glue::trains::tracks::tests::a_station_its_column_lacks_goes_and_takes_its_train_s_station_with_it",
+            || {
+                let (mut s, world) = TestServer::with_create(
+                    &[
+                        ("create:track_station", 0),
+                        ("create:track_signal", 0),
+                        ("create:track", 0),
+                    ],
+                    &[],
+                );
+                with_test_world(world, || {
+                    let level = s.level().level;
+                    crate::glue::world::note_level(level, 0);
+                    straight(0.0);
+                    let place = Place { dim: 0, pos: AT };
+                    for (stands, file_first) in
+                        [(true, true), (true, false), (false, true), (false, false)]
+                    {
+                        crate::glue::forget_columns();
+                        with_world(|w| {
+                            w.railway.add_station(place);
+                            w.railway.trains[0].train.at_station = Some(place);
+                        });
+                        let block = if stands {
+                            "create:track_station"
+                        } else {
+                            "minecraft:air"
+                        };
+                        s.place(AT, block);
+                        let has = || {
+                            with_world(|w| {
+                                let at = w.railway.trains[0].train.at_station;
+                                (w.railway.stations.contains_key(&place), at.is_some())
+                            })
+                        };
+                        if file_first {
+                            validate_loaded(&mut s.level());
+                            assert_eq!(has(), Some((true, true)), "its column is away");
+                        }
+                        crate::glue::ensure_column_in(&mut s.level(), [0, 0]);
+                        if !file_first {
+                            with_world(|w| {
+                                w.railway.add_station(place);
+                                w.railway.trains[0].train.at_station = Some(place);
+                            });
+                            validate_loaded(&mut s.level());
+                        }
+                        assert_eq!(has(), Some((stands, stands)), "{stands} {file_first}");
+                    }
+                    // Another block stands there now: it stays, with what it points at.
+                    for (block, signal) in [("create:track_signal", true), ("create:track", false)]
+                    {
+                        s.place(AT, block);
+                        with_world(|w| {
+                            w.railway.set_track(place, TrackShape::Xo);
+                            w.railway.add_station(place);
+                            w.railway.add_signal(place, SignalType::Entry, false);
+                            w.railway.add_observer(place, false);
+                        });
+                        validate_loaded(&mut s.level());
+                        let left = with_world(|w| {
+                            let r = &w.railway;
+                            assert!(r.tracks.contains_key(&place));
+                            (
+                                r.stations.contains_key(&place),
+                                r.signals.contains_key(&place),
+                                r.observers.contains_key(&place),
+                            )
+                        });
+                        assert_eq!(left, Some((false, signal, false)), "{block}");
+                    }
+                });
+            },
+        );
+    }
 
     #[test]
     fn a_curve_s_particles_are_bounded() {

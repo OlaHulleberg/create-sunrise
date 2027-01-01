@@ -16,7 +16,7 @@ use super::super::server::ServerLevel;
 use super::super::world::{level_id, level_index, with_world};
 use super::super::world_data;
 use super::bogeys::{self, Placed as PlacedBogey};
-use super::{cargo, railway, railway_data, saved};
+use super::{cargo, left_over, railway, railway_data, saved};
 use crate::api::trains::bogeys::BOGEY_DATA_KEY;
 use crate::glue::contraptions::{self, CarriageOfJava, Missing, carriage_from_java, say_missing};
 use crate::glue::schematics;
@@ -54,7 +54,7 @@ const GRACE: i64 = 60;
 const LONG: i64 = 200;
 /// Ticks until a train that couldn't come is tried again.
 const AGAIN: i64 = 100;
-/// How long a tick looks at trains.
+/// How long a tick looks at trains, in all levels together, at one at least.
 const TURN: Duration = Duration::from_millis(10);
 /// The most memory a train takes while it is read.
 const ROOM: usize = 1 << 28;
@@ -101,11 +101,25 @@ struct Javas {
     looked: BTreeSet<u128>,
     /// The graph as of the last look.
     builds: u64,
+    /// The tick that last looked at trains, and how long it has.
+    turn: Option<(i64, Duration)>,
     said: usize,
 }
 
 thread_local! {
     static JAVAS: RefCell<Javas> = RefCell::default();
+    #[cfg(test)]
+    static ONE_A_TICK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether a tick that looked at trains for `spent` before, and again since `start`, is through
+/// with its [`TURN`].
+fn turn_over(spent: Duration, start: Instant) -> bool {
+    #[cfg(test)]
+    if ONE_A_TICK.get() {
+        return true;
+    }
+    spent + start.elapsed() >= TURN
 }
 
 /// The world closed.
@@ -132,6 +146,14 @@ pub(super) fn opened(host: &dyn ServerHost, had: bool) -> bool {
     }
     let own = match world_data::read_file(host, FILE) {
         Some(Ok(own)) => own,
+        Some(Err(e)) if damaged(&e) && marked() => {
+            log::error!(
+                "create: {FILE} can't be read, so trains of Create for Java come by what the \
+                 railway's file knows, onto their own track alone: {e}"
+            );
+            world_data::set_aside(host, FILE);
+            Some(Compound::from([(PLAYED.into(), Tag::Byte(1))]))
+        }
         Some(Err(e)) => {
             log::error!(
                 "create: {FILE} can't be read, so no more trains of Create for Java come: {e}"
@@ -140,7 +162,9 @@ pub(super) fn opened(host: &dyn ServerHost, had: bool) -> bool {
         }
         None => return false,
     };
-    let known = own.is_some();
+    let known = own
+        .as_ref()
+        .is_some_and(|own| own.contains_key(&CAME.into()));
     let own = own.unwrap_or_default();
     let keys = |key: &str| {
         let keys = own.get(&key.into());
@@ -173,6 +197,17 @@ pub(super) fn opened(host: &dyn ServerHost, had: bool) -> bool {
         log::error!("create: {FILE} can't be written");
     }
     true
+}
+
+/// Whether what the file holds is gone for good.
+fn damaged(e: &std::io::Error) -> bool {
+    use std::io::ErrorKind::{InvalidData, UnexpectedEof};
+    matches!(e.kind(), InvalidData | UnexpectedEof)
+}
+
+/// Whether the railway's file tells which trains came. It is written first, so it knows of each.
+fn marked() -> bool {
+    with_world(|w| w.railway.javas_trains.is_some()) == Some(true)
 }
 
 /// The file can't be read now. Who can read it later finds a world that was played.
@@ -365,8 +400,11 @@ pub(super) fn settle(lv: &mut ServerLevel<'_>) -> bool {
         }
     });
     let start = Instant::now();
+    let before = JAVAS.with_borrow(|j| j.turn.filter(|(tick, _)| *tick == now));
+    let spent = before.map_or(Duration::ZERO, |(_, spent)| spent);
     let (mut came, mut left, mut looked) = (Vec::new(), Vec::new(), false);
-    while start.elapsed() < TURN {
+    let mut first = before.is_none();
+    while std::mem::take(&mut first) || !turn_over(spent, start) {
         let next = JAVAS.with_borrow_mut(|j| {
             let id = j.queue.pop_front()?;
             j.waiting.remove(&id)
@@ -413,6 +451,7 @@ pub(super) fn settle(lv: &mut ServerLevel<'_>) -> bool {
         log::error!("create: {FILE} can't be written, or the railway");
     }
     JAVAS.with_borrow_mut(|j| {
+        j.turn = Some((now, spent + start.elapsed()));
         j.urgent &= !j.queue.is_empty();
         !j.urgent
     })
@@ -458,12 +497,19 @@ fn hold(train: &mut Waiting, why: String) {
 
 /// What is left over falls where its train stands.
 fn drop_left(lv: &mut ServerLevel<'_>, left: Vec<(Placed, ItemStack)>) {
+    let mut places: Vec<(Placed, Vec<ItemStack>)> = Vec::new();
     for (wheel, stack) in left {
+        match (places.iter_mut()).find(|(p, _)| (p.from.dim, p.at) == (wheel.from.dim, wheel.at)) {
+            Some((_, stacks)) => stacks.push(stack),
+            None => places.push((wheel, vec![stack])),
+        }
+    }
+    for (wheel, stacks) in places {
         if let Some(id) = level_id(wheel.from.dim)
             && let Some(mut at) = ServerLevel::new(&mut *lv.host, &id)
         {
             let [x, y, z] = wheel.at;
-            at.drop_stack([x, y + 1.5, z], [0.0; 3], stack, 10);
+            left_over::drop(&mut at, [x, y + 1.5, z], &stacks);
         }
     }
 }
@@ -881,6 +927,7 @@ fn schedule_of(host: &dyn Host, java: &Nbt) -> Schedule {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::glue::trains::left_over::tests::filed;
     use crate::glue::trains::test_server::{TestServer, isolated_assembly};
     use crate::glue::world::{note_level, with_test_world};
     use crate::glue::world_data::tests::javas;
@@ -922,6 +969,11 @@ mod tests {
     /// `Train.write` of a train of one carriage with a chest of gold and a cow on its seat, its
     /// bogey at `x` of the track along x, facing east.
     fn train(id: i32, x: i32, more: &[(&'static str, Tag)]) -> Tag {
+        train_with(id, x, "0", more)
+    }
+
+    /// The same with its gold in `slot` of the chest.
+    fn train_with(id: i32, x: i32, slot: &str, more: &[(&'static str, Tag)]) -> Tag {
         let wheel = |position: f64| {
             let node = |x: i32| Tag::compound([("Pos", ints(&[x, 128, 1])), ("D", Tag::Int(0))]);
             Tag::compound([
@@ -963,7 +1015,7 @@ mod tests {
             ),
         ]);
         let gold = Tag::compound([("id", text("minecraft:gold_ingot")), ("count", Tag::Int(7))]);
-        let items = Tag::compound([("0", gold)]);
+        let items = Tag::compound([(slot, gold)]);
         let value = Tag::compound([("size", Tag::Int(27)), ("items", items)]);
         let storage = Tag::compound([("type", text("create:chest")), ("value", value)]);
         let stored = Tag::compound([("pos", ints(&[1, 1, 0])), ("storage", storage)]);
@@ -1383,6 +1435,248 @@ mod tests {
             r.track();
             r.wait(GRACE + LOOK);
             assert_eq!(keys(), [ID as u128]);
+        });
+    }
+
+    /// The railway's file is written first, so it knows of every train that came: a damaged file
+    /// beside it holds none back, and brings none twice.
+    #[test]
+    fn a_damaged_file_holds_no_train_back_that_the_railway_knows_hasn_t_come() {
+        let test = "a_damaged_file_holds_no_train_back_that_the_railway_knows_hasn_t_come";
+        in_world(test, |r| {
+            r.java(vec![train(ID, 30, &[]), train(ID + 1, 60, &[])]);
+            r.s.unloaded.insert([3, 0]);
+            r.open();
+            r.track();
+            r.wait(GRACE + LOOK);
+            assert_eq!(keys(), [ID as u128]);
+            with_world(|w| w.railway.trains.clear());
+            r.save();
+            r.s.unloaded.clear();
+            let whole = std::fs::read(r.own(FILE)).unwrap();
+            for torn in [&whole[..0], &whole[..whole.len() / 2]] {
+                std::fs::write(r.own(FILE), torn).unwrap();
+                r.open();
+                r.track();
+                r.wait(GRACE + LOOK);
+                let t = only();
+                assert_eq!(t.key, ID as u128 + 1);
+                assert!(t.runtime.paused, "as in a world that was played");
+                assert!(world_data::read_file(&r.s, FILE).unwrap().is_ok());
+            }
+            // Without the railway's mark nothing tells which came.
+            with_world(|w| w.railway.trains.clear());
+            r.without_mark();
+            std::fs::write(r.own(FILE), b"no").unwrap();
+            r.open();
+            r.track();
+            r.wait(GRACE + LOOK);
+            assert_eq!(keys(), []);
+        });
+    }
+
+    /// A train under way since before is 32 blocks away at least as one comes where it may meet it.
+    #[test]
+    fn a_train_held_long_comes_far_from_one_under_way() {
+        in_world("a_train_held_long_comes_far_from_one_under_way", |r| {
+            r.java(vec![train(ID, 10, &[]), train(ID + 1, 30, &[])]);
+            r.s.unloaded.insert([0, 0]);
+            r.open();
+            r.track();
+            let speed = |v: f64| with_world(|w| w.railway.trains[0].train.speed = v);
+            r.s.unloaded.clear();
+            r.s.place([11, 66, 0], WALL);
+            JAVAS.with_borrow_mut(|j| j.looked.insert(ID as u128));
+            r.wait(GRACE + LOOK);
+            assert_eq!(keys(), [ID as u128 + 1], "a wall stands in the other");
+            r.s.place([11, 66, 0], "minecraft:air");
+            speed(0.25);
+            r.wait(AGAIN + LOOK);
+            assert_eq!(keys().len(), 1, "20 blocks from one under way");
+            speed(0.0);
+            r.wait(AGAIN + LOOK);
+            assert_eq!(keys().len(), 2, "20 blocks from one that stands");
+        });
+    }
+
+    /// After the track changed no train moves until all that wait were looked at.
+    #[test]
+    fn trains_stand_still_until_all_that_wait_were_looked_at() {
+        let test = "trains_stand_still_until_all_that_wait_were_looked_at";
+        in_world(test, |r| {
+            let all = (0..4).map(|n| train(ID + n, 30 + n % 2, &[])).collect();
+            r.java(all);
+            r.open();
+            r.track();
+            r.wait(GRACE + LOOK);
+            assert_eq!(keys(), [ID as u128]);
+            ONE_A_TICK.set(true);
+            let at = || with_world(|w| super::railway_data::tests::front(w)[0]).unwrap();
+            let tick = |r: &mut Rig| {
+                r.s.game_time += 1;
+                let before = at();
+                // Each level comes in a tick, and they have one turn together.
+                settle(&mut r.s.level());
+                railway::run_trains(&mut r.s.level());
+                at() != before
+            };
+            with_world(|w| w.railway.trains[0].train.speed = 0.25);
+            let side = Place {
+                dim: 0,
+                pos: [5, 64, 9],
+            };
+            with_world(|w| w.railway.set_track(side, TrackShape::Xo));
+            assert_eq!([0; 4].map(|_| tick(r)), [false, false, true, true]);
+        });
+    }
+
+    /// A train whose chest had gold in a slot no chest has, which fell beside it.
+    fn drops_gold(r: &mut Rig) {
+        r.s.item_entities = Some(Vec::new());
+        r.java(vec![train_with(ID, 30, "1500", &[])]);
+        r.open();
+        r.track();
+        r.wait(GRACE + LOOK);
+        assert_eq!(keys(), [ID as u128]);
+        assert_eq!((gold(r), filed(&r.s)), (vec![7], 1));
+    }
+
+    fn gold(r: &Rig) -> Vec<u32> {
+        r.s.dropped_stacks.iter().map(ItemStack::count).collect()
+    }
+
+    fn ticks(r: &mut Rig, n: u16) {
+        (0..n).for_each(|_| left_over::tick(&mut r.s.level()));
+    }
+
+    /// Killed and opened again, the level's entities on disk or not.
+    fn killed(r: &mut Rig, on_disk: bool) -> usize {
+        if !on_disk {
+            r.s.item_entities = Some(Vec::new());
+        }
+        let before = gold(r).len();
+        r.open();
+        ticks(r, 100);
+        gold(r).len() - before
+    }
+
+    #[test]
+    fn what_fell_beside_a_train_is_there_once_after_a_kill() {
+        let test = "what_fell_beside_a_train_is_there_once_after_a_kill";
+        in_world(test, |r| {
+            drops_gold(r);
+            assert_eq!(killed(r, true), 0);
+            assert_eq!(killed(r, false), 1);
+            assert_eq!(gold(r), [7, 7]);
+            assert_eq!(
+                killed(r, false),
+                1,
+                "what was dropped again isn't on disk either"
+            );
+            // Where nothing ticks it may still come with its chunk.
+            r.s.not_ticking.insert([1, 0]);
+            assert_eq!(killed(r, false), 0);
+            r.s.not_ticking.clear();
+            ticks(r, 100);
+            assert_eq!(gold(r).len(), 4);
+            left_over::world_saved(&mut r.s);
+            assert_eq!((filed(&r.s), killed(r, false)), (0, 0));
+        });
+    }
+
+    #[test]
+    fn what_fell_beside_a_train_is_on_disk_with_its_chunk_or_its_player() {
+        let test = "what_fell_beside_a_train_is_on_disk_with_its_chunk_or_its_player";
+        in_world(test, |r| {
+            drops_gold(r);
+            left_over::entities_unloaded(0, [9, 9]);
+            r.s.item_entities = Some(Vec::new());
+            r.s.not_ticking.insert([1, 0]);
+            left_over::entities_unloaded(0, [1, 0]);
+            ticks(r, 599);
+            assert_eq!(filed(&r.s), 1);
+            ticks(r, 1);
+            assert_eq!((filed(&r.s), killed(r, false)), (0, 0));
+        });
+    }
+
+    /// A hopper that took it, or a chest a player put it into, is written long before the world is.
+    #[test]
+    fn what_fell_beside_a_train_goes_with_the_column_that_has_it() {
+        let test = "what_fell_beside_a_train_goes_with_the_column_that_has_it";
+        in_world(test, |r| {
+            drops_gold(r);
+            left_over::column_written(0, [1, 0]);
+            ticks(r, 30);
+            assert_eq!(filed(&r.s), 1, "it lies there still");
+            r.s.item_entities = Some(Vec::new());
+            ticks(r, 1);
+            left_over::column_written(0, [2, 0]);
+            ticks(r, 30);
+            assert_eq!(filed(&r.s), 1, "another column");
+            left_over::column_written(0, [1, 0]);
+            ticks(r, 19);
+            assert_eq!(filed(&r.s), 1);
+            ticks(r, 1);
+            assert_eq!((filed(&r.s), killed(r, false)), (0, 0));
+        });
+    }
+
+    #[test]
+    fn what_fell_beside_a_train_goes_with_the_chest_its_finder_puts_it_into() {
+        let test = "what_fell_beside_a_train_goes_with_the_chest_its_finder_puts_it_into";
+        in_world(test, |r| {
+            drops_gold(r);
+            r.s.join(7);
+            let item = r.s.item_entities.as_ref().unwrap()[0];
+            let stack = r.s.dropped_stacks[0].clone();
+            r.s.fake.players.get_mut(7).unwrap().slots = [(3, stack)].into();
+            left_over::picked_up(&mut r.s, 7, item);
+            let turn = |r: &mut Rig| {
+                r.s.game_time = (r.s.game_time / 20 + 1) * 20;
+                ticks(r, 1);
+                for x in -1..=2 {
+                    (-1..=1).for_each(|z| left_over::column_written(0, [x, z]));
+                }
+                r.s.game_time += 1;
+                ticks(r, 30);
+                filed(&r.s)
+            };
+            assert_eq!(turn(r), 1, "held");
+            r.s.fake.players.get_mut(7).unwrap().slots.clear();
+            assert_eq!(turn(r), 0, "in a chest");
+        });
+    }
+
+    /// The game merges like stacks on the ground, and the file would know the one that went still.
+    #[test]
+    fn like_stacks_fall_beside_a_train_as_one() {
+        in_world("like_stacks_fall_beside_a_train_as_one", |r| {
+            drops_gold(r);
+            r.s.dropped_stacks.clear();
+            let stack = |r: &Rig, n| r.s.stack("minecraft:gold_ingot", n);
+            let all = [stack(r, 60), stack(r, 7), stack(r, 3)];
+            left_over::drop(&mut r.s.level(), [30.0, 66.0, 1.0], &all);
+            assert_eq!(gold(r), [64, 6]);
+        });
+    }
+
+    #[test]
+    fn what_fell_beside_a_train_goes_with_who_holds_it() {
+        in_world("what_fell_beside_a_train_goes_with_who_holds_it", |r| {
+            drops_gold(r);
+            r.s.join(7);
+            for (held, left) in [(6, 1), (7, 0)] {
+                let item = r.s.item_entities.as_ref().unwrap()[0];
+                let mut stack = r.s.dropped_stacks[0].clone();
+                stack.set_count(held).unwrap();
+                r.s.fake.players.get_mut(7).unwrap().slots = [(3, stack)].into();
+                left_over::picked_up(&mut r.s, 7, item);
+                left_over::player_leaves(&r.s, 7);
+                assert_eq!(filed(&r.s), 1);
+                left_over::player_saved(&mut r.s, 7);
+                assert_eq!(filed(&r.s), left, "{held} held");
+            }
         });
     }
 }

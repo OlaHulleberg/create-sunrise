@@ -204,6 +204,11 @@ fn hotbar_wands(host: &dyn Host, player: PlayerRef) -> Vec<Wand> {
         .collect()
 }
 
+/// `SymmetryWandItem.presentInHotbar`: a wand in the hotbar, turned on or not.
+pub(in crate::glue) fn present_in_hotbar(host: &dyn Host, player: PlayerRef) -> bool {
+    !hotbar_wands(host, player).is_empty()
+}
+
 /// `state` turned as a mirror turns it.
 fn turned(host: &dyn Host, state: BlockState, turns: &[symmetry::Turn]) -> BlockState {
     let Some(text) = host.block_state_string(state) else {

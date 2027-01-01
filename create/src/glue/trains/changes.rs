@@ -1871,7 +1871,7 @@ mod tests {
     /// The station has its slot, which holds `stack`.
     fn station_holds(s: &mut TestServer, stack: Option<ItemStack>) {
         s.whole_transactions = true;
-        s.container(STATION, SIGN, create_engine::depot::SLOTS);
+        s.container(STATION, "create:track_station", create_engine::depot::SLOTS);
         assert!(items::set_slot(&mut s.level(), STATION, 0, stack));
     }
 
