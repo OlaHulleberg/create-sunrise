@@ -364,7 +364,7 @@ impl crate::platform::ItemPart for TankItem {
                 let tank = states::id(state).is_some_and(|id| {
                     with_world(|w| w.table.get(id).map(|(b, _)| b))
                         .flatten()
-                        .is_some_and(|b| b == Block::FluidTank)
+                        .is_some_and(|b| matches!(b, Block::FluidTank | Block::CreativeFluidTank))
                 });
                 if tank {
                     continue;
@@ -453,6 +453,62 @@ mod tests {
                 crate::glue::world::with_test_world(world, || {
                     let cell = cell(&s.level_view(), [5, 64, 5], Dir::East);
                     assert!(matches!(cell, Cell::Tank));
+                });
+            },
+        );
+    }
+
+    /// Issue #1571, `FluidTankItem.tryMultiPlace`: a layer goes around any tank in it.
+    #[test]
+    fn a_layer_of_tanks_goes_around_a_creative_tank() {
+        use crate::glue::trains::test_server::{FLUID_TANK, TestServer, isolated_assembly};
+        use crate::platform::__private::OnBlockPlacedByCall;
+        const CREATIVE: &str = "create:creative_fluid_tank[bottom=true,shape=plain,top=true]";
+        const PLAYER: u128 = 7;
+        isolated_assembly(
+            "glue::fluids::place::tests::a_layer_of_tanks_goes_around_a_creative_tank",
+            || {
+                let (mut s, world) = TestServer::with_create(&[(CREATIVE, 0)], &[FLUID_TANK]);
+                crate::glue::world::with_test_world(world, || {
+                    s.join(PLAYER);
+                    let below = [[0, 64, 0], [1, 64, 0], [0, 64, 1], [1, 64, 1]];
+                    with_world(|w| below.map(|p| w.dims[0].tanks.place(p)));
+                    for p in below {
+                        s.place(p, FLUID_TANK);
+                    }
+                    assert_eq!(
+                        with_world(|w| w.tank(0, [1, 64, 1]))
+                            .flatten()
+                            .unwrap()
+                            .1
+                            .width,
+                        2
+                    );
+                    let [first, other, free, last] = below.map(|p| [p[0], 65, p[2]]);
+                    s.place(first, FLUID_TANK);
+                    s.place(other, CREATIVE);
+                    let stack = s.stack(FLUID_TANK, 5);
+                    s.act(PLAYER, Some(&stack));
+                    let state = s.state(FLUID_TANK);
+                    let level = s.level().level;
+                    let placer = crate::glue::player_of(&s, PLAYER);
+                    crate::platform::dispatch_on_block_placed_by(
+                        &mut s,
+                        OnBlockPlacedByCall {
+                            stack: &stack,
+                            placer,
+                            level,
+                            pos: first,
+                            state,
+                            face: crate::platform::BlockFace::Up,
+                            click: [0.5, 65.0, 0.5],
+                        },
+                    );
+                    tick_layers(&mut s.level());
+                    let stands = [first, other, free, last].map(|p| s.blocks.get(&p).copied());
+                    let [tank, creative] = [FLUID_TANK, CREATIVE].map(|n| Some(s.state(n)));
+                    assert_eq!(stands, [tank, creative, tank, tank]);
+                    assert_eq!(s.carried(PLAYER), [(FLUID_TANK.to_owned(), 3)]);
                 });
             },
         );

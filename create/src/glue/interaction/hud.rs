@@ -1057,7 +1057,8 @@ pub(super) mod tests {
             items,
             living,
             players,
-            tags
+            tags,
+            text
         )
     );
     crate::platform::__mod_api_impl_client_host_areas!(
@@ -1088,6 +1089,11 @@ pub(super) mod tests {
     }
     impl crate::platform::Backend for TestClient {}
     impl ClientHost for TestClient {}
+    impl TextHost for TestClient {
+        fn text_string(&self, text: &crate::platform::Text) -> String {
+            self.server.text_string(text)
+        }
+    }
     impl ClientInputClientHost for TestClient {
         fn vanilla_key_mapping(
             &self,

@@ -2359,6 +2359,7 @@ fn address_to_clipboard(clip: &ItemStack, address: &str) -> Option<(ItemStack, S
         checked: false,
         text: entry,
         icon: None,
+        came: None,
     });
     content.kind = create_engine::clipboard::Kind::Written;
     Some((

@@ -9,6 +9,41 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Small finds: curves, girders, settings files and ghosts (branch `fix/small-finds-3`, #1571, #1658), in game on Dev `814d486`
+
+Main and the branch played by the same scripts, in single player and on a dedicated server with a joined client: building in creative, playing in
+survival with 20 health and no effects; ghosts looked at in creative. Items counted from the saved files.
+
+| | Main | Branch |
+| --- | --- | --- |
+| A function takes 400 curves with girders up in one tick: the longest the server didn't answer | 13.1 s in single player, 10.2 s on a server | 0.4 s, 0.2 s |
+| 1,000 of them | the server's watchdog stops it after 60 s | 20 ticks a second all along |
+| What 10 and 60 curves dropped, with and without girders | 24 track and 48 girders each | the same |
+| A layer of tanks on 2x2 or 3x3 tanks with one or two creative tanks in it | 1 tank placed | all 3, 8 and 7, as many used |
+| A clipboard with two music discs that read the same, an entry ticked, closed | the second disc became the first | each its own |
+| `kinetics = { maxBeltLength = 7 }`, a setting changed in Create's settings screen, restarted | a second `[kinetics]`: no longer TOML | written between the braces |
+| The same with `\"""` in a text over several lines | written into the text | written behind it |
+| Flags of stations at crossings and diagonal tracks, in the world and in a ghost | another side than Create's for some | Create's side (by its source) |
+| Signals of a file made as Create for Java writes it, in a ghost | all dark | red lit; yellow, green and invalid dark, as in Create |
+| A resource pack with an animated connected texture, in a ghost | garbled | its first frame |
+
+Girders: a curve laid by hand took 24 and gave 24 back, in 42 rounds on main and the branch, in both modes. Where the floor beside the straight run had gaps, 1 or 2
+more were used to pave them, as in Create, and stayed as blocks; 64 of 64 there each time.
+
+Also played, right on main too: a pump turned eight times with the wrench's wheel while it pumped (stops, pumps back, goes on), and a train that
+waits for 2 buckets of lava told by a bucket or another mod's canister (branch only), not for water;
+an attribute filter tells items by the fluid in them, and no fluid itself, as in Create.
+
+The ghosts of 99 kinds of blocks look the same as on main (at most 78 pixels of a frame differ, in the sky). Ghosts turned and mirrored: whole, their red signals lit; not compared with Create's.
+A standing ghost is put together once; main did it again every half second. With 50,000 blocks and 0, 40 or 256 curves a frame takes 0.50 to 0.93 ms on main and 0.51 to 0.65 ms on the branch
+(medians of two runs each, other work on the machine, so noisy); the first look takes 0.11 to 0.29 s and 0.12 to 0.21 s.
+
+Every new test was seen to fail with its fix or line taken out.
+
+Not played: Create itself beside it; a file written by Create for Java itself (this one was made after its source).
+
+Run: every check below (`cargo fmt`, `clippy`, the tests of the mod, the engine, `tools/create-data` and `tools/create-fuzz`). `./run.sh fuzz check` against a running server was not.
+
 ## A minecart's structure of Create for Java, placed from its item (branch `fix/java-structures-2`, #1651), in game on Dev `814d486`
 
 The items were made after Create 6.0.11's source (`Contraption.writeNBT` and the storages' codecs), and the same ones as

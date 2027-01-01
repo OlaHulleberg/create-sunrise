@@ -72,6 +72,11 @@ API, and remove it once the API has it and the port uses it.
   at different columns, with only the later column written, leave the cart the least of both. What went through the cart from one chest to
   another can be in both, and a cart taken apart before the chest it filled is written loses what it gave since. Such a pair of hooks, or both files in one write, would close it.
   sunrise-org/sunrise#8575.
+- **Many entities spawned in one tick**: the game takes about four times as long for twice as many. On a server of Dev
+  `814d486`, `summon item` in a function keeps it busy 0.14 s for 3,900 items, 0.35 s for 7,800, 1.1 s for 15,600 and 8.5 s
+  for 31,200; 1,000 curves with girders drop 72,000, and the watchdog stopped the server after 60 s. Up to 1,024 items in a
+  tick are dropped one by one, as Create does for all; past that the port drops whole stacks (`drop_curves` in `trains/tracks.rs`).
+  To ask for: `ServerHost::spawn` to cost the same however many came before it in the tick.
 - **Entities that come while a server prepares its levels**: `entities_load` isn't told of the chunks around the spawn and those
   `/forceload` holds when they load before the first tick, and nothing says whether a chunk's entities are there (seen on Dev
   `814d486`: a column loaded and ticking in the first tick, its neighbours told of, it never). The port looks for a cart by loading
