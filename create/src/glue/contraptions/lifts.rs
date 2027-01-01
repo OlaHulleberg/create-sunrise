@@ -1275,7 +1275,10 @@ fn follow(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> bool {
         && crate::glue::column_told(dim, [parent[0] >> 4, parent[2] >> 4])
         && !crate::glue::entity_data::unread(dim, parent)
     {
-        stop_pulley(lv, pos, own);
+        // It may have gone on since this one was saved.
+        let hangs = matches!(create_info(lv.block(parent)), Some((Block::RopePulley, _)));
+        let out = if hangs { hanging_rope(lv, parent) } else { own };
+        stop_pulley(lv, pos, out);
     }
     true
 }
@@ -4671,6 +4674,43 @@ mod family_tests {
                     let end = hangs.iter().position(|b| *b == Some(magnet)).unwrap();
                     assert!(hangs[1..end].iter().all(|b| *b == Some(rope)));
                     assert_eq!(hangs[end + 1], Some(slime));
+                });
+            },
+        );
+    }
+
+    /// One that wasn't loaded as the one it mirrors stopped hangs as far down as that one.
+    #[test]
+    fn a_pulley_that_comes_back_late_hangs_as_far_as_the_one_it_mirrors() {
+        isolated_assembly(
+            "glue::contraptions::lifts::family_tests::a_pulley_that_comes_back_late_hangs_as_far_as_the_one_it_mirrors",
+            || {
+                let (mut s, world) = server();
+                s.tag_block("create:brittle", "create:rope");
+                s.tag_block("create:brittle", "create:pulley_magnet");
+                with_test_world(world, || {
+                    crate::glue::ensure_column_in(&mut s.level(), [PULLEY[0] >> 4, 0]);
+                    let other = [PULLEY[0], PULLEY[1], 2];
+                    place(&mut s, [PULLEY[0], 62, 0], STONE);
+                    for z in 0..3 {
+                        place(&mut s, [PULLEY[0], 69, z], SLIME);
+                    }
+                    place(&mut s, other, ROPE_PULLEY_X);
+                    place(&mut s, MOTOR, MOTOR_EAST);
+                    place(&mut s, PULLEY, ROPE_PULLEY_X);
+                    with_world(|w| w.read_motor_setting(0, MOTOR, 16));
+                    tick_until(&mut s, true, 20);
+                    let take = || with_world(|w| w.dims[0].lifts.pulleys.remove(&other));
+                    let mut kept = take().flatten().unwrap();
+                    tick_until(&mut s, false, 400);
+                    kept.offset = 2.0;
+                    with_world(|w| w.dims[0].lifts.pulleys.insert(other, kept));
+                    for _ in 0..3 {
+                        game_tick(&mut s);
+                    }
+                    let down = beside(&s, 0);
+                    assert_eq!(down[6], Some(s.state(CREATE_MAGNET)));
+                    assert_eq!(beside(&s, 2)[..8], down[..8]);
                 });
             },
         );

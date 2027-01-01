@@ -1697,6 +1697,7 @@ fn packager_stock(
                         for (k, a) in &arrived {
                             g.restocker_promises.arrived(k, *a);
                         }
+                        n.unsaved.push((at[0] >> 4, at[2] >> 4));
                     }
                 }
             }),

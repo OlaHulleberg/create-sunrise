@@ -26,12 +26,17 @@ with 20 health and no effects. Where the two modes differ, single player comes f
 | A gauge that keeps 10 iron: two taken, three more 1.5 seconds later | a package of two at once, the rest later | one package of five after 3.4 to 4.1 seconds; six ordered for six taken in both |
 | A schematicannon clears 3x3x3 in a pool, set to replace with empty | 26 dry blocks stay | water in all 26; one gold block paid in both |
 
-Held by tests only: a frogport's closing sound, which now comes once the mouth is shut. Each fix has a test that fails without it.
+Held by tests only: a frogport's closing sound, which now comes once the mouth is shut. Not every piece of the fixes has a test; those without one are in #1571.
 
 Four older tests changed with the rules they hold: a crafter that is handed a blocked result is at its lazy tick; the piston that the world stops now meets bedrock, since stone is pushed; the gauge's rule is told the tick; a printed
 gauge's settings have one more number, its timer.
 
-Not played: the sounds by ear, the funnel's flap by eye (the observer saw its state change), a gauge with no address, clearing a gauge's promises.
+Played again in review, both modes. Two older faults of a restocking gauge were found and mended there: it ordered again after the world was opened, for goods still on their way
+(8 of 8 before, 4 of 4 on main, 0 of 8 now), and it ran short for good when goods came by hopper instead of in a package (8 of 20 kept, now 20). Sixteen pistons at 8 to 256 rpm, through
+kills too, and pulleys broken, closed and killed on the way: nothing doubled or dropped. Gauges over ten minutes: 118 and 164 items ordered for as many taken. A gauge without an address sends
+nothing; one whose promises are cleared asks again once, after 2.2 seconds.
+
+Not played: the sounds by ear, the funnel's flap by eye (the observer saw its state change), other mods' blocks on a piston.
 
 ## What machines do each tick, and the warnings at startup (branch `fix/machine-ticks-1`, #906, #851), in game on Dev `814d486`
 

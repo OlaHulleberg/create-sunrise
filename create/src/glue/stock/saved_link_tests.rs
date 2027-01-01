@@ -14,6 +14,7 @@ const TICKER: &str = "create:stock_ticker[facing=north]";
 const GAUGE: &str = "create:factory_gauge[face=wall,facing=north,powered=false,waterlogged=false]";
 const PACKAGER: &str = "create:packager[facing=north,linked=false,powered=false]";
 const LINKED: &str = "create:packager[facing=north,linked=true,powered=false]";
+const BARREL: &str = "minecraft:barrel[facing=north,open=false]";
 const AIR: &str = "minecraft:air";
 const NET: Network = 5;
 const NEW: Network = 9;
@@ -33,6 +34,7 @@ fn in_world(test: &str, run: impl FnOnce(&mut TestServer)) {
             (GAUGE, 0),
             (PACKAGER, 0),
             (LINKED, 1),
+            (BARREL, 0),
         ];
         let (mut s, world) = TestServer::with_extra_states(&[], &extra, register);
         with_test_world(world, || {
@@ -1180,5 +1182,57 @@ fn the_networks_of_a_world_of_java_s_are_read_once() {
             std::fs::remove_file(&file).unwrap();
             Stock.world_closed();
         }
+    });
+}
+
+/// `submitNewArrivals`: what comes into a restocked inventory by any way pays off its gauge's
+/// promise, also where the gauge's own look is the first to see it.
+#[test]
+fn what_arrives_by_hand_pays_off_a_restocker_s_promise() {
+    in_world("what_arrives_by_hand_pays_off_a_restocker_s_promise", |s| {
+        let [packager, barrel] = [1, 2].map(|d| [POS[0], POS[1], POS[2] + d]);
+        s.place(packager, PACKAGER);
+        s.container(barrel, BARREL, 1);
+        s.place(POS, GAUGE);
+        let coal = Key::of(&s.stack("minecraft:coal", 1));
+        with(0, |n| {
+            gauge::add_panel(n, (POS, 0), NET);
+            let g = n.gauges.get_mut(&(POS, 0)).unwrap();
+            g.filter = Some(coal.clone());
+            g.count = 10;
+            g.up_to = true;
+            g.restocker = true;
+            g.recipe_address = "Home".into();
+            g.restocker_promises.add(coal.clone(), 4, 0);
+        });
+        let promised = || {
+            with(0, |n| {
+                let g = n.gauges.get_mut(&(POS, 0)).unwrap();
+                (g.last_level, g.restocker_promises.total(&coal, None, 0))
+            })
+        };
+        s.put_slot(barrel, 0, Some(s.stack("minecraft:coal", 6)));
+        gauge::look(&mut s.level(), 0, (POS, 0), 20);
+        assert_eq!(promised(), (6, 4));
+        with(0, |n| n.unsaved.clear());
+        s.put_slot(barrel, 0, Some(s.stack("minecraft:coal", 10)));
+        gauge::look(&mut s.level(), 0, (POS, 0), 40);
+        assert_eq!(promised(), (10, 0));
+        // And is saved so, or the world would come back with a promise already kept.
+        let saves = || {
+            with(0, |n| {
+                let was = std::mem::take(&mut n.unsaved);
+                was.contains(&(POS[0] >> 4, POS[2] >> 4))
+            })
+        };
+        assert!(saves());
+        gauge::look(&mut s.level(), 0, (POS, 0), 60);
+        assert!(!saves());
+        // So is what it asks for, or the world would come back and ask again.
+        s.put_slot(barrel, 0, Some(s.stack("minecraft:coal", 3)));
+        for now in (80..4000).step_by(20) {
+            gauge::look(&mut s.level(), 0, (POS, 0), now);
+        }
+        assert!(saves());
     });
 }

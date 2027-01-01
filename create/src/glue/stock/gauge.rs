@@ -285,6 +285,12 @@ pub(super) fn look(lv: &mut ServerLevel<'_>, dim: usize, pp: PanelPos, now: u64)
     } else {
         network_stock(lv, dim, panel.network, false).count_of(&item)
     };
+    // What arrived since the last look paid off its promises (`submitNewArrivals`).
+    if let Some(promises) = with(dim, |n| {
+        n.gauges.get(&pp).map(|g| g.restocker_promises.clone())
+    }) {
+        panel.restocker_promises = promises;
+    }
     let expiry = panel.promise_expiry();
     let promised = if panel.restocker {
         panel.restocker_promises.total(&item, expiry, now)
@@ -345,6 +351,10 @@ pub(super) fn look(lv: &mut ServerLevel<'_>, dim: usize, pp: PanelPos, now: u64)
         }
         if changed {
             n.redraw.push(pos);
+        }
+        // What it asks for is promised, and its timer starts again.
+        if step != GaugeStep::Idle {
+            n.unsaved.push(chunk_of(pos));
         }
     });
     match step {
