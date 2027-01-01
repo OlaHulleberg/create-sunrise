@@ -104,7 +104,8 @@ use create_engine::schematicannon::{
 use create_engine::structure_log::Taken;
 use saved_data::Access;
 pub(in crate::glue) use saved_data::{
-    carried, from_java, holds_javas, javas_buffer, javas_networks, settings_from_java,
+    carried, entity_from_java, from_java, holds_javas, javas_buffer, javas_networks,
+    settings_from_java, stack_from_java, state_from_java,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -629,6 +630,20 @@ impl Subsystem for Schematics {
         save_cannons(lv, |p| *p == pos, &mut saved);
         out.extend(saved.into_values().flatten());
         with(lv.dim, |d| d.forget(pos));
+    }
+
+    fn carry_saved(
+        &self,
+        _host: &dyn crate::platform::Host,
+        _state: crate::platform::BlockState,
+        block: Block,
+        own: &Compound,
+        out: &mut Compound,
+    ) {
+        if block == Block::Schematicannon {
+            let keep = |k: &&str| Some(((**k).into(), own.get(&(**k).into())?.clone()));
+            out.extend(self.saved_keys(block).iter().filter_map(keep));
+        }
     }
 
     fn carry_in(

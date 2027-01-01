@@ -507,6 +507,21 @@ impl Subsystem for Controller {
         }
     }
 
+    fn carry_saved(
+        &self,
+        _host: &dyn crate::platform::Host,
+        _state: crate::platform::BlockState,
+        block: Block,
+        own: &Compound,
+        out: &mut Compound,
+    ) {
+        if block == Block::LecternController
+            && let Some(items) = own.get(&CONTROLLER_DATA.into())
+        {
+            out.insert(CONTROLLER_DATA.into(), items.clone());
+        }
+    }
+
     fn carry_in(
         &self,
         lv: &mut ServerLevel<'_>,

@@ -132,6 +132,26 @@ pub(super) fn take(lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block, out: &
     box_draw::forget(dim, pos);
 }
 
+/// [`take`] of a block with the saved fields `own`, whose places are from where it stood.
+pub(super) fn carry_saved(block: Block, own: &Compound, out: &mut Compound) {
+    if !ours(block) {
+        return;
+    }
+    let mut at = Tag::IntArray(vec![0; 3]);
+    for (_, key) in SAVED {
+        let Some(mut saved) = own.get(&(*key).into()).cloned() else {
+            continue;
+        };
+        if let Tag::List(l) = &mut saved
+            && let Some(Tag::Compound(port)) = l.first_mut()
+        {
+            at = port.remove(&PLACE.into()).unwrap_or(at);
+        }
+        out.insert((*key).into(), saved);
+    }
+    out.insert(FROM.into(), at);
+}
+
 /// Where the block these `data` were taken from stood.
 pub(super) fn taken_from(data: &Compound) -> Option<[i32; 3]> {
     match data.get(&FROM.into()) {

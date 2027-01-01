@@ -211,6 +211,17 @@ impl Subsystem for Logistics {
         carried::carry_out(lv, pos, block, out);
     }
 
+    fn carry_saved(
+        &self,
+        host: &dyn crate::platform::Host,
+        _state: crate::platform::BlockState,
+        block: Block,
+        own: &Compound,
+        out: &mut Compound,
+    ) {
+        carried::carry_saved(host, block, own, out);
+    }
+
     fn carry_in(
         &self,
         lv: &mut ServerLevel<'_>,
@@ -759,6 +770,33 @@ pub(crate) fn saved_filter(block: create_engine::Block, fields: &Compound) -> Op
         Some(Tag::String(s)) => s.to_string_lossy().to_string(),
         _ => String::new(),
     })
+}
+
+/// What clients draw in the filter slots of a `block` with the saved fields `own`, as
+/// [`show_slot_filter`], [`show_held_filter`] and [`tunnel::show_tunnel_filters`] write it.
+pub(crate) fn slots_shown(
+    host: &dyn crate::platform::Host,
+    block: create_engine::Block,
+    own: &Compound,
+) -> Vec<(crate::platform::JavaString, Tag)> {
+    use create_engine::Block;
+    let text = |id: String| Tag::String(id.as_str().into());
+    if filter_slot(block) || block == Block::TrackObserver {
+        let (id, max) = filter_shown(host, saved_filter_slot(host, own).0.as_ref());
+        let max = (max > 0).then(|| (FILTER_MAX.into(), Tag::Int(max as i32)));
+        let id = (!id.is_empty()).then(|| (FILTER_SHOWN.into(), text(id)));
+        return id.into_iter().chain(max).collect();
+    }
+    if block != Block::BrassTunnel {
+        return Vec::new();
+    }
+    let sides = saved_sides(host, own);
+    let id = |side: &Dir| {
+        let filter = sides.iter().find(|(s, _)| s == side).map(|(_, f)| f);
+        text(filter_shown(host, filter).0)
+    };
+    let ids = Dir::ALL.iter().map(id).collect();
+    vec![(tunnel::SIDE_FILTERS.into(), Tag::List(ids))]
 }
 
 /// Shows the filter the block at `pos` keeps in its saved `fields` ([`saved_filter`]).
@@ -1587,10 +1625,62 @@ const SELECTION_MODE: &str = "SelectionMode";
 
 /// The `read` of a belt's fields in `tag`.
 fn read_belt(dim: usize, pos: [i32; 3], tag: &Compound) {
-    if let Some(Tag::Compound(c)) = tag.get(&INVENTORY.into())
-        && let Some(inv) = belt_from_tag(c)
-    {
+    if let Some(inv) = saved_belt(tag) {
         with_world(|w| w.read_belt_items(dim, pos, inv));
+    }
+}
+
+fn saved_belt(tag: &Compound) -> Option<create_engine::belt::Inventory> {
+    match tag.get(&INVENTORY.into()) {
+        Some(Tag::Compound(c)) => belt_from_tag(c),
+        _ => None,
+    }
+}
+
+/// The filter and its amount a block with a [`filter_slot`] saved.
+fn saved_filter_slot(
+    host: &dyn crate::platform::Host,
+    tag: &Compound,
+) -> (
+    Option<create_engine::filter::Filter>,
+    Option<create_engine::board::FilterAmount>,
+) {
+    let filter = (tag.get(&FILTER.into())).and_then(|t| filters::filter_from_nbt(host, t));
+    let amount = match tag.get(&FILTER_AMOUNT.into()) {
+        Some(Tag::Int(n)) => Some(filter_amount(
+            *n,
+            matches!(tag.get(&UP_TO.into()), Some(Tag::Byte(b)) if *b != 0),
+        )),
+        _ => None,
+    };
+    (filter, amount)
+}
+
+/// The filters a brass tunnel saved, by side.
+fn saved_sides(
+    host: &dyn crate::platform::Host,
+    tag: &Compound,
+) -> Vec<(Dir, create_engine::filter::Filter)> {
+    let Some(Tag::List(list)) = tag.get(&SIDE_FILTERS.into()) else {
+        return Vec::new();
+    };
+    list.iter()
+        .filter_map(|t| {
+            let Tag::Compound(c) = t else { return None };
+            let Some(Tag::Int(side)) = c.get(&"Side".into()) else {
+                return None;
+            };
+            let side = Dir::from_index(*side)?;
+            let f = filters::filter_from_nbt(host, c.get(&FILTER.into())?)?;
+            Some((side, f))
+        })
+        .collect()
+}
+
+fn saved_brass(tag: &Compound) -> Option<create_engine::tunnel::SavedBrass> {
+    match tag.get(&BRASS_TUNNEL.into()) {
+        Some(Tag::Compound(c)) => Some(brass_entry_from_tag(c)),
+        _ => None,
     }
 }
 
@@ -1599,16 +1689,7 @@ fn load_entity(lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block, tag: &Comp
     let dim = lv.dim;
     let now = lv.game_time().max(0) as u64;
     if filter_slot(block) {
-        let filter = tag
-            .get(&FILTER.into())
-            .and_then(|t| filters::filter_from_nbt(&*lv.host, t));
-        let amount = match tag.get(&FILTER_AMOUNT.into()) {
-            Some(Tag::Int(n)) => Some(filter_amount(
-                *n,
-                matches!(tag.get(&UP_TO.into()), Some(Tag::Byte(b)) if *b != 0),
-            )),
-            _ => None,
-        };
+        let (filter, amount) = saved_filter_slot(&*lv.host, tag);
         with_world(|w| {
             let d = &mut w.dims[dim];
             match filter {
@@ -1624,26 +1705,8 @@ fn load_entity(lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block, tag: &Comp
     match block {
         Block::Belt => read_belt(dim, pos, tag),
         Block::BrassTunnel => {
-            let sides: Vec<(Dir, create_engine::filter::Filter)> =
-                match tag.get(&SIDE_FILTERS.into()) {
-                    Some(Tag::List(list)) => list
-                        .iter()
-                        .filter_map(|t| {
-                            let Tag::Compound(c) = t else { return None };
-                            let Some(Tag::Int(side)) = c.get(&"Side".into()) else {
-                                return None;
-                            };
-                            let side = Dir::from_index(*side)?;
-                            let f = filters::filter_from_nbt(&*lv.host, c.get(&FILTER.into())?)?;
-                            Some((side, f))
-                        })
-                        .collect(),
-                    _ => Vec::new(),
-                };
-            let saved = match tag.get(&BRASS_TUNNEL.into()) {
-                Some(Tag::Compound(c)) => Some(brass_entry_from_tag(c)),
-                _ => None,
-            };
+            let sides = saved_sides(&*lv.host, tag);
+            let saved = saved_brass(tag);
             with_world(|w| {
                 let d = &mut w.dims[dim];
                 d.tunnel_filters.retain(|(p, _), _| *p != pos);

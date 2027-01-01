@@ -587,6 +587,21 @@ impl Subsystem for Kinetics {
         }
     }
 
+    fn carry_saved(
+        &self,
+        _host: &dyn crate::platform::Host,
+        _state: crate::platform::BlockState,
+        block: Block,
+        own: &Compound,
+        out: &mut Compound,
+    ) {
+        if has_speed_setting(block)
+            && let Some(Tag::Int(rpm)) = own.get(&SCROLL_VALUE.into())
+        {
+            out.insert(CARRIED_SPEED.into(), Tag::Int(*rpm));
+        }
+    }
+
     fn carry_in(
         &self,
         lv: &mut ServerLevel<'_>,

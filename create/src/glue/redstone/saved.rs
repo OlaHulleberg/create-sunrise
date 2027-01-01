@@ -39,14 +39,14 @@ pub(super) fn load(lv: &mut ServerLevel<'_>, data: &Compound) {
     });
 }
 
-const FREQUENCY_FIRST: &str = "FrequencyFirst";
-const FREQUENCY_LAST: &str = "FrequencyLast";
-const TRANSMIT: &str = "Transmit";
-const STATE: &str = "State";
-const SCROLL_VALUE: &str = "ScrollValue";
-const CHANGE_TIMER: &str = "ChangeTimer";
-const FILTER: &str = "Filter";
-const TURN_OFF: &str = "TurnOff";
+pub(super) const FREQUENCY_FIRST: &str = "FrequencyFirst";
+pub(super) const FREQUENCY_LAST: &str = "FrequencyLast";
+pub(super) const TRANSMIT: &str = "Transmit";
+pub(super) const STATE: &str = "State";
+pub(super) const SCROLL_VALUE: &str = "ScrollValue";
+pub(super) const CHANGE_TIMER: &str = "ChangeTimer";
+pub(super) const FILTER: &str = "Filter";
+pub(super) const TURN_OFF: &str = "TurnOff";
 const SWITCH_KEYS: [&str; 10] = [
     FILTER,
     "OnAboveAmount",
@@ -252,7 +252,6 @@ pub(super) fn load_entity(lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block,
         Some(Tag::Int(v)) => *v,
         _ => 0,
     };
-    let flag = |k: &str| matches!(tag.get(&k.into()), Some(Tag::Byte(b)) if *b != 0);
     let filter =
         |lv: &ServerLevel<'_>| tag.get(&FILTER.into()).and_then(|t| filter_from_nbt(lv, t));
     match block {
@@ -273,18 +272,7 @@ pub(super) fn load_entity(lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block,
             with_world(|w| w.dims[dim].detectors.read_observer(pos, o));
         }
         Block::StockpileSwitch => {
-            let s = Switch {
-                on_above: int(SWITCH_KEYS[1]),
-                off_below: int(SWITCH_KEYS[2]),
-                inverted: flag(SWITCH_KEYS[3]),
-                level: int(SWITCH_KEYS[4]),
-                min: int(SWITCH_KEYS[5]),
-                max: int(SWITCH_KEYS[6]),
-                in_stacks: flag(SWITCH_KEYS[7]),
-                state: flag(SWITCH_KEYS[8]),
-                powered: flag(SWITCH_KEYS[9]),
-                filter: filter(lv),
-            };
+            let s = switch_of(tag, filter(lv));
             with_world(|w| w.dims[dim].detectors.read_switch(pos, s));
         }
         b if create_engine::world::diode_kind(b).is_some() => {
@@ -292,6 +280,27 @@ pub(super) fn load_entity(lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block,
             with_world(|w| w.read_diode(dim, pos, state, max));
         }
         _ => {}
+    }
+}
+
+/// The threshold switch saved in `tag`, but for its `filter`.
+pub(super) fn switch_of(tag: &Compound, filter: Option<Filter>) -> Switch {
+    let int = |k: &str| match tag.get(&k.into()) {
+        Some(Tag::Int(v)) => *v,
+        _ => 0,
+    };
+    let flag = |k: &str| matches!(tag.get(&k.into()), Some(Tag::Byte(b)) if *b != 0);
+    Switch {
+        on_above: int(SWITCH_KEYS[1]),
+        off_below: int(SWITCH_KEYS[2]),
+        inverted: flag(SWITCH_KEYS[3]),
+        level: int(SWITCH_KEYS[4]),
+        min: int(SWITCH_KEYS[5]),
+        max: int(SWITCH_KEYS[6]),
+        in_stacks: flag(SWITCH_KEYS[7]),
+        state: flag(SWITCH_KEYS[8]),
+        powered: flag(SWITCH_KEYS[9]),
+        filter,
     }
 }
 

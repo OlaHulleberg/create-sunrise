@@ -121,11 +121,11 @@ type Carrying = Vec<([i32; 3], BlockData)>;
 
 /// A chest's or barrel's slots: what a carried container holds at least (a shorter one is padded
 /// to it) and the size a save without a `size` is read as.
-const STORAGE_SLOTS: u32 = 27;
+pub(super) const STORAGE_SLOTS: u32 = 27;
 
 /// The most slots a saved container is read with (`storage_from_nbt` clamps a saved `size` to
 /// it): a bound on untrusted save data only, never on what a live container carries.
-const STORAGE_SLOTS_MAX: usize = 256;
+pub(super) const STORAGE_SLOTS_MAX: usize = 256;
 
 /// Whose a mounted-storage key is: the level of a contraption in the world, none for a train's
 /// carriage (`trains::cargo::key`'s x of `i32::MIN`), which a train across a portal ticks in two
@@ -1358,33 +1358,46 @@ pub(super) fn settings_save(
     });
 }
 
+/// A controls block's settings in its saved data.
+pub(super) fn saved_controls(host: &dyn Host, tag: &Compound) -> Option<actors::Controls> {
+    let saved = tag.get(&FILTER.into());
+    let flag = |k: &str| matches!(tag.get(&k.into()), Some(Tag::Byte(b)) if *b != 0);
+    (saved.is_some() || tag.contains_key(&DISABLED.into())).then(|| actors::Controls {
+        filter: saved.and_then(|t| filters::filter_from_nbt(host, t)),
+        disabled: flag(DISABLED),
+        powered: flag(POWERED),
+    })
+}
+
+/// A roller's settings in its saved data.
+pub(super) fn saved_roller(host: &dyn Host, tag: &Compound) -> Option<RollerSettings> {
+    let saved = tag.get(&FILTER.into());
+    let mode = match tag.get(&ROLLING_MODE.into()) {
+        Some(Tag::Int(mode)) => (*mode).clamp(0, 2) as usize,
+        _ => saved.map(|_| 0)?,
+    };
+    let filter = saved.and_then(|t| filters::filter_from_nbt(host, t));
+    Some((filter, actors::RollingMode::ALL[mode]))
+}
+
 /// The `read`s of the fields [`settings_save`] writes.
 pub(super) fn settings_load(lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block, tag: &Compound) {
     let dim = lv.dim;
-    let saved = tag.get(&FILTER.into());
-    let filter = saved.and_then(|t| filters::filter_from_nbt(&*lv.host, t));
-    let flag = |k: &str| matches!(tag.get(&k.into()), Some(Tag::Byte(b)) if *b != 0);
     match block {
-        Block::ContraptionControls if saved.is_some() || tag.contains_key(&DISABLED.into()) => {
-            let controls = actors::Controls {
-                filter,
-                disabled: flag(DISABLED),
-                powered: flag(POWERED),
-            };
-            with_world(|w| w.dims[dim].controls.insert(pos, controls));
-            super::actor_draw::sync_controls(lv, pos);
+        Block::ContraptionControls => {
+            if let Some(controls) = saved_controls(&*lv.host, tag) {
+                with_world(|w| w.dims[dim].controls.insert(pos, controls));
+                super::actor_draw::sync_controls(lv, pos);
+            }
         }
         Block::MechanicalRoller => {
-            let mode = match tag.get(&ROLLING_MODE.into()) {
-                Some(Tag::Int(mode)) => Some((*mode).clamp(0, 2) as usize),
-                _ => saved.map(|_| 0),
-            };
-            if let Some(mode) = mode.map(|m| actors::RollingMode::ALL[m]) {
-                with_world(|w| w.dims[dim].rollers.insert(pos, (filter, mode)));
+            if let Some(settings) = saved_roller(&*lv.host, tag) {
+                with_world(|w| w.dims[dim].rollers.insert(pos, settings));
             }
         }
         Block::TrackObserver => {
-            if let Some(f) = filter {
+            let saved = tag.get(&FILTER.into());
+            if let Some(f) = saved.and_then(|t| filters::filter_from_nbt(&*lv.host, t)) {
                 with_world(|w| {
                     let at = create_engine::network::Place { dim, pos };
                     w.railway.set_observer_filtered(at, true);
@@ -3567,19 +3580,7 @@ pub(crate) fn storage_to_nbt(lv: &dyn super::Names, key: [i32; 3]) -> Option<Tag
                 }
             }
             if let Some(t) = d.tank {
-                let mut codes = create_engine::tank::Codes::default();
-                let fluid = codes.code(t.tank.fluid);
-                crate::glue::fluids::put_fluid_keys(&mut held, "tank", codes);
-                held.insert(
-                    "tank".into(),
-                    Tag::IntArray(vec![
-                        i32::from(t.width),
-                        i32::from(t.height),
-                        i32::from(t.window),
-                        fluid,
-                        t.tank.amount as i32,
-                    ]),
-                );
+                put_tank(&mut held, t);
             }
             if let Some(mounted) = &d.mounted {
                 super::mounted_fluids::put_mounted_nbt(&mut held, mounted);
@@ -3599,6 +3600,23 @@ pub(crate) fn storage_to_nbt(lv: &dyn super::Names, key: [i32; 3]) -> Option<Tag
 
 /// The key of what an addon's actor keeps in a saved `held` block.
 const KEPT: &str = "actor";
+
+/// Writes what [`tank_from_nbt`] reads.
+pub(super) fn put_tank(held: &mut Compound, t: create_engine::tank::Multi) {
+    let mut codes = create_engine::tank::Codes::default();
+    let fluid = codes.code(t.tank.fluid);
+    crate::glue::fluids::put_fluid_keys(held, "tank", codes);
+    held.insert(
+        "tank".into(),
+        Tag::IntArray(vec![
+            i32::from(t.width),
+            i32::from(t.height),
+            i32::from(t.window),
+            fluid,
+            t.tank.amount as i32,
+        ]),
+    );
+}
 
 /// The tank of a saved `held` block ([`storage_to_nbt`]).
 fn tank_from_nbt(h: &Compound) -> Option<create_engine::tank::Multi> {
@@ -3687,7 +3705,7 @@ pub(crate) fn held_carried_tanks(tag: Option<&Tag>) -> Vec<CarriedTank> {
 }
 
 /// The key of [`BlockData::items_of`] in a saved `held` block.
-const ITEMS_OF: &str = "items_of";
+pub(super) const ITEMS_OF: &str = "items_of";
 
 /// The carried blocks of contraption `key` whose items stay the addon's own.
 pub(super) fn item_accesses(dim: usize, key: [i32; 3]) -> Vec<super::mounted_items::Access> {

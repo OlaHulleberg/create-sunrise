@@ -343,6 +343,19 @@ pub trait Subsystem: Sync {
     ) {
     }
 
+    /// What [`carry_out`](Self::carry_out) would write for a `block` of `state` whose block entity has the
+    /// fields `own` ([`save_entities`](Self::save_entities)): one that rides without having stood
+    /// in this world.
+    fn carry_saved(
+        &self,
+        _host: &dyn crate::platform::Host,
+        _state: crate::platform::BlockState,
+        _block: create_engine::Block,
+        _own: &Compound,
+        _out: &mut Compound,
+    ) {
+    }
+
     /// Draws what a block entity riding a moving structure holds, under the structure's pose
     /// at the block (`BlockEntityRenderHelper.renderBlockEntities` with the contraption's update
     /// tags): `event.entity.nbt` is the block entity's data as the structure took it (its synced

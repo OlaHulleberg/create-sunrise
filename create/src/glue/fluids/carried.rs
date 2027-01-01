@@ -9,7 +9,7 @@ use super::saved::{HOSE, held_to_tag, hose_of, hose_to_tag};
 use crate::glue::items::filters;
 use crate::glue::server::ServerLevel;
 use crate::glue::world::with_world;
-use crate::platform::{Compound, ItemStack, Tag};
+use crate::platform::{Compound, Host, ItemStack, Tag};
 use create_engine::Block;
 use create_engine::filter::Filter;
 use create_engine::plumbing::SavedHose;
@@ -70,12 +70,7 @@ pub(super) fn carry_out(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, out: 
             }
             Block::ItemDrain => {
                 if let Some(dr) = d.drains.remove(&pos) {
-                    put_tank(out, DRAIN, dr.fluid);
-                    if let Some(h) = dr.held {
-                        let mut c = held_to_tag(&h);
-                        c.insert("ProcessingTicks".into(), Tag::Int(dr.processing));
-                        out.insert(DRAIN_ITEM.into(), Tag::Compound(c));
-                    }
+                    put_drain(&dr, out);
                 }
             }
             Block::SmartFluidPipe => {
@@ -101,6 +96,61 @@ pub(super) fn carry_out(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, out: 
             _ => {}
         }
     });
+}
+
+/// [`carry_out`] of a block with the saved fields `own`.
+pub(super) fn carry_saved(host: &dyn Host, block: Block, own: &Compound, out: &mut Compound) {
+    use super::saved;
+    let field = |key: &str| match own.get(&key.into()) {
+        Some(Tag::Compound(c)) => Some(c),
+        _ => None,
+    };
+    match block {
+        Block::Spout => {
+            if let Some(c) = field(saved::SPOUT) {
+                put_tank(out, SPOUT, saved::fluid_tank_of(c));
+            }
+        }
+        Block::ItemDrain => {
+            if let Some(c) = field(saved::DRAIN) {
+                put_drain(&saved::drain_of(c), out);
+            }
+        }
+        Block::SmartFluidPipe => {
+            if let Some(item) = field(saved::SMART_PIPE).and_then(|c| c.get(&"Item".into()))
+                && filters::filter_from_nbt(host, item).is_some()
+            {
+                out.insert(PIPE_FILTER.into(), item.clone());
+            }
+        }
+        Block::CreativeFluidTank => {
+            let Some(c) = field(saved::CREATIVE) else {
+                return;
+            };
+            if let Some(f) = saved::fluid_of(c) {
+                let code = put_fluid(out, CREATIVE, Some(f));
+                out.insert(CREATIVE.into(), Tag::Int(code));
+            }
+            if c.get(&"Window".into()) == Some(&Tag::Byte(0)) {
+                out.insert(CREATIVE_WINDOW.into(), Tag::Byte(0));
+            }
+        }
+        Block::HosePulley => {
+            if let Some(c) = field(HOSE) {
+                out.insert(HOSE.into(), Tag::Compound(hose_to_tag(hose_of(c))));
+            }
+        }
+        _ => {}
+    }
+}
+
+fn put_drain(dr: &create_engine::drain::Drain, out: &mut Compound) {
+    put_tank(out, DRAIN, dr.fluid);
+    if let Some(h) = &dr.held {
+        let mut c = held_to_tag(h);
+        c.insert("ProcessingTicks".into(), Tag::Int(dr.processing));
+        out.insert(DRAIN_ITEM.into(), Tag::Compound(c));
+    }
 }
 
 /// The held stack and `ProcessingTicks` [`carry_out`] wrote under `DRAIN_ITEM`, read as the

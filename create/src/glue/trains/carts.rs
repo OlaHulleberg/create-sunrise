@@ -34,7 +34,7 @@ use crate::glue::contraptions::actors::{
 use crate::glue::contraptions::cabins;
 use crate::glue::contraptions::cart_log;
 use crate::glue::contraptions::colliders;
-use crate::glue::contraptions::{bearings::cells_of, found, gather_with_windmills};
+use crate::glue::contraptions::{bearings::cells_of, found, from_java, gather_with_windmills};
 use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
 use crate::platform::{
@@ -3080,23 +3080,22 @@ fn item_contraption(stack: &ItemStack) -> Option<Compound> {
     }
 }
 
-/// Whether Create for Java's structure is in `stack`, in its component or, before the game had
-/// those, its tag.
-fn holds_javas_contraption(stack: &ItemStack) -> bool {
-    let Some(components) = stack.components() else {
-        return false;
+/// Create for Java's structure in `stack`: in its component or, before the game had those, its tag,
+/// and whether it is that older one.
+fn javas_contraption(stack: &ItemStack) -> Option<(&Tag, bool)> {
+    let components = stack.components()?.as_nbt();
+    if let Some(new) = components.get(&mounted::DATA_KEY.into()) {
+        return Some((new, false));
+    }
+    let Tag::Compound(custom) = components.get(&"minecraft:custom_data".into())? else {
+        return None;
     };
-    let components = components.as_nbt();
-    components.contains_key(&mounted::DATA_KEY.into())
-        || matches!(
-            components.get(&"minecraft:custom_data".into()),
-            Some(Tag::Compound(c)) if c.contains_key(&"Contraption".into())
-        )
+    Some((custom.get(&"Contraption".into())?, true))
 }
 
 /// Tells `player` why the cart of `stack` isn't put down, if that is for its structure.
 fn tell_of_javas(host: &mut dyn ServerHost, player: PlayerRef, stack: &ItemStack) {
-    if item_contraption(stack).is_none() && holds_javas_contraption(stack) {
+    if item_contraption(stack).is_none() && javas_contraption(stack).is_some() {
         let line = Text::translate(crate::glue::lang::CART_OF_JAVA, Vec::new());
         super::action_bar(host, player, line);
     }
@@ -3143,7 +3142,12 @@ impl ItemPart for ContraptionItem {
             placed.undo(lv.host);
             return Some(InteractionResult::Fail);
         }
-        placed.follow(lv.dim);
+        if placed.missing > 0 {
+            let missing = Text::literal(placed.missing.to_string());
+            let line = Text::translate(crate::glue::lang::MISSING_OF_JAVA, vec![missing]);
+            super::action_bar(lv.host, player, line);
+        }
+        placed.follow(&mut lv);
         Some(InteractionResult::SuccessServer)
     }
 
@@ -3185,7 +3189,7 @@ fn dispense(
         toward
     };
     if let Some(placed) = at.and_then(|at| place_item_cart(lv, stack, at, heading)) {
-        placed.follow(lv.dim);
+        placed.follow(lv);
         let mut left = stack.clone();
         let left = (stack.count() > 1 && left.set_count(stack.count() - 1).is_ok()).then_some(left);
         return Some((left, DISPENSED));
@@ -3201,6 +3205,10 @@ fn dispense(
 struct PlacedCart {
     cart: Cart,
     rider: Option<EntityRef>,
+    /// What a structure of Create for Java held that has no place here.
+    left: Vec<ItemStack>,
+    /// How many of its blocks this game doesn't have.
+    missing: usize,
 }
 
 impl PlacedCart {
@@ -3211,7 +3219,20 @@ impl PlacedCart {
         self.cart.entity.discard(host);
     }
 
-    fn follow(self, dim: usize) {
+    /// The cart goes on, its item used.
+    fn follow(self, lv: &mut ServerLevel<'_>) {
+        let dim = lv.dim;
+        if !self.left.is_empty() {
+            log::warn!(
+                "create: {} stacks of a structure of Create for Java have no place here: they are \
+                 dropped at {:?}",
+                self.left.len(),
+                self.cart.pos
+            );
+        }
+        for stack in self.left {
+            lv.drop_stack(self.cart.pos, [0.0; 3], stack, 10);
+        }
         let Some(rider) = self.rider else {
             return;
         };
@@ -3230,6 +3251,11 @@ impl PlacedCart {
     }
 }
 
+thread_local! {
+    /// Why a structure of Create for Java was last left in its item.
+    static REFUSED: RefCell<String> = const { RefCell::new(String::new()) };
+}
+
 /// `MinecartContraptionItem.addContraptionToMinecart` with the cart it goes on: the cart of
 /// `stack` at `at`, its contraption facing `facing` (`createAtYaw`). None leaves nothing behind.
 fn place_item_cart(
@@ -3239,16 +3265,33 @@ fn place_item_cart(
     facing: Dir,
 ) -> Option<PlacedCart> {
     let kind = cart::item_cart(&stack.item().name(&*lv.host))?;
+    let (mut left, mut missing) = (Vec::new(), 0);
     let on = match item_contraption(stack) {
         Some(c) => Some(contraption_of(&*lv.host, &c, |name| {
             super::car_of_text(&*lv.host, name)
         })?),
-        None if holds_javas_contraption(stack) => {
-            log::warn!(
-                "create: a minecart's structure of Create for Java can't be placed yet; its item keeps \
-                 all it holds"
-            );
-            return None;
+        None if let Some((java, old)) = javas_contraption(stack) => {
+            let read = from_java(&*lv.host, java, old);
+            let read = read.and_then(|read| {
+                let on = contraption_of(&*lv.host, &read.saved, |name| {
+                    super::car_of_text(&*lv.host, name)
+                });
+                left = read.left;
+                missing = read.missing;
+                on.ok_or_else(|| "it has no blocks".to_owned())
+            });
+            match read {
+                Ok(on) => Some(on),
+                Err(why) => {
+                    // A deployer tries again and again.
+                    if REFUSED.replace(why.clone()) != why {
+                        log::warn!(
+                            "create: a minecart's structure of Create for Java stays in its item: {why}"
+                        );
+                    }
+                    return None;
+                }
+            }
         }
         None => None,
     };
@@ -3266,7 +3309,12 @@ fn place_item_cart(
         entity.discard(lv.host);
         return None;
     };
-    let mut placed = PlacedCart { cart, rider: None };
+    let mut placed = PlacedCart {
+        cart,
+        rider: None,
+        left,
+        missing,
+    };
     if let Some(mut on) = on {
         placed.rider = board_contraption(lv, &placed.cart);
         let m = on.m;
@@ -4175,7 +4223,13 @@ fn put_on_again(
     });
     if kept {
         if let Some(cart) = cart {
-            PlacedCart { cart, rider }.follow(lv.dim);
+            let placed = PlacedCart {
+                cart,
+                rider,
+                left: Vec::new(),
+                missing: 0,
+            };
+            placed.follow(lv);
         }
         cart_log::put_on(uuid);
         return;
@@ -8225,6 +8279,75 @@ mod tests {
                     let new = cart_log::entry(placed.cart.uuid).unwrap();
                     assert_eq!((new.id, new.at), (on.change, (0, ASSEMBLER_POS)));
                     assert_eq!(new.carried, Some(saved_payload(s, &on)));
+                });
+            },
+        );
+    }
+
+    /// `MinecartContraptionItem.addContraptionToMinecart` of a structure Create for Java saved.
+    #[test]
+    fn a_structure_of_java_s_is_put_on_a_cart_as_the_port_s_own() {
+        isolated_assembly(
+            "glue::trains::carts::tests::a_structure_of_java_s_is_put_on_a_cart_as_the_port_s_own",
+            || {
+                riding(STONE, |s, nc, rider| {
+                    let (own, _) = in_a_chest(s, &nc, rider);
+                    let text = |t: &str| Tag::String(t.into());
+                    let stack = || {
+                        let slot = ("Slot", Tag::Byte(0));
+                        let stack = [("id", text("minecraft:diamond")), ("count", Tag::Int(3))];
+                        Tag::List(vec![Tag::compound(stack.into_iter().chain([slot]))])
+                    };
+                    let block = |y, name: &str, data: Option<Tag>| {
+                        let state = Tag::compound([("Name", text(name))]);
+                        let mut c = vec![("Pos", Tag::IntArray(vec![0, y, 0])), ("Block", state)];
+                        c.extend(data.map(|d| ("Data", d)));
+                        Tag::compound(c)
+                    };
+                    let holds = Tag::compound([("Items", stack())]);
+                    let structure = || {
+                        let blocks = vec![
+                            block(1, "minecraft:stone", None),
+                            block(2, "made:gone", Some(holds.clone())),
+                        ];
+                        Tag::compound([
+                            ("Type", text("create:mounted")),
+                            ("Blocks", Tag::List(blocks)),
+                            ("RotationMode", text("ROTATION_LOCKED")),
+                            ("InitialOrientation", text("WEST")),
+                        ])
+                    };
+                    let tag = Tag::compound([("Contraption", structure())]);
+                    for (key, data) in [
+                        (mounted::DATA_KEY, structure()),
+                        ("minecraft:custom_data", tag),
+                    ] {
+                        let mut java = own.clone();
+                        java.set_components(Compound::from([(key.into(), data)]))
+                            .unwrap();
+                        s.dropped_items.clear();
+                        let at = [4.5, 64.0, 0.5];
+                        let free = |s: &mut TestServer| {
+                            s.entity_data.clear();
+                            (s.rider, s.mounted) = (None, None);
+                        };
+                        free(s);
+                        let placed = place_item_cart(&mut s.level(), &java, at, Dir::East);
+                        placed.unwrap().undo(s);
+                        free(s);
+                        assert!(s.dropped_items.is_empty(), "its item is still there");
+                        let mut lv = s.level();
+                        let placed = place_item_cart(&mut lv, &java, at, Dir::East).unwrap();
+                        let rider = placed.rider.unwrap();
+                        assert_eq!(placed.missing, 1);
+                        placed.follow(&mut lv);
+                        let on = payload(s, rider).unwrap();
+                        assert_eq!(on.m.mode, Mode::RotationLocked);
+                        assert_eq!(on.m.initial, Dir::West);
+                        assert_eq!(on.m.blocks.len(), 1);
+                        let dropped: Vec<_> = s.dropped_items.drain(..).map(|d| d.1).collect();
+                        assert_eq!(dropped, ["minecraft:diamond"]);
+                    }
                 });
             },
         );

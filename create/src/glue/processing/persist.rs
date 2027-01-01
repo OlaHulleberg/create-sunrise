@@ -134,7 +134,7 @@ const IS_CREATIVE: &str = "isCreative";
 const OLD_BURNER: &str = "BurnerState";
 const BASIN: &str = "BasinTanks";
 pub(crate) const INPUT: &str = "ConnectedInput";
-const COVER: &str = "Cover";
+pub(super) const COVER: &str = "Cover";
 /// `MechanicalCrafterBlockEntity.write`: `GroupedItems` (its `Grid` of cells, each stack
 /// whole), `Phase` (its name) and `CountDown`, written while it works or holds a grid.
 const GROUPED: &str = "GroupedItems";
@@ -185,7 +185,7 @@ pub(super) fn write_mixer(m: &basin::Mixer, out: &mut Compound) {
 
 /// `MechanicalMixerBlockEntity.read`: what it saves, the rest of a new block entity's (no
 /// recipe, no processing time worked out).
-fn read_mixer(tag: &Compound) -> basin::Mixer {
+pub(super) fn read_mixer(tag: &Compound) -> basin::Mixer {
     basin::Mixer {
         operator: basin_operator::Operator {
             checker: read_checker(tag),
@@ -199,7 +199,7 @@ fn read_mixer(tag: &Compound) -> basin::Mixer {
 
 /// `PressingBehaviour.read`: `Running`, `Mode`, `Finished` and `Ticks`, and the press's
 /// `basinChecker`'s `NeedsUpdate`.
-fn read_press(tag: &Compound) -> press::Press {
+pub(super) fn read_press(tag: &Compound) -> press::Press {
     let flag = |k: &str| matches!(tag.get(&k.into()), Some(Tag::Byte(b)) if *b != 0);
     press::Press {
         operator: basin_operator::Operator {
@@ -481,7 +481,7 @@ pub(super) fn write_crafter_for_test(c: &crafter::Crafter, out: &mut Compound) {
 
 /// `MechanicalCrafterBlockEntity.read`'s work: its grid (each cell's whole stack), its phase
 /// (an unknown name is `IDLE`) and countdown; None when it saved none.
-fn read_crafter(tag: &Compound) -> Option<crafter::Crafter> {
+pub(super) fn read_crafter(tag: &Compound) -> Option<crafter::Crafter> {
     let phase = match tag.get(&PHASE.into()) {
         Some(Tag::String(s)) => {
             let s = s.to_string_lossy();
@@ -504,6 +504,21 @@ fn read_crafter(tag: &Compound) -> Option<crafter::Crafter> {
         count_down: int(tag, COUNT_DOWN).max(0),
         grid,
         ..crafter::Crafter::default()
+    })
+}
+
+/// The tanks a basin saved.
+pub(super) fn saved_basin(tag: &Compound) -> Option<basin::Tanks> {
+    let Some(Tag::Compound(c)) = tag.get(&BASIN.into()) else {
+        return None;
+    };
+    let pair = |k: &str| match c.get(&k.into()) {
+        Some(Tag::List(l)) => [0, 1].map(|i| l.get(i).and_then(fluid_of)),
+        _ => [None; 2],
+    };
+    Some(basin::Tanks {
+        input: pair("Input"),
+        output: pair("Output"),
     })
 }
 
@@ -556,17 +571,7 @@ pub fn load_entity(dim: usize, pos: [i32; 3], block: Block, tag: &Compound) {
             w.read_burner(dim, pos, saved);
         }
         Block::Basin => {
-            let tanks = compound(BASIN).map(|c| {
-                let pair = |k: &str| match c.get(&k.into()) {
-                    Some(Tag::List(l)) => [0, 1].map(|i| l.get(i).and_then(fluid_of)),
-                    _ => [None; 2],
-                };
-                basin::Tanks {
-                    input: pair("Input"),
-                    output: pair("Output"),
-                }
-            });
-            match tanks {
+            match saved_basin(tag) {
                 Some(t) => w.dims[dim].basin_fluids.insert(pos, t),
                 None => w.dims[dim].basin_fluids.remove(&pos),
             };
@@ -947,7 +952,10 @@ pub fn load_burner(dim: usize, pos: [i32; 3], tag: &Compound) {
 /// block shows (`shown`). A fuel level past the three `FuelType`s is none (Java's
 /// `FuelType.values()[i]` throws there). A tag with none of these keys but a `BurnerState` is
 /// one the port saved before it took Create's keys.
-fn read_burner(tag: &Compound, shown: Option<create_engine::fan::Heat>) -> burner::Burner {
+pub(super) fn read_burner(
+    tag: &Compound,
+    shown: Option<create_engine::fan::Heat>,
+) -> burner::Burner {
     let create = [FUEL_LEVEL, BURN_TIME, IS_CREATIVE]
         .iter()
         .any(|k| tag.contains_key(&(*k).into()));

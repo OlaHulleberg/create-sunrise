@@ -7,10 +7,10 @@
 //! and go back rather than drop), and the cycle a mixer or a press is in. The keys are this
 //! module's.
 
-use super::persist::{CREATIVE_BURNER, basin_amount, burner_from, slot_count};
+use super::persist::{self, CREATIVE_BURNER, basin_amount, burner_from, slot_count};
 use crate::glue::server::ServerLevel;
 use crate::glue::world::with_world;
-use crate::platform::{Compound, ItemStack, Tag};
+use crate::platform::{BlockState, Compound, ItemStack, Tag};
 use create_engine::Block;
 use create_engine::contraption::Transform;
 use create_engine::processing::Stack;
@@ -36,26 +36,12 @@ pub(super) fn carry_out(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, out: 
             Block::BlazeBurner => {
                 if let Some(b) = d.burners.remove(&pos) {
                     d.burning.retain(|p| *p != pos);
-                    let v = match b.creative {
-                        Some(h) => vec![CREATIVE_BURNER, h as i32],
-                        None => vec![b.fuel.index(), b.remaining],
-                    };
-                    if b.saved() {
-                        out.insert(BURNER.into(), Tag::IntArray(v));
-                    }
+                    put_burner(&b, out);
                 }
             }
             Block::Basin => {
                 if let Some(t) = d.basin_fluids.remove(&pos) {
-                    let mut codes = tank::Codes::default();
-                    let v = t
-                        .input
-                        .iter()
-                        .chain(&t.output)
-                        .flat_map(|f| [codes.code(f.map(|f| f.0)), f.map_or(0, |f| f.1 as i32)])
-                        .collect();
-                    out.insert(BASIN.into(), Tag::IntArray(v));
-                    crate::glue::fluids::put_fluid_keys(out, BASIN, codes);
+                    put_basin(&t, out);
                 }
             }
             Block::MechanicalSaw => {
@@ -70,21 +56,13 @@ pub(super) fn carry_out(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, out: 
                 }
                 d.regroup_crafters(pos);
                 if let Some(i) = d.crafter_inputs.remove(&pos) {
-                    let mut v = vec![i32::from(i.controller)];
-                    v.extend(i.data.iter().flatten());
-                    out.insert(INPUT.into(), Tag::IntArray(v));
+                    put_input(&i, out);
                 }
                 // Taken before its block goes, so its grid rides rather than drops.
                 if let Some(c) = d.crafters.remove(&pos) {
                     d.crafting.retain(|p| *p != pos);
                     d.crafter_removed.push(pos);
-                    if c.phase != crafter::Phase::Idle || c.count_down != 0 || !c.grid.is_empty() {
-                        out.insert(
-                            CRAFTING.into(),
-                            Tag::IntArray(vec![c.phase as i32, c.count_down]),
-                        );
-                        out.insert(GRID.into(), super::grid_stacks::grid_tag(&c.grid));
-                    }
+                    put_crafting(&c, out);
                 }
             }
             Block::MechanicalMixer => {
@@ -104,6 +82,96 @@ pub(super) fn carry_out(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, out: 
             _ => {}
         }
     });
+}
+
+/// [`carry_out`] of a block of `state` with the saved fields `own`.
+pub(super) fn carry_saved(state: BlockState, block: Block, own: &Compound, out: &mut Compound) {
+    let pick = |keys: &[&str]| -> Compound {
+        let one = |k: &&str| Some(((*k).into(), own.get(&(*k).into())?.clone()));
+        keys.iter().filter_map(one).collect()
+    };
+    match block {
+        Block::BlazeBurner => {
+            let info = crate::glue::states::id(state)
+                .and_then(|id| with_world(|w| w.table.get(id).map(|(_, info)| *info)).flatten());
+            put_burner(&persist::read_burner(own, info.and_then(|i| i.heat)), out);
+        }
+        Block::Basin => {
+            if let Some(t) = persist::saved_basin(own) {
+                put_basin(&t, out);
+            }
+        }
+        Block::MechanicalSaw => {
+            let saw = pick(&[super::saw::INVENTORY, super::saw::RECIPE_INDEX]);
+            if !saw.is_empty() {
+                out.insert(SAW.into(), Tag::Compound(saw));
+            }
+        }
+        Block::MechanicalCrafter => {
+            if matches!(own.get(&persist::COVER.into()), Some(Tag::Byte(b)) if *b != 0) {
+                out.insert(COVER.into(), Tag::Byte(1));
+            }
+            if let Some(Tag::Compound(c)) = own.get(&persist::INPUT.into()) {
+                put_input(&persist::crafter_input(c), out);
+            }
+            if let Some(c) = persist::read_crafter(own) {
+                put_crafting(&c, out);
+            }
+        }
+        Block::MechanicalMixer => {
+            let m = persist::read_mixer(own);
+            if m.running {
+                let mut c = Compound::new();
+                persist::write_mixer(&m, &mut c);
+                out.insert(MIXER.into(), Tag::Compound(c));
+            }
+        }
+        Block::MechanicalPress => {
+            let p = persist::read_press(own);
+            if p.running {
+                let mut c = Compound::new();
+                persist::write_press(&p, &mut c);
+                out.insert(PRESS.into(), Tag::Compound(c));
+            }
+        }
+        _ => {}
+    }
+}
+
+fn put_burner(b: &create_engine::burner::Burner, out: &mut Compound) {
+    let v = match b.creative {
+        Some(h) => vec![CREATIVE_BURNER, h as i32],
+        None => vec![b.fuel.index(), b.remaining],
+    };
+    if b.saved() {
+        out.insert(BURNER.into(), Tag::IntArray(v));
+    }
+}
+
+fn put_basin(t: &basin::Tanks, out: &mut Compound) {
+    let mut codes = tank::Codes::default();
+    let v = t
+        .input
+        .iter()
+        .chain(&t.output)
+        .flat_map(|f| [codes.code(f.map(|f| f.0)), f.map_or(0, |f| f.1 as i32)])
+        .collect();
+    out.insert(BASIN.into(), Tag::IntArray(v));
+    crate::glue::fluids::put_fluid_keys(out, BASIN, codes);
+}
+
+fn put_input(i: &crafter_input::Input, out: &mut Compound) {
+    let mut v = vec![i32::from(i.controller)];
+    v.extend(i.data.iter().flatten());
+    out.insert(INPUT.into(), Tag::IntArray(v));
+}
+
+fn put_crafting(c: &crafter::Crafter, out: &mut Compound) {
+    if c.phase != crafter::Phase::Idle || c.count_down != 0 || !c.grid.is_empty() {
+        let phase = vec![c.phase as i32, c.count_down];
+        out.insert(CRAFTING.into(), Tag::IntArray(phase));
+        out.insert(GRID.into(), super::grid_stacks::grid_tag(&c.grid));
+    }
 }
 
 /// A riding crafter's joined inputs, as a client is told them.

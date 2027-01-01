@@ -138,6 +138,10 @@ ambience), packages, stock, schematics, decor, copycats, items and equipment, ad
    (`kinetics::unmarked`), since a loading block entity has no server to bring stacks up with. A world of Create for Java
    takes the same way. Its logistics networks are read from its own file in the world's folder (`world_data::read_javas`), once, where the
    port has none, and a stack's components as it comes into a player's inventory (`items::javas`).
+   A structure on a minecart, kept as an item, is read as its cart is placed: `create_engine::java_contraption` reads
+   `Contraption.writeNBT` in its new and old forms, each block's data with what its mounted storage and its actor hold by
+   then, and `contraptions::java` writes it as the port saves its own. A block's subsystem says what of its saved state
+   rides (`Subsystem::carry_saved`), as it does for one assembled here. From there on it is one of the port's own.
    Its railway is built from the blocks, as the port's own; only what `create_tracks.dat` alone has of a station is read there
    (`trains::javas`, `create_engine::java_railway`: name, assembly mode, mail waiting for its postboxes), once: `JavasRead` in the port's
    `railway.nbt` names the parts taken (`points`; no `trains` yet, so those can still be read later). A station whose column hasn't loaded waits

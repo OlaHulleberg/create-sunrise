@@ -9,6 +9,50 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## A minecart's structure of Create for Java, placed from its item (branch `fix/java-structures-2`, #1651), in game on Dev `814d486`
+
+The items were made after Create 6.0.11's source (`Contraption.writeNBT` and the storages' codecs), and the same ones as
+Create 0.5.1 wrote them for 1.20.1, and put into a chest in the saved world. Main and the branch played by the same scripts:
+a survival world and a dedicated server with a joined client, building in creative, playing in survival with 20 health and no effects.
+
+The big cart: a deck of 15 casings with a chest (10 diamonds, an enchanted pickaxe), a barrel (11 emeralds), an item vault
+(12 gold, a package), a fluid tank (3000 mB of water), a toolbox (13 redstone), a depot (5 lapis), a furnace (7 charcoal), a seat,
+a portable storage interface, a drill, a harvester and contraption controls. The chest, barrel, vault and toolbox also had 2 coal in their blocks' data from before they left, which must not come back.
+
+| | Main | Branch, single player | Branch, server |
+| --- | --- | --- | --- |
+| Used on a rail by hand | refused, the item stays | rides, the item used | the same |
+| Its chest and barrel opened while it rides | - | the items in their slots, no coal | the same |
+| Straight and curve, a stone and ripe wheat on the way; taken apart by a cart assembler | - | every item once, 1 cobblestone and 4 wheat more in the chest | the same |
+| Up a slope (without drill and harvester), taken apart | - | every item once | the same |
+| The same cart as Create 0.5.1 wrote it | refused | every item once (the package empty and the pickaxe plain, as the script wrote them) | the same |
+| Sat on, ridden, got off | - | yes | yes |
+| Its portable interface passes a fixed one over a chute and a chest | - | all five storages emptied into the chest, once | the same |
+| Three in one stack | refused | placed one at a time, 3, 2, 1 left; three there after a kill | the same |
+| In creative | refused | placed, the item stays | the same |
+| By a dispenser, by a deployer | dropped; stays in the hand | placed, the item used | the same |
+| Furnace and chest minecart; "Rotation locked"; assembled facing north | refused | placed and taken apart, every item | the same |
+| Picked up with the wrench, placed again | - | as the port's own item, its name kept | the same |
+| With two blocks the game doesn't have, 6 emeralds in one | refused | placed without them, the emeralds dropped, the player told how many | the same |
+
+Each of those carts was then landed and its chest read: 9 diamonds for each of three from the stack and for the one placed in creative, 8 by the
+dispenser, 4 by the deployer, 7 for the one picked up and placed again, after a kill of the game or server.
+
+Items that aren't well: a block 3,000,000 away, 100,000 blocks, 2050 blocks (over `maxBlocksMoved`), a state not in the palette, `Blocks`
+a number, nothing at all: refused, the item whole, the reason in the log, the player told (not seen for the one of 100,000 blocks, on main neither);
+one in a deployer stays in its hand. A palette of 60,000, 300 compounds deep, wrong types everywhere else, slots past the end and counts of
+2,000,000,000: placed with what can be read. No panic. The game itself stands still for 2 to 4 seconds as a player gets the items of 100,000 blocks and
+60,000 palette entries, with main as with the branch. 2000 blocks with 13,340 stacks take 0.24 s to read, once, are placed and there after a kill.
+
+How a cart turns as it is placed, rides and is taken apart was compared with the port's own cart on the same track and with
+Create's source: a cart assembled over an east-west rail that isn't reversed faces west, so sent east it turns around, and an assembler sets it to its own way.
+
+**After review:** the filter slots of basins, funnels, tunnels and smart chutes show their filters while the cart rides and after it landed. A cart of exactly `maxBlocksMoved`
+(2,048) blocks is placed and lands whole, one of 2,049 is refused; both modes. 65 kinds of block on one cart, killed riding and landed, every field compared: the port's own cart as on
+main, Java's with nothing missing. Killed 0 to 13 s after placing, 23 of 23 times the item or the cart, never both. Not drawn while it rides: a basin's contents, a saw's log, a belt's items.
+
+Not played: an item saved by Create for Java itself, an addon's block on such a cart (a unit test has one), a claimed area, such a cart through a portal.
+
 ## The railway of a world of Create for Java, its stations (branch `fix/java-railway-1`), in game on Dev `814d486`
 
 A railway made by hand after Create's code, blocks and `data/create_tracks.dat`: 8 stations (one on a curve, one in the Nether through a track portal, one

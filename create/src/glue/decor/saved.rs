@@ -19,10 +19,10 @@ use create_engine::kinetics::Dir;
 pub(crate) const BRACKET: &str = "BracketState";
 /// Another mod's bracket's block id, in a saved or carried bracket.
 pub(super) const BLOCK: &str = "Block";
-const PLACARD: &str = "PlacardItem";
+pub(super) const PLACARD: &str = "PlacardItem";
 pub(crate) const CLIPBOARD: &str = "ClipboardItem";
-const SUPPLY: &str = "Supply";
-const HATCH: &str = "HatchFilter";
+pub(super) const SUPPLY: &str = "Supply";
+pub(super) const HATCH: &str = "HatchFilter";
 
 pub(super) fn saved_keys(block: Block) -> &'static [&'static str] {
     match block {
@@ -87,7 +87,7 @@ fn bracket_tag(b: Bracket) -> Compound {
 }
 
 /// What [`bracket_tag`] wrote.
-fn bracket_in(c: &Compound) -> Option<Bracket> {
+pub(super) fn bracket_in(c: &Compound) -> Option<Bracket> {
     let int = |k: &str| match c.get(&k.into()) {
         Some(Tag::Int(v)) => *v,
         _ => 0,

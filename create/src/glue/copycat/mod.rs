@@ -228,6 +228,29 @@ impl Subsystem for Copycats {
         }
     }
 
+    fn carry_saved(
+        &self,
+        host: &dyn crate::platform::Host,
+        _state: crate::platform::BlockState,
+        block: Block,
+        own: &Compound,
+        out: &mut Compound,
+    ) {
+        if !matches!(block, Block::CopycatPanel | Block::CopycatStep) {
+            return;
+        }
+        if let Some(Tag::Compound(item)) = own.get(&CARRIED_ITEM.into())
+            && !item.is_empty()
+        {
+            out.insert(CARRIED_ITEM.into(), Tag::Compound(item.clone()));
+        }
+        if let Some(Tag::String(m)) = own.get(&CARRIED_MATERIAL.into())
+            && host.block_state_id(&m.to_string_lossy()).is_some()
+        {
+            out.insert(CARRIED_MATERIAL.into(), Tag::String(m.clone()));
+        }
+    }
+
     fn carry_in(
         &self,
         lv: &mut ServerLevel<'_>,

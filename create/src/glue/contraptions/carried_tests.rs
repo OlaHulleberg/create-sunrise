@@ -1433,6 +1433,137 @@ fn settings_landed_on_air_are_saved_before_and_after_the_notice() {
     );
 }
 
+/// All the column of `pos` saves of its block, and what a structure takes along of it.
+fn saved_and_carried(s: &mut TestServer, pos: [i32; 3]) -> (Compound, Compound) {
+    let mut out = crate::glue::entity_data::Entities::default();
+    for system in crate::glue::SUBSYSTEMS {
+        system.save_entities(&s.level(), [pos[0] >> 4, pos[2] >> 4], &mut out);
+    }
+    actors::carry_storage(&mut s.level(), KEY, pos, &[([0; 3], 0)]);
+    let engine = match actors::storage_to_nbt(&s.level(), KEY) {
+        Some(Tag::List(l)) => l.iter().find_map(|b| {
+            let Tag::Compound(b) = b else { return None };
+            let Some(Tag::Compound(held)) = b.get(&"held".into()) else {
+                return None;
+            };
+            match held.get(&"engine".into()) {
+                Some(Tag::Compound(engine)) => Some(engine.clone()),
+                _ => None,
+            }
+        }),
+        _ => None,
+    };
+    (
+        out.remove(&pos).unwrap_or_default(),
+        engine.unwrap_or_default(),
+    )
+}
+
+/// `tag` without where the block at [`A`] stood.
+fn placeless(tag: &Tag) -> Tag {
+    match tag {
+        Tag::IntArray(v) => {
+            let mut v = v.clone();
+            for i in 0..v.len() {
+                if v[i..].starts_with(&A) {
+                    v[i..i + 3].fill(0);
+                }
+            }
+            Tag::IntArray(v)
+        }
+        Tag::List(l) => Tag::List(l.iter().map(placeless).collect()),
+        Tag::Compound(c) => {
+            Tag::Compound(c.iter().map(|(k, v)| (k.clone(), placeless(v))).collect())
+        }
+        tag => tag.clone(),
+    }
+}
+
+/// `carry_saved` of what a block saves is what `carry_out` takes of the block itself.
+#[test]
+fn what_is_saved_of_a_block_rides_as_the_block_does() {
+    const TEST: &str =
+        "glue::contraptions::carried_tests::what_is_saved_of_a_block_rides_as_the_block_does";
+    isolated_assembly(TEST, || {
+        type Fill<'a> = Box<dyn Fn(&mut TestServer) + 'a>;
+        let mut all: Vec<(&str, Fill)> = Vec::new();
+        for case in CASES {
+            all.push((
+                case.name,
+                Box::new(|s| {
+                    tick(s);
+                    (case.fill)(s, A)
+                }),
+            ));
+        }
+        for over in LANDING {
+            all.push((over.name, Box::new(|s| (over.fill)(s, A, 1))));
+        }
+        for (name, settings) in SETTINGS {
+            all.push((
+                name,
+                Box::new(|s| {
+                    let settings = settings(s);
+                    let block = s.level().create_block(A).unwrap();
+                    for system in crate::glue::SUBSYSTEMS {
+                        system.load_entity(&mut s.level(), A, block, &settings);
+                    }
+                }),
+            ));
+        }
+        let extra: Vec<_> = (all.iter().map(|(name, _)| (*name, 0)))
+            .collect::<std::collections::BTreeMap<_, _>>()
+            .into_iter()
+            .collect();
+        let items = [
+            "create:linked_controller",
+            "create:filter",
+            SHULKER,
+            "create:wooden_bracket",
+            "create:crafter_slot_cover",
+        ];
+        let (mut s, world) =
+            TestServer::with_extra_states_and_items(&extra, &items, kinetics::register_kinetics);
+        with_test_world(world, || {
+            note_level(s.level().level, 0);
+            let mut wrong = Vec::new();
+            for (name, fill) in &all {
+                s.place(A, name);
+                notice(&s, A, AIR, name);
+                fill(&mut s);
+                let state = s.state(name);
+                let Some(block) = s.level().create_block(A) else {
+                    continue;
+                };
+                let (own, rides) = saved_and_carried(&mut s, A);
+                let Tag::Compound(mut rides) = placeless(&Tag::Compound(rides)) else {
+                    unreachable!();
+                };
+                // The link's own network takes note of the ride; the state of a tunnel at rest.
+                rides.remove(&"StockLinkFrom".into());
+                if !own.contains_key(&"BrassTunnel".into()) {
+                    rides.remove(&"BrassTunnel".into());
+                }
+                let mut read = Compound::new();
+                for system in crate::glue::SUBSYSTEMS {
+                    system.carry_saved(&*s.level().host, state, block, &own, &mut read);
+                }
+                if placeless(&Tag::Compound(read.clone())) != Tag::Compound(rides.clone()) {
+                    wrong.push(format!(
+                        "{name}\n own {own:?}\n rides {rides:?}\n read {read:?}"
+                    ));
+                }
+                actors::retain_storage(0, |_| false);
+                s.place(A, AIR);
+                notice(&s, A, name, AIR);
+                tick(&mut s);
+                s.dropped_items.clear();
+            }
+            assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+        });
+    });
+}
+
 /// Data loaded into a block (`/setblock`, a placement) that a structure breaks before it is read
 /// goes with that block.
 #[test]

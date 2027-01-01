@@ -1086,6 +1086,19 @@ impl Subsystem for Owners {
         owner_to_nbt(&u, out);
     }
 
+    fn carry_saved(
+        &self,
+        _host: &dyn crate::platform::Host,
+        _state: crate::platform::BlockState,
+        _block: create_engine::Block,
+        own: &Compound,
+        out: &mut Compound,
+    ) {
+        if let Some(owner) = owner_from_nbt(own) {
+            owner_to_nbt(&owner, out);
+        }
+    }
+
     fn carry_in(
         &self,
         lv: &mut ServerLevel<'_>,

@@ -226,6 +226,8 @@ pub(crate) fn fluid_keys(data: &Compound, array: &str) -> Vec<String> {
 /// The key of a hose pulley's hose: offset, blocks a tick it moves, the game time it was at.
 pub const HOSE: &str = "Hose";
 
+pub(in crate::glue) use saved::led_tank;
+
 pub struct Fluids;
 
 impl Subsystem for Fluids {
@@ -291,6 +293,17 @@ impl Subsystem for Fluids {
         out: &mut Compound,
     ) {
         carried::carry_out(lv, pos, block, out);
+    }
+
+    fn carry_saved(
+        &self,
+        host: &dyn crate::platform::Host,
+        _state: crate::platform::BlockState,
+        block: Block,
+        own: &Compound,
+        out: &mut Compound,
+    ) {
+        carried::carry_saved(host, block, own, out);
     }
 
     fn carry_in(

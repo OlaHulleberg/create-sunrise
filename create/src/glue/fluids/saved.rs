@@ -20,13 +20,13 @@ use create_engine::tank::{Fluid, MAX_HEIGHT, MAX_WIDTH, Multi, Tank};
 
 const TANK: &str = "FluidTank";
 const BOILER: &str = "BoilerState";
-const SMART_PIPE: &str = "SmartPipe";
+pub(super) const SMART_PIPE: &str = "SmartPipe";
 pub(super) const HOSE: &str = "HosePulley";
 /// In a hose's data: its exact length is one a structure landed it with.
 const HOSE_LANDED: &str = "Landed";
-const CREATIVE: &str = "CreativeTank";
-const SPOUT: &str = "SpoutTank";
-const DRAIN: &str = "DrainTank";
+pub(super) const CREATIVE: &str = "CreativeTank";
+pub(super) const SPOUT: &str = "SpoutTank";
+pub(super) const DRAIN: &str = "DrainTank";
 const CONNECTIONS: [&str; 2] = ["Connections", "ConnectionFluids"];
 
 /// `ItemDrainBlockEntity.write`'s `ProcessingTicks` from the live drain at `pos`.
@@ -71,7 +71,7 @@ fn put_fluid(c: &mut Compound, fluid: Option<Fluid>) {
     }
 }
 
-fn fluid_of(c: &Compound) -> Option<Fluid> {
+pub(super) fn fluid_of(c: &Compound) -> Option<Fluid> {
     Fluid::of_key(&names::read_fluid(c.get(&"FluidName".into()))?)
 }
 
@@ -108,6 +108,17 @@ fn multi_to_tag(m: &Multi) -> Compound {
     c
 }
 
+/// The tank the block with the saved fields `own` leads.
+pub(in crate::glue) fn led_tank(own: &Compound) -> Option<Multi> {
+    let Some(Tag::Compound(tank)) = own.get(&TANK.into()) else {
+        return None;
+    };
+    match tank.get(&"Contents".into()) {
+        Some(Tag::Compound(c)) => Some(multi_of(c)),
+        _ => None,
+    }
+}
+
 fn multi_of(c: &Compound) -> Multi {
     Multi {
         tank: Tank {
@@ -134,7 +145,7 @@ pub(super) fn tank_amount(v: i32) -> u32 {
     v.max(0) as u32
 }
 
-fn fluid_tank_of(c: &Compound) -> Option<(Fluid, u32)> {
+pub(super) fn fluid_tank_of(c: &Compound) -> Option<(Fluid, u32)> {
     fluid_of(c).map(|f| (f, tank_amount(int(c, "Amount"))))
 }
 

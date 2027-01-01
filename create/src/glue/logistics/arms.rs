@@ -94,6 +94,14 @@ fn load_entity(dim: usize, pos: [i32; 3], block: create_engine::Block, tag: &Com
     }
 }
 
+fn put_ejector(e: &ejector::Ejector, out: &mut Compound) {
+    out.insert(
+        CARRIED_EJECTOR.into(),
+        Tag::IntArray(vec![e.launcher.h, e.launcher.v, i32::from(e.max_stack)]),
+    );
+    out.insert(CARRIED_LID.into(), Tag::Float(e.lid.value.to_bits()));
+}
+
 impl Subsystem for Arms {
     /// A weighted ejector's target and stack size (`EjectorBlockEntity.write`: `HorizontalDistance`,
     /// `VerticalDistance`, `MaxStackSize`) ride with it; the stacks in flight drop as it goes.
@@ -125,11 +133,32 @@ impl Subsystem for Arms {
         }
         let e = with_world(|w| w.dims[dim].ejectors.get(&pos).cloned()).flatten();
         if let Some(e) = e {
-            out.insert(
-                CARRIED_EJECTOR.into(),
-                Tag::IntArray(vec![e.launcher.h, e.launcher.v, i32::from(e.max_stack)]),
-            );
-            out.insert(CARRIED_LID.into(), Tag::Float(e.lid.value.to_bits()));
+            put_ejector(&e, out);
+        }
+    }
+
+    fn carry_saved(
+        &self,
+        _host: &dyn crate::platform::Host,
+        _state: crate::platform::BlockState,
+        block: Block,
+        own: &Compound,
+        out: &mut Compound,
+    ) {
+        match block {
+            Block::MechanicalArm => {
+                if let Some(saved @ Tag::Compound(_)) = own.get(&ARM_STATE.into()) {
+                    out.insert(CARRIED_ARM.into(), saved.clone());
+                }
+            }
+            Block::WeightedEjector => {
+                if let Some(Tag::Compound(c)) = own.get(&EJECTOR_STATE.into())
+                    && let Some((_, e)) = ejector_from_tag(c)
+                {
+                    put_ejector(&e, out);
+                }
+            }
+            _ => {}
         }
     }
 

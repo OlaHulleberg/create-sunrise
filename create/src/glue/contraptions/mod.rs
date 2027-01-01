@@ -124,6 +124,8 @@ pub mod draw;
 pub mod footing;
 pub(crate) mod hinge;
 pub(crate) mod interface;
+mod java;
+pub(crate) use java::from_java;
 pub(crate) mod joined;
 pub(crate) mod kept;
 mod landed_on;
@@ -455,6 +457,28 @@ impl Subsystem for Contraptions {
         let range = range.or(create_engine::contraption::is_chassis(b).then_some(default));
         if let Some(r) = range {
             out.insert(CARRIED_RANGE.into(), crate::platform::Tag::Int(r));
+        }
+    }
+
+    fn carry_saved(
+        &self,
+        _host: &dyn crate::platform::Host,
+        _state: crate::platform::BlockState,
+        block: Block,
+        own: &Compound,
+        out: &mut Compound,
+    ) {
+        let keep = |key: &str| Some((key.into(), own.get(&key.into())?.clone()));
+        out.extend([CARRIED_OPTION, CARRIED_RANGE].into_iter().filter_map(keep));
+        match block {
+            Block::ElevatorContact => out.extend(keep(CONTACTS[0].1)),
+            Block::WindmillBearing => out.extend(keep(ASSEMBLE)),
+            b if create_engine::contraption::is_chassis(b) => {
+                let default = create_engine::contraption::CHASSIS_RANGE;
+                out.entry(CARRIED_RANGE.into())
+                    .or_insert(crate::platform::Tag::Int(default));
+            }
+            _ => {}
         }
     }
 

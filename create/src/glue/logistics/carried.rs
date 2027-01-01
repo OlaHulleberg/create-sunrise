@@ -11,7 +11,7 @@ use super::{brass_from_tag, brass_to_nbt, tunnel_filters_from_nbt, tunnel_filter
 use crate::glue::items::filters;
 use crate::glue::server::ServerLevel;
 use crate::glue::world::with_world;
-use crate::platform::{Compound, ItemStack, Tag};
+use crate::platform::{Compound, Host, ItemStack, Tag};
 use create_engine::Block;
 use create_engine::pos::checked_add;
 
@@ -69,19 +69,64 @@ pub(super) fn carry_out(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, out: 
     {
         out.insert(FILTER.into(), t);
     }
-    if let Some(a) = amount {
-        out.insert(
-            AMOUNT.into(),
-            Tag::IntArray(vec![i32::from(a.count), i32::from(a.up_to)]),
-        );
-    }
-    if !sides.is_empty() {
-        let mut c = Compound::new();
-        tunnel_filters_to_nbt(host, &mut c, &sides);
-        out.insert(SIDES.into(), Tag::Compound(c));
-    }
+    put_amount(amount, out);
+    put_sides(host, &sides, out);
     if let Some(b) = brass {
         out.insert(BRASS.into(), brass_to_nbt(&[([0; 3], b.to_saved())]));
+    }
+}
+
+fn put_amount(amount: Option<create_engine::board::FilterAmount>, out: &mut Compound) {
+    if let Some(a) = amount {
+        let set = vec![i32::from(a.count), i32::from(a.up_to)];
+        out.insert(AMOUNT.into(), Tag::IntArray(set));
+    }
+}
+
+type Sides = [(
+    ([i32; 3], create_engine::kinetics::Dir),
+    create_engine::filter::Filter,
+)];
+
+fn put_sides(host: &dyn Host, sides: &Sides, out: &mut Compound) {
+    if !sides.is_empty() {
+        let mut c = Compound::new();
+        tunnel_filters_to_nbt(host, &mut c, sides);
+        out.insert(SIDES.into(), Tag::Compound(c));
+    }
+}
+
+/// [`carry_out`] of a block with the saved fields `own`. A belt's items are those of a controller
+/// whose chain is yet to form.
+pub(super) fn carry_saved(host: &dyn Host, block: Block, own: &Compound, out: &mut Compound) {
+    if super::filter_slot(block) || block == Block::TrackObserver {
+        let (filter, amount) = super::saved_filter_slot(host, own);
+        let filter = filter.and_then(|f| filters::filter_to_nbt(host, &f));
+        out.extend(filter.map(|f| (FILTER.into(), f)));
+        put_amount(amount, out);
+    }
+    match block {
+        Block::Belt => {
+            out.insert(BELT_SEGMENT.into(), Tag::Byte(1));
+            if let Some(items) = super::saved_belt(own) {
+                write_staged_belt(out, &items);
+            }
+        }
+        Block::BrassTunnel => {
+            let sides = super::saved_sides(host, own).into_iter();
+            let sides: Vec<_> = sides.map(|(s, f)| (([0; 3], s), f)).collect();
+            put_sides(host, &sides, out);
+            if let Some(b) = super::saved_brass(own) {
+                out.insert(BRASS.into(), brass_to_nbt(&[([0; 3], b)]));
+            }
+        }
+        _ => {
+            if let Some(Tag::Compound(depot)) = own.get(&"DepotState".into())
+                && let Some(h) = super::depot::saved_from_nbt(depot).held
+            {
+                out.insert(DEPOT_ANGLE.into(), Tag::Int(h.angle));
+            }
+        }
     }
 }
 

@@ -323,6 +323,17 @@ impl Subsystem for Redstone {
         carried::carry_out(lv, pos, block, out);
     }
 
+    fn carry_saved(
+        &self,
+        host: &dyn crate::platform::Host,
+        _state: crate::platform::BlockState,
+        block: Block,
+        own: &Compound,
+        out: &mut Compound,
+    ) {
+        carried::carry_saved(host, block, own, out);
+    }
+
     fn carry_in(
         &self,
         lv: &mut ServerLevel<'_>,
