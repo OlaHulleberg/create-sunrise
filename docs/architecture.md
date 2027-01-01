@@ -138,6 +138,10 @@ ambience), packages, stock, schematics, decor, copycats, items and equipment, ad
    (`kinetics::unmarked`), since a loading block entity has no server to bring stacks up with. A world of Create for Java
    takes the same way. Its logistics networks are read from its own file in the world's folder (`world_data::read_javas`), once, where the
    port has none, and a stack's components as it comes into a player's inventory (`items::javas`).
+   Its railway is built from the blocks, as the port's own; only what `create_tracks.dat` alone has of a station is read there
+   (`trains::javas`, `create_engine::java_railway`: name, assembly mode, mail waiting for its postboxes), once: `JavasRead` in the port's
+   `railway.nbt` names the parts taken (`points`; no `trains` yet, so those can still be read later). A station whose column hasn't loaded waits
+   in `Awaited` there, for as long as it takes, and is let go if its block is gone when the column comes.
    What a block entity holds as it comes is not written back to it: its speeds, its kinetic state and a belt segment's
    place in its chain are written only where they differ from what was read (`kinetics::CAME`,
    `CreateWorld::take_kinetic_changes`, `take_belt_records`). Data that a command gives it ends that knowledge

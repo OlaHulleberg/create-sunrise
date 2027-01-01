@@ -184,7 +184,7 @@ fn flag(data: &Nbt, key: &str) -> bool {
 }
 
 /// `NBTHelper.readBlockPos`: before 1.20.5 by its axes.
-pub(crate) fn place(tag: &Nbt) -> Option<[i32; 3]> {
+pub fn place(tag: &Nbt) -> Option<[i32; 3]> {
     if let Nbt::IntArray(at) = tag {
         return at.as_slice().try_into().ok();
     }

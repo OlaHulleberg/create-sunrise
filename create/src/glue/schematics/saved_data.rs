@@ -599,6 +599,13 @@ pub(in crate::glue) fn javas_networks(host: &dyn Host, data: &Compound) -> Optio
     }
 }
 
+/// A postbox's buffer in Create for Java's railway file, as the port saves one.
+pub(in crate::glue) fn javas_buffer(host: &dyn Host, buffer: &Tag) -> Tag {
+    let up = |item, old| java_item(host, item, old);
+    let buffer = super::body::to_engine(buffer);
+    super::body::to_game(&create_engine::java_contents::offline_buffer(&buffer, &up))
+}
+
 /// Whether [`from_java`] reads more in `tag` than [`settings_from_java`], or stacks to bring up to
 /// this game's.
 pub(in crate::glue) fn holds_javas(block: Block, tag: &Compound) -> bool {

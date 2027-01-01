@@ -110,7 +110,8 @@ pub fn open(lv: &mut ServerLevel<'_>) -> bool {
         (ids, before)
     })
     .unwrap_or_default();
-    if migrated_keys || before {
+    let javas = super::javas::read(&*lv.host);
+    if migrated_keys || before || javas {
         mark_unsaved();
     }
     let levels = with_world(|w| w.dims.len()).unwrap_or(0);

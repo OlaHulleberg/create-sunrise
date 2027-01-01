@@ -25,13 +25,14 @@ const KEY: [i32; 3] = [1, 70, 1];
 const FLAGS: BlockUpdateFlags = BlockUpdateFlags::NEIGHBORS;
 
 fn in_world(test: &str, run: impl FnOnce(&mut TestServer)) {
+    fn register(r: &mut dyn crate::platform::Registrar) {
+        register_kinetics(r);
+        station_ports::register(r);
+    }
     isolated_assembly(&format!("glue::packages::carried_tests::{test}"), || {
         let extra = BLOCKS.map(|(name, _)| (name, 0));
-        let (mut s, world) = TestServer::with_extra_states_and_items(
-            &extra,
-            &["minecraft:iron_chain"],
-            register_kinetics,
-        );
+        let (mut s, world) =
+            TestServer::with_extra_states_and_items(&extra, &["minecraft:iron_chain"], register);
         with_test_world(world, || {
             note_level(s.level().level, 0);
             run(&mut s);
@@ -503,6 +504,153 @@ fn a_copied_port_aims_as_far_from_itself() {
     let mut old = port();
     carried::from_places(&mut old, B);
     assert_eq!(target(&mut old), Some(Tag::IntArray(vec![8, 66, 5, 7])));
+}
+
+/// Create for Java saves how far a port's target is from it.
+#[test]
+fn a_port_of_java_s_aims_as_far_from_itself() {
+    use create_engine::java_contents;
+    use create_engine::schematic::Nbt;
+    let ints = |v: &[i32]| Nbt::IntArray(v.to_vec());
+    let read = |target| {
+        let mut data = Nbt::compound([
+            ("AddressFilter", Nbt::String("A".into())),
+            ("Target", target),
+        ]);
+        java_contents::read(Block::WhitePostbox, &mut data, &|item, _| Some(item));
+        let Tag::Compound(data) = crate::glue::schematics::body::to_game(&data) else {
+            panic!()
+        };
+        let mut own = crate::glue::entity_data::join(&data, A, "Pos", &SAVED);
+        carried::from_places(&mut own, A);
+        let mut got = None;
+        carried::each(&mut own, "ports", |c| got = Some(c.clone()));
+        got.unwrap()
+    };
+    let station = read(Nbt::compound([
+        ("type", Nbt::String("create:train_station".into())),
+        ("relative_pos", ints(&[1, 0, -2])),
+    ]));
+    let there = Tag::IntArray(vec![A[0] + 1, A[1], A[2] - 2]);
+    assert_eq!(station.get(&"Station".into()), Some(&there));
+    let chain = read(Nbt::compound([
+        ("type", Nbt::String("create:chain_conveyor".into())),
+        ("relative_pos", ints(&[1, 5, 0])),
+        ("connection", ints(&[0, 0, 9])),
+        ("flipped", Nbt::Byte(1)),
+        ("chain_pos", Nbt::Float(2f32.to_bits())),
+    ]));
+    let there = Tag::IntArray(vec![A[0] + 1, A[1] + 5, A[2], 1, 0, 0, 9, 1]);
+    assert_eq!(chain.get(&"Target".into()), Some(&there));
+}
+
+/// What waited for a postbox Create for Java hadn't loaded is in its railway's file.
+#[test]
+fn the_postboxes_of_java_s_stations_are_read_once() {
+    in_world("the_postboxes_of_java_s_stations_are_read_once", |s| {
+        let file = |count: i32| {
+            let item = Tag::compound([
+                ("Slot", Tag::Int(3)),
+                ("id", Tag::String("minecraft:iron_chain".into())),
+                ("count", Tag::Int(count)),
+            ]);
+            let buffer = Tag::compound([("Size", Tag::Int(18)), ("Items", Tag::List(vec![item]))]);
+            let port = Tag::compound([
+                ("Address", Tag::String("Far".into())),
+                ("OfflineBuffer", buffer),
+                ("Primed", Tag::Byte(1)),
+                ("Pos", Tag::IntArray(A.to_vec())),
+            ]);
+            let station = Tag::compound([
+                ("BlockEntityPos", Tag::IntArray(B.to_vec())),
+                ("Ports", Tag::List(vec![port])),
+            ]);
+            let points = Tag::compound([("create:station", Tag::List(vec![station]))]);
+            let graph = Tag::compound([("Points", points)]);
+            let data = Tag::compound([("RailGraphs", Tag::List(vec![graph]))]);
+            crate::glue::world_data::tests::javas("", Compound::from([("data".into(), data)]))
+        };
+        let java = s
+            .world
+            .as_ref()
+            .unwrap()
+            .path()
+            .join("data/create_tracks.dat");
+        std::fs::create_dir_all(java.parent().unwrap()).unwrap();
+        std::fs::write(&java, file(7)).unwrap();
+        station_ports::world_save_start(&mut s.level());
+        std::fs::write(&java, file(8)).unwrap();
+        station_ports::reset();
+        station_ports::world_save_start(&mut s.level());
+        assert_eq!(station_ports::joined(0, B), [A]);
+        write(s, A, AIR, POSTBOX);
+        tick(s);
+        with(0, |pk| pk.port(A, false).station = Some(B));
+        station_ports::attach(0, A);
+        let held = with(0, |pk| {
+            pk.ports[&A].items[3].as_ref().map(|p| p.stack.count())
+        });
+        assert_eq!(held, Some(7));
+    });
+}
+
+/// A station that lost its track keeps its mail in its block, which is read after the postboxes of
+/// its column came. Taking it writes the joins before that column is on disk.
+#[test]
+fn what_a_broken_station_kept_comes_once_though_the_game_dies() {
+    let test = "what_a_broken_station_kept_comes_once_though_the_game_dies";
+    in_world(test, |s| {
+        let item = Tag::compound([
+            ("Slot", Tag::Int(3)),
+            ("id", Tag::String("minecraft:iron_chain".into())),
+            ("count", Tag::Int(7)),
+        ]);
+        let port = Tag::compound([
+            (
+                "OfflineBuffer",
+                Tag::compound([("Items", Tag::List(vec![item]))]),
+            ),
+            ("Primed", Tag::Byte(1)),
+            ("Pos", Tag::IntArray(A.to_vec())),
+        ]);
+        let point = Compound::from([("Ports".into(), Tag::List(vec![port]))]);
+        let held = || {
+            with(0, |pk| {
+                pk.ports[&A].items[3].as_ref().map(|p| p.stack.count())
+            })
+        };
+        let comes = |news: i32| {
+            with(0, |pk| {
+                let port = pk.port(A, false);
+                (port.station, port.news) = (Some(B), news);
+                port.items[3] = None;
+            });
+            station_ports::attach(0, A);
+            held()
+        };
+        station_ports::world_save_start(&mut s.level());
+        write(s, A, AIR, POSTBOX);
+        tick(s);
+        assert_eq!(comes(0), None);
+        station_ports::migrated(&mut s.level(), B, &point);
+        assert_eq!(held(), Some(7));
+        station_ports::migrated(&mut s.level(), B, &point);
+        assert_eq!(comes(1), None, "taken twice");
+
+        let dies = |s: &mut TestServer| {
+            station_ports::reset();
+            station_ports::world_save_start(&mut s.level());
+        };
+        assert!(station_ports::save_now(&s.level()));
+        dies(s);
+        assert_eq!(comes(1), None, "its column was saved");
+        dies(s);
+        assert_eq!(comes(0), Some(7), "its column wasn't");
+        assert!(station_ports::save_now(&s.level()));
+        station_ports::world_save_start(&mut s.level());
+        dies(s);
+        assert_eq!(comes(0), None, "the whole world was saved");
+    });
 }
 
 fn lands(s: &mut TestServer, pos: [i32; 3], name: &str) {

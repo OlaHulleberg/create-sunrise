@@ -56,6 +56,8 @@ pub struct Port<P> {
     pub anticipations: u32,
     /// A postbox's train station (`TrainStationFrogportTarget`): where the station is.
     pub station: Option<[i32; 3]>,
+    /// How many times a postbox took what its station got for it while it was away.
+    pub news: i32,
     /// `SmartBlockEntity`'s lazy tick (the default rate, 10), ticked while it waits.
     pub lazy: crate::block_entity::SmartBlockEntity,
 }
@@ -77,6 +79,7 @@ impl<P> Port<P> {
             goggles: false,
             anticipations: 0,
             station: None,
+            news: 0,
             lazy: crate::block_entity::SmartBlockEntity::default(),
         }
     }
