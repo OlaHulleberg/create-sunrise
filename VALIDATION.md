@@ -9,6 +9,46 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## The trains of a world of Create for Java (branch `fix/java-trains-3`, #1651), in game on Dev `814d486`
+
+The world's `create_tracks.dat` was made after Create 6.0.11's source (`Train.write` and what it calls), for five trains that the port had built and run
+first, so that each could be compared with its twin: one carriage; three carriages with vault, tank, chest, seats, doors and a cow on a seat,
+in the middle of a wait of 100 s; two bogeys and double ended; one half through a nether portal; one on a curve. Main and the branch played by the same script, in a
+single-player world and on a dedicated server with a joined client. Building in creative, playing in survival with 20 health and no effects.
+
+| | Main | Branch, single player | Branch, server |
+| --- | --- | --- | --- |
+| The five trains are there, each where it stood | none | yes; the one in the portal once its nether side was loaded | the same |
+| Wheels, blocks, cargo, doors, mob, name and icon as the twin's | - | the same for all five, again after a kill | the same |
+| Each goes on with its schedule, both ways, through the portal too | - | yes | yes |
+| The wait of 100 s goes on where it was | - | left after the rest of it | the same |
+| An empty hand takes the schedule back, then driven by hand | - | all five, the one in the portal on its nether side | not played |
+| Taken apart at a station, every block, item, mB and the cow counted | - | all five | all five |
+| A kill and a reopening after that | - | none of those comes back, their blocks are there once | the same |
+| Killed at 9 moments around the first opening, between its two files too, and four times in a row | - | five trains, each once, whole | the same |
+| `create_tracks.dat` after all of it | as it was | as it was | as it was |
+
+A world played with an older version first (0.2.13 and main in single player, 0.2.14 on a server), a stone put where one train stood and the track taken from under another: the
+other three came, standing, their schedules paused; those two waited, the log said why, and each came within seconds of the stone gone and
+the track back. One was taken apart, the world opened with the older version and again with the branch: nothing came twice.
+
+Also: a train on a slope, one that had crashed, one whose track had other nodes since and one with a bogey of a mod that isn't there came as they
+stood; one 5,000 blocks away waited.
+
+Files that aren't well, each with the five whole trains in it, which came unless said: 2,000 more trains in one place (they wait for it to be free), a
+carriage of 300,000 blocks (refused, the log says so), NaN, infinite and far numbers, each id twice, and 900 trains damaged at random. In one of those three
+sets damaged copies without a station took the place of two whole trains, which then wait, as they should. With 30,000 more trains the world opened in 11 s
+in place of 9 and the client took 1.9 GB in place of 1.7. No panic, no hang. A file over 128 MB unpacked is left alone, with a line in the log.
+
+Played again in review with trains written by another script, single player and server: a carriage with 65 kinds of block, six mobs and six
+schedule entries came whole, also after a kill, and came apart with every item. Trains waited at red signals and kept out of each other's
+sections (single player). One standing in a train's place was put on its deck, unhurt. Crashed trains and trains without track were put back
+with a wrench. Two faults found there are mended, each played before and after: a train that came while `railway.nbt` couldn't be written, and the
+game killed after that, was lost; and a kill between the two files wasn't made good by opening the world again, so that after a visit to
+0.2.14 the train came a second time.
+
+Not played: driving by hand right through the portal, a file Create for Java itself wrote, a real addon's bogey, a copied world.
+
 ## Small finds: curves, girders, settings files and ghosts (branch `fix/small-finds-3`, #1571, #1658), in game on Dev `814d486`
 
 Main and the branch played by the same scripts, in single player and on a dedicated server with a joined client: building in creative, playing in

@@ -103,6 +103,27 @@ pub struct Placed {
     pub at: Vec3,
 }
 
+impl Placed {
+    /// Where it is on a graph: on its own edge, or on straight track that runs there now.
+    pub fn on(&self, net: &Network) -> Option<Point> {
+        let g = &net.graph;
+        let same = (net.edges_between(self.from, self.to))
+            .find(|&e| self.position <= g.length(e) + 1.0e-6);
+        match same {
+            Some(edge) => Some(Point {
+                edge,
+                position: self.position,
+                blocked: false,
+            }),
+            None => net.migrate(
+                self.from.dim,
+                self.at,
+                sub(key_position(self.to.key), key_position(self.from.key)),
+            ),
+        }
+    }
+}
+
 /// Where a wheel stands: on the track, and a block over it (`TravellingPoint.getPosition`); the
 /// level it is in, and whether it is on a portal's link.
 pub(super) struct Wheel {
@@ -334,25 +355,7 @@ impl Train {
     /// the caller. Not found, it stands where it is (`detachFromTracks`) until it can be.
     pub fn bind(&mut self, net: &Network) -> bool {
         let g = &net.graph;
-        let mut points = Vec::with_capacity(self.placed.len());
-        for p in &self.placed {
-            let same =
-                (net.edges_between(p.from, p.to)).find(|&e| p.position <= g.length(e) + 1.0e-6);
-            let point = match same {
-                Some(edge) => Some(Point {
-                    edge,
-                    position: p.position,
-                    blocked: false,
-                }),
-                None => net.migrate(
-                    p.from.dim,
-                    p.at,
-                    sub(key_position(p.to.key), key_position(p.from.key)),
-                ),
-            };
-            points.extend(point);
-        }
-        self.points = points;
+        self.points = self.placed.iter().filter_map(|p| p.on(net)).collect();
         let found = !self.points.is_empty()
             && self.points.len() == self.bogeys.len() * 2
             && g.joins(&self.points);

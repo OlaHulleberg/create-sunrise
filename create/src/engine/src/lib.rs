@@ -86,6 +86,7 @@ pub mod item_use_overrides;
 pub mod java_contents;
 pub mod java_contraption;
 pub mod java_railway;
+pub mod java_train;
 pub mod joined;
 pub mod journal;
 pub mod kept;

@@ -60,6 +60,7 @@ pub fn forget() {
     LOADED.set(false);
     DIRTY.set(false);
     super::encoded::forget();
+    super::javas_trains::forget();
 }
 
 /// A test world counts as loaded (it has no attachment to read).
@@ -91,6 +92,7 @@ pub fn open(lv: &mut ServerLevel<'_>) -> bool {
     let Some(data) = RAILWAY.load(lv) else {
         return false;
     };
+    let had = data.is_some();
     let data = data.unwrap_or_default();
     LOADED.set(true);
     let saved_trains = saved::trains_from_nbt(&*lv.host, 0, &data);
@@ -110,7 +112,7 @@ pub fn open(lv: &mut ServerLevel<'_>) -> bool {
         (ids, before)
     })
     .unwrap_or_default();
-    let javas = super::javas::read(&*lv.host);
+    let javas = super::javas::read(&*lv.host, had);
     if migrated_keys || before || javas {
         mark_unsaved();
     }

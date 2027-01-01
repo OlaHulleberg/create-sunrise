@@ -144,8 +144,15 @@ ambience), packages, stock, schematics, decor, copycats, items and equipment, ad
    rides (`Subsystem::carry_saved`), as it does for one assembled here. From there on it is one of the port's own.
    Its railway is built from the blocks, as the port's own; only what `create_tracks.dat` alone has of a station is read there
    (`trains::javas`, `create_engine::java_railway`: name, assembly mode, mail waiting for its postboxes), once: `JavasRead` in the port's
-   `railway.nbt` names the parts taken (`points`; no `trains` yet, so those can still be read later). A station whose column hasn't loaded waits
+   `railway.nbt` names the parts taken (`points`). A station whose column hasn't loaded waits
    in `Awaited` there, for as long as it takes, and is let go if its block is gone when the column comes.
+   Its trains come one by one from the same file (`trains::javas_trains`, `create_engine::java_train`, each carriage's structure by
+   `java_contraption`), as the columns of their wheels, of the track they are on and of their station are here (`settle`, before the
+   trains tick). Until then they are in Java's file alone, which is never written. Their wheels are found on the port's own graph by
+   the places of their nodes. Which came is in `railway.nbt` with the trains (`JavasTrains`) and in `java_trains.nbt`, since an older
+   version drops the first: a train comes once, by its id. In a world that opens here first, a train comes as it was, or stands off the track if
+   that is gone. Where an older version has played (a railway without the mark), anything may have been built since: there a train comes only onto
+   its track (a crashed one where it lay), with no blocks and no train in its way, standing and paused, and waits otherwise.
    What a block entity holds as it comes is not written back to it: its speeds, its kinetic state and a belt segment's
    place in its chain are written only where they differ from what was read (`kinetics::CAME`,
    `CreateWorld::take_kinetic_changes`, `take_belt_records`). Data that a command gives it ends that knowledge

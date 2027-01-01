@@ -552,7 +552,7 @@ pub(in crate::glue) fn state_from_java(
     let Tag::Compound(saved) = super::body::to_game(state) else {
         return Err(name(state));
     };
-    let version = if old { JAVA_TAGS } else { JAVA };
+    let version = java_version(old);
     let new = upgraded(host, NbtDataType::BlockState, Some(version), &saved);
     let new = super::body::to_engine(&Tag::Compound(new));
     PaletteState::saved(&new)
@@ -567,7 +567,7 @@ pub(in crate::glue) fn entity_from_java(host: &dyn Host, data: &Nbt, old: bool) 
     let Tag::Compound(data) = super::body::to_game(data) else {
         return Compound::new();
     };
-    let version = if old { JAVA_TAGS } else { JAVA };
+    let version = java_version(old);
     let mut data = upgraded(host, NbtDataType::BlockEntity, Some(version), &data);
     if let Some(Tag::Compound(all)) = data.get_mut(&"components".into()) {
         all.retain(|key, _| known(host, &key.to_string_lossy()));
@@ -1171,13 +1171,18 @@ fn upgraded(host: &dyn Host, kind: NbtDataType, version: Option<i32>, old: &Comp
 const JAVA: i32 = 3955;
 const JAVA_TAGS: i32 = 3465;
 
+/// The data version of Java's Create's game, the one before components if `old`.
+pub(in crate::glue) fn java_version(old: bool) -> i32 {
+    if old { JAVA_TAGS } else { JAVA }
+}
+
 /// A stack Java's Create saved as this game has it, without components this game doesn't know: it
 /// would not read a stack with one. None of an item it doesn't have.
 fn java_item(host: &dyn Host, item: Nbt, old: bool) -> Option<Nbt> {
     let Tag::Compound(item) = super::body::to_game(&item) else {
         return None;
     };
-    let version = if old { JAVA_TAGS } else { JAVA };
+    let version = java_version(old);
     let mut item = upgraded(host, NbtDataType::ItemStack, Some(version), &item);
     in_this_game(host, &mut item).then(|| super::body::to_engine(&Tag::Compound(item)))
 }

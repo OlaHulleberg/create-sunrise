@@ -483,6 +483,16 @@ pub(super) fn size_and_style(block: &str) -> Option<(BogeySize, String)> {
     }
 }
 
+/// Create's own bogey `block`'s size and style.
+pub(super) fn stock(block: &str) -> Option<(BogeySize, String)> {
+    (block.starts_with("create:")).then(|| size_and_style(block))?
+}
+
+/// Half the distance between the wheels of bogey `block`.
+pub(super) fn half_spacing(block: &str) -> f64 {
+    geometry_of(block).map_or(create_engine::trains::WHEEL_SPACING, |g| g.spacing) / 2.0
+}
+
 /// The first registered bogey of block entity type `kind`.
 pub(super) fn block_of_type(kind: &BlockEntityTypeKey) -> Option<String> {
     (BOGEYS.read().unwrap_or_else(|e| e.into_inner()))

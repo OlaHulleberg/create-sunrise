@@ -6,7 +6,7 @@
 use super::super::server::ServerLevel;
 use super::super::world::{level_index, with_world};
 use super::super::world_data::javas_railway;
-use super::{assembly, railway_data, saved};
+use super::{assembly, javas_trains, railway_data, saved};
 use crate::platform::{Compound, ServerHost, Tag};
 use create_engine::Block;
 use create_engine::network::Place;
@@ -15,24 +15,40 @@ use create_engine::trains::AwaitedStation;
 /// Ticks between two looks at the columns stations wait for.
 const LOOK: i64 = 20;
 
-/// Takes what only the file has of its stations, once in a world: the port's railway keeps which
-/// parts of it were read. One that can't be read is asked again as the world next opens. True when
-/// something was read.
-pub(super) fn read(host: &dyn ServerHost) -> bool {
+/// Takes what only the file has: of its stations once in a world, the port's railway keeping which
+/// parts of it were read, and its trains until each has come ([`javas_trains`]). `had` is whether
+/// the world had a railway of the port's. A file that can't be read is asked again as the world next
+/// opens. True when something was read that the port's railway keeps.
+pub(super) fn read(host: &dyn ServerHost, had: bool) -> bool {
     let part = saved::JAVAS_POINTS;
-    if with_world(|w| w.railway.javas_read.contains(part)) != Some(false) {
+    let trains = javas_trains::opened(host, had);
+    let points = with_world(|w| w.railway.javas_read.contains(part)) == Some(false);
+    if !trains && !points {
         return false;
     }
     let Some((file, railway)) = javas_railway(host) else {
         return false;
     };
-    let railway = match railway {
-        Ok(railway) => railway,
+    let (raw, railway) = match railway {
+        Ok(read) => read,
         Err(e) => {
             log::warn!("create: {} can't be read: {e}", file.display());
+            if trains {
+                javas_trains::unread(host);
+            }
             return false;
         }
     };
+    if trains {
+        let waiting = javas_trains::await_trains(&raw, &railway);
+        if waiting > 0 {
+            log::info!("create: {waiting} trains of Create for Java wait for their chunks");
+        }
+    }
+    drop(raw);
+    if !points {
+        return false;
+    }
     let station = |s: &create_engine::java_railway::Station| {
         let dim = level_index(railway.level(s)?)?;
         let station = AwaitedStation {
@@ -48,13 +64,9 @@ pub(super) fn read(host: &dyn ServerHost) -> bool {
         w.railway.javas_read.insert(part.to_owned());
         w.railway.awaited.len()
     });
-    let trains = match railway.trains {
-        0 => String::new(),
-        n => format!("; trains don't come along yet, {n} stay in that file"),
-    };
     log::info!(
         "create: read {read} stations in Create for Java's {}, {} of them for when their chunks \
-         load{trains}",
+         load",
         file.display(),
         waiting.unwrap_or(0),
     );
