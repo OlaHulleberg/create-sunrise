@@ -900,6 +900,13 @@ explosions, pistons, `/clone` and casings, and clipboards and cloths broken in e
 
 Not played: Create itself beside it, tunnel and train filters with fluid items, a hopper pulling from a drain.
 
+## Release 6.0.11-0.2.15, played before the tag, on Dev `814d486`
+
+0.2.14 with one change: boxes nested in boxes, and what lands of a structure (`fix/nested-boxes`, above). Nothing else that came to `main` after 0.2.14
+is in it. Worlds of 0.2.13 and 0.2.14 opened whole in single player and on a server with a joined client (4,790 blocks), and one of 0.2.14 back and up again. Twelve
+crash rounds: 11 right in single player, 10 on a server; the misses are 0.2.14's too (items through an interface at the kill, and sunrise-org/sunrise#8575).
+0.2.14 and 0.2.15 refuse each other, as Sunrise asks for the same version on both sides.
+
 ## Release 6.0.11-0.2.14, played before the tag, on Dev `814d486`
 
 Built as released but for the version number, beside 0.2.13 with the same scripts, by two testers. Building in creative, playing in survival with 20 health; single
