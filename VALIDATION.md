@@ -9,6 +9,38 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Four finds for addons (branch `fix/addon-finds-1`, #1629, #1543, #1369, #1266), in game on Dev `814d486`
+
+Main and the branch by the same scripts with the same probe addon, in a single player world and on a dedicated server with a joined client; building in creative,
+playing in survival with 20 health and no effects. The games ran on the branch before #1666 was merged into it; the checks after it.
+
+400 blocks of another mod on one moving structure, each drawn by that mod and asking Create for its speed. Milliseconds a frame, the median. Other games ran on the
+machine all the while (load 3 to 8 on 14 cores), so read them against each other only.
+
+| | Main, single player | Branch, single player | Main, server | Branch, server |
+| --- | --- | --- | --- | --- |
+| On a piston, moving | 11.0 | 3.1 | 9.8 | 3.1 |
+| The same, standing | 1.5 | 1.4 | 1.4 | 1.4 |
+| On a bearing | 3.8 | 3.3 | 3.1 | 2.9 |
+| On a cart | 3.5 | 4.0 | 3.1 | 3.3 |
+| 400 of Create's own encased shafts on a piston, moving | 1.9 | 1.9 | 1.9 | 1.8 |
+
+A profile of main on the piston had 88% of the time for drawing these blocks in the question for the speed: it copied the data of the piston, the whole structure in it, for
+each block and frame. The pictures of piston, bearing and cart look the same on both.
+
+| | Main | Branch, single player | Branch, server |
+| --- | --- | --- | --- |
+| Arms with an addon's point whose aim follows its block, four facings | the claw goes to the same spot on all four | to each block's own mark | the same |
+| The block turned in place | the same spot | to the mark | the same |
+| The arm and its block turned a quarter on a bearing, landed | the same spot | to the mark | the same |
+| 20 iron for each arm, counted in both containers and on the ground | all there | all there | all there |
+| An addon's schedule instruction on a train with 900 energy, 16 items and 2,000 mB | sees no cargo, goes to "Empty" | sees all three, goes to "Full" | the same |
+| The same on an empty train with 100 energy | sees no cargo, goes to "Empty" | goes to "Empty" | the same |
+
+#1266 is tests only. Each new test was seen to fail with its line of the game's code taken out.
+
+Not played: an instruction that waits or tries again, a schematic with such an arm, an arm on a ceiling, real addons.
+
 ## Shulker boxes in shulker boxes, 5 to 126 deep (branch `fix/nested-boxes`, #1663), in game on Dev `814d486`
 
 Main and the branch by the same scripts, in a single player world and on a dedicated server with a joined client; building in creative, playing in survival
