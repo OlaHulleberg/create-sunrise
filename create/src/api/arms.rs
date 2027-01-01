@@ -47,6 +47,9 @@ impl Input {
     }
 }
 
+/// [`InteractionPoint::offset_by_state`]: the offset for a block in a state with these properties.
+pub type OffsetByStateFn = fn(BlockState, &[(&str, &str)]) -> [f32; 3];
+
 /// `ArmInteractionPointType` for one block. Callbacks run without a registry lock. Built with
 /// [`InteractionPoint::new`] and the `with_` methods.
 ///
@@ -81,7 +84,7 @@ pub struct InteractionPoint {
     /// `getInteractionPositionVector` reads its `cachedState`. Called on the server with the state
     /// and its properties, as [`Self::can_create`] is. While it answers out of range or not finite,
     /// the claw goes by [`Self::offset`] or [`Self::top_face`].
-    pub offset_by_state: Option<fn(BlockState, &[(&str, &str)]) -> [f32; 3]>,
+    pub offset_by_state: Option<OffsetByStateFn>,
 }
 
 impl InteractionPoint {
@@ -137,10 +140,7 @@ impl InteractionPoint {
     /// With the claw aimed at what `offset` gives for the block's state, as [`Self::with_offset`]
     /// does at a fixed place: one that follows the block's facing, say, also where a structure or a
     /// schematic turned it.
-    pub const fn with_offset_by_state(
-        self,
-        offset: fn(BlockState, &[(&str, &str)]) -> [f32; 3],
-    ) -> Self {
+    pub const fn with_offset_by_state(self, offset: OffsetByStateFn) -> Self {
         Self {
             offset_by_state: Some(offset),
             ..self
