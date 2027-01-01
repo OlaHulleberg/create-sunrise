@@ -6073,6 +6073,67 @@ mod carried_draw_tests {
         );
     }
 
+    /// `SignalRenderer`: a signal that isn't red has its dark light.
+    #[test]
+    fn a_carried_signal_has_a_light_red_or_dark() {
+        isolated_assembly(
+            "glue::contraptions::draw::carried_draw_tests::a_carried_signal_has_a_light_red_or_dark",
+            || {
+                const SIGNAL: states::tests::Props =
+                    &[("powered", &["false"]), ("type", &["entry_signal"])];
+                const UP: states::tests::Props = &[("facing", &["up"])];
+                let mut all = states::tests::every_state("create:track_signal", SIGNAL, &[]);
+                for part in ["on", "off"] {
+                    let part: &str = format!("create:part_signal_indicator_{part}").leak();
+                    all.extend(states::tests::every_state(part, UP, &[]));
+                }
+                let (s, world) = TestServer::with_create(&all, &[]);
+                with_test_world(world, || {
+                    use create_engine::trains::{LIGHT_DARK, LIGHT_RED};
+                    let drawn = |key: &str, light: u8| {
+                        let entity = Compound::from([(key.into(), Tag::Byte(light as i8))]);
+                        let (lines, _) = drawn_with(&s, &[(all[0].0, [0; 3])], vec![entity], 0);
+                        let full = lines.iter().filter(|l| *l == "light 0xf000f0").count();
+                        (lines.iter().filter(|l| *l == "other").count(), full)
+                    };
+                    // The signal and its light, which shines if it is red.
+                    let key = crate::glue::trains::tracks::LIGHT;
+                    assert_eq!(drawn(key, LIGHT_RED), (2, 1));
+                    assert_eq!(drawn(key, LIGHT_DARK), (2, 0));
+                    assert_eq!(drawn("Other", 0), (2, 0), "nothing told of its light");
+                });
+            },
+        );
+    }
+
+    /// Issue #1561: a girder on a moving structure is drawn with the brackets on its ends.
+    #[test]
+    fn a_carried_girder_is_drawn_with_its_brackets() {
+        isolated_assembly(
+            "glue::contraptions::draw::carried_draw_tests::a_carried_girder_is_drawn_with_its_brackets",
+            || {
+                const GIRDER: &str =
+                    "create:metal_girder[axis=x,bottom=false,top=false,x=true,z=false]";
+                const STONE: &str = "minecraft:stone";
+                let (mut s, world) = TestServer::with_create(&[(GIRDER, 0)], &[]);
+                s.models = ["west", "east"]
+                    .map(|d| format!("create:block/metal_girder/bracket_{d}"))
+                    .to_vec();
+                with_test_world(world, || {
+                    let brackets = |blocks: &[(&str, [i32; 3])]| {
+                        let c = drawn_with(&s, blocks, Vec::new(), 0).0;
+                        c.iter().filter(|l| *l == "other").count() - blocks.len()
+                    };
+                    assert_eq!(brackets(&[(GIRDER, [0; 3])]), 0);
+                    let one = [(GIRDER, [0; 3]), (STONE, [1, 0, 0])];
+                    assert_eq!(brackets(&one), 1);
+                    assert_eq!(brackets(&[one[0], one[1], (STONE, [-1, 0, 0])]), 2);
+                    assert_eq!(brackets(&[one[0], (STONE, [0, 0, 1])]), 0);
+                });
+            },
+        );
+    }
+
     /// `WaterWheelRenderer` on a moving structure: the wheel keeps its wood.
     #[test]
     fn a_carried_water_wheel_is_drawn_in_its_wood() {

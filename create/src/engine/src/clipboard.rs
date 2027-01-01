@@ -32,6 +32,8 @@ pub struct Entry {
     pub checked: bool,
     pub text: String,
     pub icon: Option<(String, i32)>,
+    /// A client's alone: the text as it read it first and as it came, if there were names in it.
+    pub came: Option<(String, String)>,
 }
 
 impl Entry {
@@ -98,6 +100,7 @@ pub fn copy_entries(to: &mut Content, from: &Content) -> bool {
             checked: e.checked,
             text: e.text.clone(),
             icon: None,
+            came: None,
         });
     }
     let any = !add.is_empty();
@@ -781,6 +784,7 @@ impl Content {
                     checked,
                     text,
                     icon,
+                    came: None,
                 });
             }
             pages.push(page);
@@ -1021,6 +1025,7 @@ mod tests {
                     checked: true,
                     text: "Ünïcode ✔".into(),
                     icon: Some(("minecraft:iron_ingot".into(), 3)),
+                    came: None,
                 },
                 Entry::default(),
             ]],
@@ -1048,6 +1053,7 @@ mod tests {
             checked: c,
             text: t.into(),
             icon: Some(("minecraft:stone".into(), 1)),
+            came: None,
         };
         let mut to = Content {
             pages: vec![(0..11).map(|i| e(&format!("n{i}"), false)).collect()],

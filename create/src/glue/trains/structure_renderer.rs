@@ -1093,6 +1093,57 @@ mod tests {
         assert_eq!(moved(Some((7, at, [0.25; 3])), 7, at), [0.25; 3]);
     }
 
+    /// Fluids and items take the light there as they are recorded: a structure that stands still
+    /// is recorded again where the light changed.
+    #[test]
+    fn what_a_structure_holds_is_lit_anew_as_the_light_changes() {
+        use crate::glue::trains::test_server::{FLUID_TANK, TestServer, isolated_assembly};
+        isolated_assembly(
+            "glue::trains::structure_renderer::tests::what_a_structure_holds_is_lit_anew_as_the_light_changes",
+            || {
+                let (mut s, world) = TestServer::with_create(&[], &[]);
+                crate::glue::world::with_test_world(world, || {
+                    let held = Compound::from([("Held".into(), Tag::Int(1))]);
+                    let data = Compound::from([
+                        ("Rev".into(), Tag::Int(0)),
+                        ("Blocks".into(), Tag::IntArray(vec![0; 3])),
+                        (
+                            "States".into(),
+                            Tag::List(vec![Tag::String(FLUID_TANK.into())]),
+                        ),
+                        ("Entities".into(), Tag::List(vec![Tag::Compound(held)])),
+                    ]);
+                    let pose = CartPose {
+                        offset: [0.0; 3],
+                        yaw: [0.0; 2],
+                        pitch: [0.0; 2],
+                        initial: 0.0,
+                        motion: [0.0; 3],
+                    };
+                    let entry = Entry {
+                        rev: None,
+                        seen: 0,
+                        recording: None,
+                        stood: Some(([4.5, 64.5, 4.5], pose)),
+                    };
+                    shared().entries.insert(1, entry);
+                    let shown = Shown::decode(&data).unwrap();
+                    shared().queued.insert(1, Arc::new(shown));
+                    let lit = |s: &mut TestServer| {
+                        client_tick(s);
+                        let shared = shared();
+                        let lines = shared.entries[&1].recording.as_ref().unwrap().lines();
+                        lines[0].clone()
+                    };
+                    assert_eq!(lit(&mut s), "light 0xf0");
+                    s.lamps.insert([4, 64, 4], 10);
+                    assert_eq!(lit(&mut s), "light 0xa0f0");
+                    reset();
+                });
+            },
+        );
+    }
+
     fn standing(frame: Frame) -> Standing {
         Standing {
             scheduled: false,
