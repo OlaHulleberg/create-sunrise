@@ -46,6 +46,7 @@ pub mod logistics;
 pub mod models;
 pub mod names;
 pub mod nearby;
+pub(crate) mod nested;
 pub mod net;
 pub mod outline;
 pub(crate) mod overlay;

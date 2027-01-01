@@ -15,6 +15,7 @@ use super::body;
 use crate::glue::items;
 use crate::glue::logistics::names;
 use crate::glue::names::Named as _;
+use crate::glue::nested;
 use crate::glue::owned::OwnedStack as _;
 use crate::glue::server::ServerLevel;
 use crate::platform::{
@@ -103,7 +104,8 @@ fn encode_box(
     b: &Option<Arc<Boxed>>,
     _: &CodecContext,
 ) -> Result<Option<Compound>, AttachmentError> {
-    Ok(b.as_ref().map(|b| b.saved.clone()))
+    let packed = |b: &Arc<Boxed>| nested::packed(b.saved.clone(), nested::ATTACHED, "a package");
+    Ok(b.as_ref().map(packed))
 }
 
 /// `ItemStack.parseOptional` of a saved box: a package item, its components kept.
@@ -129,7 +131,7 @@ fn decode_box(saved: &Compound, _: &CodecContext) -> Result<Option<Arc<Boxed>>, 
 
 const BOX_CODEC: AttachmentCodec<Option<Arc<Boxed>>> = AttachmentCodec {
     encode: encode_box,
-    decode: decode_box,
+    decode: |saved, cx| decode_box(&nested::unpacked(saved), cx),
 };
 
 const BOX_SYNC_CODEC: AttachmentSyncCodec<Option<Arc<Boxed>>> = AttachmentSyncCodec {
@@ -1746,6 +1748,28 @@ mod tests {
                 let crumb = looks_of(&s, &ItemStack::from_nbt(&s, &saved).unwrap());
                 let bytes = Tag::Compound(crumb.to_nbt(&s).unwrap()).to_network_bytes();
                 assert!(bytes.unwrap().len() <= names::SHOWN_BYTES);
+            },
+        );
+    }
+
+    #[test]
+    fn a_package_is_saved_with_boxes_in_boxes() {
+        use crate::glue::nested::tests::{boxes, is_shallow};
+        isolated_assembly(
+            "glue::packages::entity::tests::a_package_is_saved_with_boxes_in_boxes",
+            || {
+                let (s, _world) = TestServer::with_create(&[], &[BOX]);
+                let cx = CodecContext::empty();
+                let mut data = saved(1);
+                let Some(Tag::Compound(parts)) = data.get_mut(&"components".into()) else {
+                    panic!();
+                };
+                parts.insert("held".into(), Tag::Compound(boxes(20)));
+                let boxed = Some(Arc::new(Boxed::new(data.clone(), s.stack(BOX, 1))));
+                let kept = (BOX_CODEC.encode)(&boxed, &cx).unwrap().unwrap();
+                assert!(is_shallow(&kept));
+                let back = (BOX_CODEC.decode)(&kept, &cx).unwrap().unwrap();
+                assert!(back.saved == data);
             },
         );
     }

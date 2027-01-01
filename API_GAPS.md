@@ -315,6 +315,12 @@ API, and remove it once the API has it and the port uses it.
   do find (Dev `814d486`). What would do: `/data` reading and writing the entity's saved data (its attachments), and
   `/summon` making one from it. Create uses: a registered `EntityType` with `addAdditionalSaveData`
   ([`BlueprintEntity.java:105`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/equipment/blueprint/BlueprintEntity.java#L105)). sunrise-org/sunrise#8646.
+- **An entity whose attachment is nested deep isn't loaded, without a word**: what a mod attaches to an entity is written
+  whole, and the entity is left out as its chunk is read when the attachment has too many lists and compounds in one another:
+  26 came back, 29 didn't (Dev `814d486`; one shulker box in another is 4). A minecart's rider stays away while the cart comes:
+  no `entity_join_level` for it, no line in the log. The port keeps what lies deeper as bytes (`glue/nested.rs`), but a rider
+  saved before that can't be had back. What would do: the 512 the game reads of any other data, or the limit in the
+  documentation, an error as it is written and a line in the log as it is left out. sunrise-org/sunrise#9040.
 - **A player's portal cooldown** (`entity_set_portal_cooldown` is refused by name for a player): a player a train
   takes into the other level across a portal track is not given the cooldown, so one who arrives standing in a portal
   block can be sent through it. Canceling `entity_travel_to_dimension` doesn't give the same result: it is asked only

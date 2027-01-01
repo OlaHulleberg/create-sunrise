@@ -3474,6 +3474,7 @@ impl TextHost for TestServer {
     fn text_from_nbt(&self, tag: &Tag) -> Result<Option<Text>, TextFormError> {
         Ok(match tag {
             Tag::String(text) => Some(Text::literal(text.to_string_lossy())),
+            Tag::Int(_) => return Err(TextFormError::Malformed),
             _ => None,
         })
     }

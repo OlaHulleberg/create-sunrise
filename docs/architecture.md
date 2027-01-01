@@ -33,6 +33,7 @@ Core glue modules:
 | `glue/world.rs` | The engine's `CreateWorld` (`with_world`) and level indices. |
 | `glue/server.rs` | `ServerLevel`: a server level in engine terms (blocks as engine ids, redstone, set/destroy). |
 | `glue/persist.rs` | Per-column saved data that belongs to no block entity (superglue...), in one chunk attachment. |
+| `glue/nested.rs` | Boxes in boxes: what is nested deeper than the game reads back of an attachment or a file is kept as bytes, and only what it can read nowhere is left out. |
 | `glue/world_data.rs` | What Create keeps as the overworld's `SavedData`: a file each in `<world>/sunrise-mod-data/create/`. Worlds from before 0.2.1 keep it in the overworld's attachment, read when there is no file. |
 | `glue/trains/railway_data.rs` | The railway (trains, track, signals, stations, curves), which loads with the world and ticks whether or not its columns are loaded. |
 | `glue/entity_data.rs` | Create's block entity fields (`write`/`read`) through `saveAdditional` and `loadAdditional`. |
