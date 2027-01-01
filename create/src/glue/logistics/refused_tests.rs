@@ -445,6 +445,31 @@ fn a_tunnel_takes_nothing_its_slot_refuses() {
     });
 }
 
+/// `FunnelPoint.insert`: a funnel an arm puts something in flaps; one that takes nothing doesn't.
+#[test]
+fn a_funnel_flaps_as_an_arm_fills_it() {
+    isolated_assembly(
+        "glue::logistics::refused_tests::a_funnel_flaps_as_an_arm_fills_it",
+        || {
+            let (mut s, world) = TestServer::with_create(&BLOCKS, &[COAL]);
+            with_test_world(world, || {
+                note_level(s.level().level, 0);
+                stacks::publish_test_items(&s, &[COAL]);
+                s.whole_transactions = true;
+                block(&mut s, AT, PULLING, 1);
+                depot(&mut s, [1, 64, 0], 0);
+                first_turns();
+                for (left, flaps) in [(0, true), (5, false)] {
+                    s.entity_data.insert(AT, Compound::default());
+                    assert_eq!(arms::put_for_test(&mut s.level(), AT, COAL, 5), left);
+                    flaps::send(&mut s.level());
+                    assert_eq!(s.entity_data[&AT].contains_key(&flaps::KEY.into()), flaps);
+                }
+            });
+        },
+    );
+}
+
 /// `EjectorBlockEntity.launchItems` into a belt funnel on top.
 #[test]
 fn an_ejector_that_refuses_to_let_go_gives_nothing_twice() {

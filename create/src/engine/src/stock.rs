@@ -879,6 +879,10 @@ pub struct Panel<K> {
     /// `restocker`: attached to a packager.
     pub restocker: bool,
     pub restocker_promises: Promises<K>,
+    /// `timer`: the ticks left until it may ask for something.
+    pub timer: u32,
+    /// The next tick the timer counts, while it does: it stands still while the panel wants nothing.
+    pub counts_from: Option<u64>,
     pub satisfied: bool,
     pub promised_satisfied: bool,
     pub waiting: bool,
@@ -904,6 +908,8 @@ impl<K> Panel<K> {
             promise_clearing: -1,
             restocker: false,
             restocker_promises: Promises::default(),
+            timer: 0,
+            counts_from: None,
             satisfied: false,
             promised_satisfied: false,
             waiting: false,
@@ -929,7 +935,35 @@ impl<K> Panel<K> {
 }
 
 impl<K: Clone + PartialEq> Panel<K> {
-    /// `tickStorageMonitor` then `tickRequests` at the gauge's interval: `in_storage` its item in
+    /// The timer set to `ticks`.
+    pub fn set_timer(&mut self, ticks: u32) {
+        self.timer = ticks;
+        self.counts_from = None;
+    }
+
+    /// What is left of the timer at `now`, for a save.
+    pub fn timer_at(&self, now: u64) -> u32 {
+        let counted = self.counts_from.map_or(0, |from| now.saturating_sub(from));
+        self.timer
+            .saturating_sub(counted.min(u64::from(u32::MAX)) as u32)
+    }
+
+    /// `tickRequests`' timer in the ticks up to `now`, which the panel wanted something in since it
+    /// was last looked at: whether it ran out, to start again at `interval`.
+    fn run_out(&mut self, now: u64, interval: u32) -> bool {
+        self.timer = self.timer.min(interval);
+        let due = self.counts_from.unwrap_or(now) + u64::from(self.timer);
+        let out = now >= due;
+        self.timer = if out {
+            interval
+        } else {
+            (due - now - 1) as u32
+        };
+        self.counts_from = Some(now + 1);
+        out
+    }
+
+    /// `tickStorageMonitor` then `tickRequests` at `now`: `in_storage` its item in
     /// the network (the packager's inventory for a restocker), `promised` what is on its way,
     /// `unloaded` the network's links not loaded. Whether it became satisfied (the bulb's
     /// confirm) is `satisfied` after.
@@ -939,6 +973,7 @@ impl<K: Clone + PartialEq> Panel<K> {
         in_storage: i32,
         promised: u32,
         unloaded: u32,
+        (now, interval): (u64, u32),
     ) -> GaugeStep<K> {
         let demand = self.demand(max_stack);
         let empty = self.filter.is_none();
@@ -948,13 +983,16 @@ impl<K: Clone + PartialEq> Panel<K> {
         self.last_level = in_storage;
         self.last_promised = promised;
         self.last_unloaded = unloaded;
-        if self.inputs.is_empty() && !self.restocker {
+        if (self.inputs.is_empty() && !self.restocker)
+            || self.satisfied
+            || self.promised_satisfied
+            || self.waiting
+            || self.redstone_powered
+        {
+            self.counts_from = None;
             return GaugeStep::Idle;
         }
-        if self.satisfied || self.promised_satisfied || self.waiting || self.redstone_powered {
-            return GaugeStep::Idle;
-        }
-        if crate::package::is_blank(&self.recipe_address) {
+        if !self.run_out(now, interval) || crate::package::is_blank(&self.recipe_address) {
             return GaugeStep::Idle;
         }
         if self.restocker {
@@ -1682,16 +1720,51 @@ mod tests {
     }
 
     #[test]
+    fn a_gauge_s_timer_stands_still_while_it_wants_nothing() {
+        let mut p = Panel::new(1);
+        p.filter = Some("iron");
+        p.count = 10;
+        p.up_to = true;
+        p.restocker = true;
+        p.recipe_address = "Here".into();
+        let asks = |p: &mut Panel<&str>, stock, promised, now| {
+            p.look(64, stock, promised, 0, (now, 100)) != GaugeStep::Idle
+        };
+        assert!(asks(&mut p, 9, 0, 1000), "the first time at once");
+        assert!(!asks(&mut p, 9, 1, 1020), "promised");
+        assert!(!asks(&mut p, 10, 0, 1040), "arrived");
+        // Satisfied for a long while, then short again: the whole interval from there.
+        assert!(!asks(&mut p, 10, 0, 5000));
+        assert!(!asks(&mut p, 7, 0, 5020));
+        assert_eq!(p.timer_at(5021), 99);
+        assert!(!asks(&mut p, 5, 0, 5100));
+        assert_eq!(p.timer_at(5119), 1);
+        assert!(!asks(&mut p, 5, 0, 5119));
+        assert!(asks(&mut p, 5, 0, 5120));
+        // Without an address the timer goes round too.
+        p.recipe_address.clear();
+        assert!(!asks(&mut p, 5, 0, 5221));
+        assert_eq!(p.timer_at(5222), 100);
+        // Changed on its board: half of it. A lower setting counts at once.
+        p.recipe_address = "Here".into();
+        p.set_timer(50);
+        assert!(!asks(&mut p, 5, 0, 5300));
+        assert!(asks(&mut p, 5, 0, 5350));
+        assert!(!p.run_out(5360, 20));
+        assert!(p.run_out(5380, 20));
+    }
+
+    #[test]
     fn gauges_request_below_their_target_only() {
         let mut p = Panel::new(1);
         p.filter = Some("iron");
         p.count = 2;
         p.restocker = true;
         // Two stacks wanted: 128.
-        assert_eq!(p.look(64, 100, 0, 0), GaugeStep::Idle, "no address");
+        assert_eq!(p.look(64, 100, 0, 0, (1, 0)), GaugeStep::Idle, "no address");
         p.recipe_address = "Here".into();
         assert_eq!(
-            p.look(64, 100, 0, 0),
+            p.look(64, 100, 0, 0, (2, 0)),
             GaugeStep::Restock {
                 item: "iron",
                 demand: 128
@@ -1704,11 +1777,15 @@ mod tests {
             144,
             "nine stacks at most"
         );
-        assert_eq!(p.look(64, 100, 28, 0), GaugeStep::Idle, "promised");
+        assert_eq!(p.look(64, 100, 28, 0, (3, 0)), GaugeStep::Idle, "promised");
         assert!(p.promised_satisfied && !p.satisfied);
-        assert_eq!(p.look(64, 128, 0, 0), GaugeStep::Idle);
+        assert_eq!(p.look(64, 128, 0, 0, (4, 0)), GaugeStep::Idle);
         assert!(p.satisfied);
-        assert_eq!(p.look(64, 0, 0, 1), GaugeStep::Idle, "waiting for links");
+        assert_eq!(
+            p.look(64, 0, 0, 1, (5, 0)),
+            GaugeStep::Idle,
+            "waiting for links"
+        );
         p.up_to = true;
         assert_eq!(p.demand(64), 2);
         // A panel fed by others requests.
@@ -1717,10 +1794,14 @@ mod tests {
         q.count = 1;
         q.up_to = true;
         q.recipe_address = "Press".into();
-        assert_eq!(q.look(64, 0, 0, 0), GaugeStep::Idle, "nothing feeds it");
+        assert_eq!(
+            q.look(64, 0, 0, 0, (6, 0)),
+            GaugeStep::Idle,
+            "nothing feeds it"
+        );
         q.inputs.push(Input::new(([1, 0, 0], 0), 2));
         q.inputs.push(Input::new(([2, 0, 0], 0), 3));
-        assert_eq!(q.look(64, 0, 0, 0), GaugeStep::Request);
+        assert_eq!(q.look(64, 0, 0, 0, (7, 0)), GaugeStep::Request);
         let c = consolidate(&q.inputs, |_| Some((7, Some("iron")))).unwrap();
         assert_eq!(c, vec![(7, vec![(Some("iron"), 5)])]);
         let c = consolidate(&q.inputs, |p| Some((p.0[0] as u128, Some("iron")))).unwrap();

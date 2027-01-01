@@ -747,3 +747,36 @@ fn a_conveyor_landed_on_drops_its_chains_once() {
         assert_eq!(s.dropped.len(), chains);
     });
 }
+
+/// `FrogportBlockEntity.tick`: the mouth closed by hand is heard once it is shut, not before, and
+/// not at all where it is opened again in time.
+#[test]
+fn a_frogport_is_heard_shutting_once_it_is_shut() {
+    in_world("a_frogport_is_heard_shutting_once_it_is_shut", |s| {
+        write(s, A, AIR, FROGPORT);
+        s.container(A, FROGPORT, 1);
+        s.entity_data.insert(A, Default::default());
+        with(0, |pk| {
+            pk.port(A, true);
+        });
+        let ticks = |s: &mut TestServer, open: bool, n: usize| {
+            frog_draw::viewed(0, A, open);
+            let mut heard = Vec::new();
+            for i in 0..n {
+                s.game_time += 1;
+                s.sounds.clear();
+                frog_draw::sync(&mut s.level());
+                if s.sounds.iter().any(|n| n == "create:frogport_close") {
+                    heard.push(i);
+                }
+            }
+            heard
+        };
+        ticks(s, false, 2);
+        assert_eq!(ticks(s, true, 20), [0usize; 0]);
+        assert_eq!(ticks(s, false, 20), [3]);
+        ticks(s, true, 20);
+        assert_eq!(ticks(s, false, 2), [0usize; 0]);
+        assert_eq!(ticks(s, true, 20), [0usize; 0]);
+    });
+}

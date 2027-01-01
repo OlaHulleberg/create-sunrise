@@ -541,8 +541,14 @@ fn pulley_reading(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block) -> (i32, i3
     let running = with_world(|w| {
         let lifts = &w.dims[dim].lifts;
         match block {
-            Block::ElevatorPulley => lifts.elevators.get(&pos).map(|e| e.offset),
-            _ => lifts.pulleys.get(&pos).map(|p| p.offset),
+            Block::ElevatorPulley if !lifts.pulleys.contains_key(&pos) => {
+                lifts.elevators.get(&pos).map(|e| e.offset)
+            }
+            // One that mirrors another stays at what it hung as it started.
+            _ => lifts.pulleys.get(&pos).map(|p| match p.mirrors {
+                Some(_) => p.initial as f32,
+                None => p.offset,
+            }),
         }
     });
     let offset = match running.flatten() {

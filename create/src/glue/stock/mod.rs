@@ -180,8 +180,6 @@ struct Net {
     due: HashMap<PanelPos, u64>,
     /// Gauges whose panels changed, sent to their clients in the level's tick.
     redraw: Vec<[i32; 3]>,
-    /// Each panel's next request (`tickRequests`' timer).
-    timers: HashMap<PanelPos, u64>,
     /// How often each panel's bulb lit up (`sendEffect`), for its clients.
     flashes: HashMap<PanelPos, u32>,
     next: u64,
