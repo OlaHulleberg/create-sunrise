@@ -357,6 +357,39 @@ mod tests {
         assert!((0..1000).any(|_| offered(r)));
     }
 
+    /// `Train.getNavigationPenalty`.
+    #[test]
+    fn a_driven_train_weighs_less_on_a_route_than_an_idle_one() {
+        let mut r = straight(100);
+        r.add_station(at([95, 64, 1]));
+        r.ensure(std::iter::empty());
+        let a = assemble(&mut r, &[[10, 64, 0]], [1.0, 0.0, 0.0]);
+        let id = r.trains[a].id;
+        let mut drive = |throttle| {
+            let manual = Manual {
+                throttle,
+                steer: 0,
+                inverted: false,
+            };
+            r.drive(id, manual).unwrap();
+            r.trains[a].navigation_penalty()
+        };
+        assert_eq!([0.0, 1.0, -1.0, 0.0].map(&mut drive), [700, 200, 200, 700]);
+
+        let station = r.station_index(at([95, 64, 1])).unwrap();
+        r.trains[a].schedule = Some(Schedule::default());
+        r.trains[a].runtime.paused = false;
+        assert!(r.navigate(a, &[station]));
+        let mut signal = |d| {
+            r.trains[a].train.nav.as_mut().unwrap().signal = d;
+            r.trains[a].navigation_penalty()
+        };
+        assert_eq!(
+            [None, Some(30.0), Some(19.0)].map(&mut signal),
+            [25, 25, 50]
+        );
+    }
+
     #[test]
     fn a_schedule_goes_on_after_its_train_was_driven() {
         use crate::schedule::State;

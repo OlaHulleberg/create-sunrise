@@ -18,7 +18,11 @@ pub const ACTIVATION: [(&str, f32, f32); 2] = [
 /// `AllSoundEvents.MECHANICAL_PRESS_ACTIVATION_ON_BELT`'s events.
 pub const ACTIVATION_ON_BELT: [(&str, f32, f32); 2] = [
     ("create:mechanical_press_activation_belt", 0.75, 1.0),
-    ("create:mechanical_press_activation_belt_compounded_1", 0.15, 0.75),
+    (
+        "create:mechanical_press_activation_belt_compounded_1",
+        0.15,
+        0.75,
+    ),
 ];
 
 /// `PressingBehaviour.tick` at the head's lowest point: the clang at `.5` volume and pitch
@@ -443,7 +447,11 @@ mod tests {
             activation(0.0, false),
             vec![
                 ("create:mechanical_press_activation", 0.0625, 0.75),
-                ("create:mechanical_press_activation_compounded_1", 0.25, 0.75),
+                (
+                    "create:mechanical_press_activation_compounded_1",
+                    0.25,
+                    0.75
+                ),
             ]
         );
         assert_eq!(
@@ -458,7 +466,11 @@ mod tests {
             activation(512.0, true),
             vec![
                 ("create:mechanical_press_activation_belt", 0.75, 1.0),
-                ("create:mechanical_press_activation_belt_compounded_1", 0.15, 0.75),
+                (
+                    "create:mechanical_press_activation_belt_compounded_1",
+                    0.15,
+                    0.75
+                ),
             ]
         );
     }

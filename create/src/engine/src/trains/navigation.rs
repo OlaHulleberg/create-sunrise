@@ -16,6 +16,8 @@ pub const STATION: i32 = 50;
 
 pub const STATION_WITH_TRAIN: i32 = 300;
 
+pub const MANUAL_TRAIN: i32 = 200;
+
 pub const IDLE_TRAIN: i32 = 700;
 
 pub const ARRIVING_TRAIN: i32 = 50;

@@ -29,7 +29,8 @@ Compared with Create's source in what the running game had loaded, single player
 Advancements given by doing the thing in survival, checked not to be there before: 56 of 102, and `root`. 51 of them in single player and 49 on the server by the
 same scenes, five more in single player only. The other 45 were compared by their rules alone, most of them about trains, arms, steam and packages.
 
-Held by tests only: volumes, pitches and parts of Create's sounds, a requester and an elevator contact in adventure, and the speed controller's `maxRotationSpeed`.
+Held by tests only: volumes, pitches and parts of Create's sounds, a requester and an elevator contact in adventure, the speed controller's `maxRotationSpeed`,
+and what a train driven by hand, or one near its signal, weighs on another's route (200 and 50, as in Create; 700 and 25 before).
 Without a test: the same rule for stock keeper categories, station and factory gauge screens.
 
 Not played: the sounds by ear and their subtitles (the test machine has neither).

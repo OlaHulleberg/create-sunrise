@@ -9,8 +9,7 @@ use crate::sound::Played;
 /// `AllSoundEvents.SAW_ACTIVATE_WOOD`'s event, at the play's volume 3 and pitch 1.
 pub const ACTIVATE_WOOD: (&str, f32, f32) = ("create:saw_activate_wood", 0.75 * 3.0, 1.5);
 /// `AllSoundEvents.SAW_ACTIVATE_STONE`'s event.
-pub const ACTIVATE_STONE: (&str, f32, f32) =
-    ("create:saw_activate_stone", 0.125 * 3.0, 1.25);
+pub const ACTIVATE_STONE: (&str, f32, f32) = ("create:saw_activate_stone", 0.125 * 3.0, 1.25);
 
 /// `SawBlockEntity.tickAudio`: the item it cut, once (`playEvent`), at volume 3; wood when its
 /// block's sound type is `SoundType.WOOD`, stone otherwise.
