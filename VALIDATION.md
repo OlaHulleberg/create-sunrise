@@ -9,6 +9,31 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Values, advancements, data, sounds and screens (branch `fix/values-1`, #906), in game on Dev `814d486`
+
+Main (`daf1a678`) and the branch by the same script, in a single player world and on a dedicated server with a joined client; building in creative, playing in survival
+with 20 health and no effects, and in adventure where it says so. Both modes gave the same.
+
+| | Main | Branch |
+| --- | --- | --- |
+| A mechanical saw at 256 rpm facing a melon, a pumpkin, ten seconds | both stand | cut; 3 to 6 slices, one pumpkin |
+| 16 of Create's chocolate bar, glazed berries, honeyed apple or sweet roll on a composter, 8 clicks | 8 used | none used; 8 of 16 apples used in both |
+| A threshold switch and a sequenced gearshift set from their screens in adventure | both change | neither does; in survival both do |
+| A creative motor's value box held from eleven blocks, the reach raised to 14 | stays 16 | 52, as picked |
+| A speed controller's board let go at the speed it has (single player only) | gives the advancement | doesn't; another speed does |
+| Copper backtank, helmet and boots put on with a click | worn | worn, with the sound named in the item as `create:copper_armor_equip` |
+
+Compared with Create's source in what the running game had loaded, single player: its 102 advancements (parents, titles, texts, frames, flags; icons by file), every tag, 1881 recipes,
+351 machine recipes as the recipe book shows them, 640 loot tables, fuels, damage types. Only the two missing tags and the four foods were wrong.
+
+Advancements given by doing the thing in survival, checked not to be there before: 56 of 102, and `root`. 51 of them in single player and 49 on the server by the
+same scenes, five more in single player only. The other 45 were compared by their rules alone, most of them about trains, arms, steam and packages.
+
+Held by tests only: volumes, pitches and parts of Create's sounds, a requester and an elevator contact in adventure, and the speed controller's `maxRotationSpeed`.
+Without a test: the same rule for stock keeper categories, station and factory gauge screens.
+
+Not played: the sounds by ear and their subtitles (the test machine has neither).
+
 ## What machines do each tick, second round (branch `fix/machine-ticks-2`, #906), in game on Dev `814d486`
 
 Main (`aa621811`) and the branch by the same script, in a single player world and on a dedicated server with a joined client; building in creative, playing in survival
