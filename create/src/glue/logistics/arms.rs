@@ -456,6 +456,43 @@ fn addon_kind((block, point): (&'static str, addon::InteractionPoint)) -> Kind {
     }
 }
 
+/// `kind` of `point`, another mod's, aimed as the block's `state` has it
+/// (`getInteractionPositionVector` by its `cachedState`).
+fn aimed(
+    kind: Kind,
+    point: &addon::InteractionPoint,
+    state: crate::platform::BlockState,
+    properties: &[(&str, &str)],
+) -> Kind {
+    let (Some(by_state), Kind::Addon { block, .. }) = (point.offset_by_state, kind) else {
+        return kind;
+    };
+    let at = Role::ArmPoint.call(block, "offset_by_state", || by_state(state, properties));
+    with_aim(kind, at.and_then(create_engine::arm::Offset::from_local))
+}
+
+/// `kind` aimed at `aim`, if there is one.
+fn with_aim(mut kind: Kind, aim: Option<create_engine::arm::Offset>) -> Kind {
+    if let (Kind::Addon { offset, .. }, Some(aim)) = (&mut kind, aim) {
+        *offset = Some(aim);
+    }
+    kind
+}
+
+/// Where `kind` aims, when its block's state says so ([`aimed`]).
+fn aim_by_state(kind: Kind) -> Option<create_engine::arm::Offset> {
+    let Kind::Addon { block, offset, .. } = kind else {
+        return None;
+    };
+    addon::registered(block)?.1.offset_by_state?;
+    offset
+}
+
+/// `kind` in a block turned with `dir`.
+fn turned_kind(kind: Kind, dir: impl Fn(Dir) -> Dir) -> Kind {
+    with_aim(kind, aim_by_state(kind).map(|aim| aim.turned(dir)))
+}
+
 fn external_kind(
     host: &dyn crate::platform::Host,
     state: crate::platform::BlockState,
@@ -466,7 +503,7 @@ fn external_kind(
         let can = Role::ArmPoint.call(block, "can_create", || {
             (entry.1.can_create)(state, &properties)
         });
-        return (can == Some(true)).then(|| addon_kind(entry));
+        return (can == Some(true)).then(|| aimed(addon_kind(entry), &entry.1, state, &properties));
     }
     vanilla_point_kind(block)
 }
@@ -787,10 +824,10 @@ impl arm::World for ArmWorld<'_, '_> {
         let Some(now) = arm_point(self.lv, p.pos) else {
             return false;
         };
-        if now.kind != p.kind {
+        if !now.kind.same_type(p.kind) {
             return false;
         }
-        p.facing = now.facing;
+        *p = now;
         match p.kind {
             // BeltType: a belt that carries items, with no tunnel over it.
             Kind::Belt => {
@@ -2144,7 +2181,7 @@ fn rebase(
 }
 
 /// A carried arm's point `pt` rebased from the arm's old place `was` to its new one `pos`, its
-/// offset and facing turned with `turn` (`ArmBlockEntity.transform`); none when that leaves the
+/// offset, facing and aim turned with `turn` (`ArmBlockEntity.transform`); none when that leaves the
 /// world's coordinates.
 fn rebase_point(
     pt: &Point,
@@ -2155,7 +2192,7 @@ fn rebase_point(
     let offset = turn.checked_vec(checked_sub(pt.pos, was)?)?;
     Some(Point {
         pos: checked_add(pos, offset)?,
-        kind: pt.kind,
+        kind: turned_kind(pt.kind, |d| turn.dir(d)),
         facing: pt.facing.map(|f| turn.dir(f)),
     })
 }
@@ -2171,15 +2208,24 @@ fn ejector_trigger_pos(data: &[u8]) -> Option<[i32; 3]> {
 
 /// An arm as its block entity saves it (`ArmState`): x, y, z, its phase, index, progress, power, selection,
 /// held count, input count, then each point's offset from it, kind and facing; its held item
-/// and goggles.
+/// and goggles, and where points that aim by their block's state did last.
 fn arm_to_tag(p: [i32; 3], a: &arm::Arm) -> Compound {
     // A point whose offset from the arm overflows is not saved.
     let mut types = Compound::new();
+    let mut aims = Compound::new();
     let mut index = 0;
     let mut entry = |pt: &Point| {
         let d = checked_sub(pt.pos, p)?;
         if let Kind::Addon { block, .. } = pt.kind {
             types.insert(index.to_string().as_str().into(), Tag::String(block.into()));
+        }
+        if let Some(aim) = aim_by_state(pt.kind) {
+            let v = aim.vec();
+            let bits = [v.x, v.y, v.z].map(|v| v.to_bits() as i32);
+            aims.insert(
+                index.to_string().as_str().into(),
+                Tag::IntArray(bits.into()),
+            );
         }
         index += 1;
         Some([
@@ -2209,6 +2255,9 @@ fn arm_to_tag(p: [i32; 3], a: &arm::Arm) -> Compound {
     c.insert("v".into(), Tag::IntArray(v));
     if !types.is_empty() {
         c.insert("PointTypes".into(), Tag::Compound(types));
+    }
+    if !aims.is_empty() {
+        c.insert("PointAims".into(), Tag::Compound(aims));
     }
     let held = a.held.as_ref().map_or("", |h| h.0.as_str());
     c.insert("held".into(), names::saved(held));
@@ -2408,7 +2457,13 @@ pub(super) fn arm_from_tag(c: &Compound) -> Option<([i32; 3], arm::Arm)> {
             let Some(Tag::Compound(types)) = c.get(&"PointTypes".into()) else {
                 continue;
             };
-            addon::registered(&text(types.get(&i.to_string().as_str().into()))).map(addon_kind)
+            let key = i.to_string();
+            let entry = addon::registered(&text(types.get(&key.as_str().into())));
+            entry.map(|entry| {
+                let by_state = entry.1.offset_by_state.is_some();
+                let aim = by_state.then(|| saved_aim(c, &key)).flatten();
+                with_aim(addon_kind(entry), aim)
+            })
         } else {
             u8::try_from(pt[3]).ok().and_then(Kind::from_index)
         };
@@ -2440,6 +2495,18 @@ pub(super) fn arm_from_tag(c: &Compound) -> Option<([i32; 3], arm::Arm)> {
     Some((pos, a))
 }
 
+/// Where point `index` of a saved arm aimed by its block's state ([`arm_to_tag`]).
+fn saved_aim(arm: &Compound, index: &str) -> Option<create_engine::arm::Offset> {
+    let Some(Tag::Compound(aims)) = arm.get(&"PointAims".into()) else {
+        return None;
+    };
+    let Some(Tag::IntArray(bits)) = aims.get(&index.into()) else {
+        return None;
+    };
+    let bits: [i32; 3] = bits.as_slice().try_into().ok()?;
+    create_engine::arm::Offset::from_local(bits.map(|b| f32::from_bits(b as u32)))
+}
+
 /// What a print turned by `turn` keeps of an arm's `ArmState` (`ArmBlockEntity.writeSafe`,
 /// `transform`).
 pub(in crate::glue) fn printed_arm(
@@ -2453,6 +2520,7 @@ pub(in crate::glue) fn printed_arm(
             let offset = std::array::from_fn(|i| p.pos[i].wrapping_sub(was[i]));
             p.pos = turn.offset(offset);
             p.facing = p.facing.map(|f| turn.dir(f));
+            p.kind = turned_kind(p.kind, |d| turn.dir(d));
         }
     }
     let a = a.map_or_else(|| arm::Arm::new(false), |(_, a)| a);
@@ -2676,7 +2744,7 @@ fn tick_choices(lv: &mut ServerLevel<'_>) {
             let before = points.len();
             if with.still_held(&*lv.host, player) {
                 points.retain_mut(|(p, _)| {
-                    let now = arm_point(lv, p.pos).filter(|now| now.kind == p.kind);
+                    let now = arm_point(lv, p.pos).filter(|now| now.kind.same_type(p.kind));
                     now.map(|now| *p = now).is_some()
                 });
             } else {
@@ -3501,6 +3569,98 @@ mod hardening_tests {
                     let (_, saved) = arm_from_tag(&arm_to_tag(arm_pos, &machine)).unwrap();
                     assert_eq!(saved.outputs, vec![at]);
                 });
+            },
+        );
+    }
+
+    /// `ArmInteractionPoint.getInteractionPositionVector` of a point that reads its `cachedState`:
+    /// the arm goes by the state the block has now, and by the saved one turned with a structure or
+    /// a print until it has looked.
+    #[test]
+    fn an_addon_point_s_aim_follows_its_block_s_state() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use arm::World as _;
+        use create_engine::printed::Turn;
+        use create_engine::schematic::Rotation;
+
+        isolated_assembly(
+            "glue::logistics::arms::hardening_tests::an_addon_point_s_aim_follows_its_block_s_state",
+            || {
+                const STATES: [(&str, u16); 4] = [
+                    ("kitchen:rack[facing=north]", 0),
+                    ("kitchen:rack[facing=east]", 1),
+                    ("kitchen:rack[facing=up]", 2),
+                    ("kitchen:rack[facing=down]", 3),
+                ];
+                const NORTH: [f32; 3] = [0.5, 0.0625, 0.125];
+                const EAST: [f32; 3] = [0.875, 0.0625, 0.5];
+                const FIXED: [f32; 3] = [0.25, 1.0, 0.5];
+                let (mut s, world) = TestServer::with_extra_states(&[], &STATES, |r| {
+                    r.block_key("kitchen:rack");
+                });
+                let rack = addon::InteractionPoint::new(|_, _| true, |_, _, _| None)
+                    .with_offset(FIXED)
+                    .with_offset_by_state(|_, properties| match properties {
+                        [("facing", "north")] => NORTH,
+                        [("facing", "east")] => EAST,
+                        [("facing", "up")] => [0.5, 9.0, 0.5],
+                        _ => panic!("the addon's own mistake"),
+                    });
+                addon::register_point("kitchen:rack", rack).unwrap();
+                crate::glue::world::with_test_world(world, || {
+                    let (pos, arm_pos) = ([2, 64, 3], [2, 64, 0]);
+                    let aim = |p: &Point| {
+                        let at = p.interaction().0;
+                        [at.x, at.y, at.z]
+                    };
+                    let on = |pos: [i32; 3], by: [f32; 3]| -> [f32; 3] {
+                        std::array::from_fn(|i| pos[i] as f32 + by[i])
+                    };
+                    let put = |s: &mut TestServer, state: usize| {
+                        s.place(pos, STATES[state].0);
+                        arm_point(&s.level(), pos)
+                    };
+                    let north = put(&mut s, 0).unwrap();
+                    assert_eq!(aim(&north), on(pos, NORTH));
+
+                    let mut arm = arm::Arm::new(false);
+                    arm.set_points(arm_pos, 5, Vec::new(), vec![north]);
+                    let saved = arm_to_tag(arm_pos, &arm);
+                    assert_eq!(arm_from_tag(&saved).unwrap().1.outputs, [north]);
+
+                    // Turned with what it is on, by a structure or a print.
+                    let quarter = Transform::from_place(|e| [-e[2], e[1], e[0]]);
+                    let moved = rebase_point(&north, arm_pos, [0; 3], quarter).unwrap();
+                    assert_eq!(aim(&moved), on([-3, 0, 0], EAST));
+                    let turn = Turn {
+                        rotation: Rotation::Clockwise90,
+                        ..Turn::default()
+                    };
+                    let (_, print) = arm_from_tag(&printed_arm(&saved, turn)).unwrap();
+                    assert_eq!(aim(&print.outputs[0]), on([-3, 0, 0], EAST));
+
+                    // Its block turned under it: the same point, aimed anew.
+                    let east = put(&mut s, 1).unwrap();
+                    let mut kept = north;
+                    assert!(ArmWorld { lv: &mut s.level() }.valid(&mut kept));
+                    assert_eq!((kept, aim(&kept)), (east, on(pos, EAST)));
+                    // An aim out of range, and no answer, leave the fixed one.
+                    for state in [2, 3] {
+                        let p = put(&mut s, state).unwrap();
+                        assert_eq!(aim(&p), on(pos, FIXED), "{}", STATES[state].0);
+                    }
+                    assert_eq!(put(&mut s, 0), None, "it panicked: dropped");
+
+                    // A fixed offset is along the world's axes, as it was.
+                    addon::register_point("kitchen:rack", rack.with_offset(NORTH)).unwrap();
+                });
+                let fixed = Point {
+                    kind: addon_kind(("kitchen:rack", rack.with_offset(NORTH))),
+                    ..point([0, 0, 3])
+                };
+                let quarter = Transform::from_place(|e| [-e[2], e[1], e[0]]);
+                let moved = rebase_point(&fixed, [0; 3], [0; 3], quarter).unwrap();
+                assert_eq!(moved.kind, fixed.kind);
             },
         );
     }

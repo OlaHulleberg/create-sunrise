@@ -77,6 +77,11 @@ pub struct InteractionPoint {
     /// 1/16 above the bottom. Each component must be finite and in `[-1.0, 2.0]`. Overrides
     /// [`Self::top_face`] when `Some`.
     pub offset: Option<[f32; 3]>,
+    /// An [`Self::offset`] by the block's state, for an `ArmInteractionPoint` whose
+    /// `getInteractionPositionVector` reads its `cachedState`. Called on the server with the state
+    /// and its properties, as [`Self::can_create`] is. While it answers out of range or not finite,
+    /// the claw goes by [`Self::offset`] or [`Self::top_face`].
+    pub offset_by_state: Option<fn(BlockState, &[(&str, &str)]) -> [f32; 3]>,
 }
 
 impl InteractionPoint {
@@ -92,6 +97,7 @@ impl InteractionPoint {
             insert,
             top_face: false,
             offset: None,
+            offset_by_state: None,
         }
     }
 
@@ -104,11 +110,12 @@ impl InteractionPoint {
     }
 
     /// With the claw aimed at the centre of the block's top face (`TopFaceArmInteractionPoint`).
-    /// Clears any explicit [`Self::offset`].
+    /// Clears any explicit [`Self::offset`] and [`Self::offset_by_state`].
     pub const fn with_top_face(self) -> Self {
         Self {
             top_face: true,
             offset: None,
+            offset_by_state: None,
             ..self
         }
     }
@@ -116,11 +123,26 @@ impl InteractionPoint {
     /// With the claw aimed at `offset` relative to the block's `[0, 0, 0]` corner, pointing down
     /// (`ArmInteractionPoint.getInteractionPositionVector`). Each component must be finite and in
     /// `[-1.0, 2.0]`; [`register_point`] rejects out-of-range or non-finite offsets with
-    /// [`RegisterPointError::InvalidOffset`]. Clears [`Self::top_face`].
+    /// [`RegisterPointError::InvalidOffset`]. Clears [`Self::top_face`] and
+    /// [`Self::offset_by_state`].
     pub const fn with_offset(self, offset: [f32; 3]) -> Self {
         Self {
             top_face: false,
             offset: Some(offset),
+            offset_by_state: None,
+            ..self
+        }
+    }
+
+    /// With the claw aimed at what `offset` gives for the block's state, as [`Self::with_offset`]
+    /// does at a fixed place: one that follows the block's facing, say, also where a structure or a
+    /// schematic turned it.
+    pub const fn with_offset_by_state(
+        self,
+        offset: fn(BlockState, &[(&str, &str)]) -> [f32; 3],
+    ) -> Self {
+        Self {
+            offset_by_state: Some(offset),
             ..self
         }
     }

@@ -69,6 +69,16 @@ impl Offset {
             f32::from_bits(self.0[2]),
         )
     }
+
+    /// It in its block as a turned structure leaves it, each side of which looks `dir` of its way.
+    pub fn turned(self, dir: impl Fn(Dir) -> Dir) -> Self {
+        let from = self.vec() - Vec3::splat(0.5);
+        let to = normal(dir(Dir::East)) * from.x
+            + normal(dir(Dir::Up)) * from.y
+            + normal(dir(Dir::South)) * from.z
+            + Vec3::splat(0.5);
+        Self::from_local([to.x, to.y, to.z]).unwrap_or(self)
+    }
 }
 
 /// The interaction point types Create registers, in its registry order (`getPrimaryType` takes
@@ -175,6 +185,18 @@ impl Kind {
         )
     }
 
+    /// Whether the two are the same type, wherever each aims: another mod's may aim by its block's
+    /// state.
+    pub fn same_type(self, other: Kind) -> bool {
+        let unaimed = |mut kind: Kind| {
+            if let Kind::Addon { offset, .. } = &mut kind {
+                *offset = None;
+            }
+            kind
+        };
+        unaimed(self) == unaimed(other)
+    }
+
     /// Whether the glue reports every change of what such a point holds (depots and ejectors,
     /// belts, chutes): an arm waiting on only these points sleeps until one changes.
     pub fn reported(self) -> bool {
@@ -206,7 +228,7 @@ impl Point {
                 points.last_mut().unwrap()
             }
         };
-        let take = !self.kind.deposit_only() && (entry.0.kind != self.kind || !entry.1);
+        let take = !self.kind.deposit_only() && (!entry.0.kind.same_type(self.kind) || !entry.1);
         *entry = (self, take);
         take
     }
@@ -443,8 +465,8 @@ pub type Stack = (String, u8);
 
 /// What an arm's tick asks of its points.
 pub trait World {
-    /// `isValid`: the block at the point is still of its type (`canCreatePoint`). The point faces as
-    /// that block does now (`updateCachedState`).
+    /// `isValid`: the block at the point is still of its type (`canCreatePoint`). The point faces
+    /// and aims as that block does now (`updateCachedState`).
     fn valid(&mut self, p: &mut Point) -> bool;
     /// `getSlotCount`: the slots of its inventory (0 for deposit-only points).
     fn slots(&mut self, p: &Point) -> usize;
@@ -1639,6 +1661,26 @@ mod tests {
         assert_eq!(
             Offset::from_local([-0.0, 0.0, -0.0]),
             Offset::from_local([0.0, 0.0, 0.0])
+        );
+        // The same type however it aims: the next click takes from it still.
+        let mut aimed = Vec::new();
+        let mut board = point;
+        assert!(board.select(&mut aimed));
+        if let Kind::Addon { offset, .. } = &mut board.kind {
+            *offset = Offset::from_local([0.25, 0.0, 0.5]);
+        }
+        assert!(!board.select(&mut aimed));
+        assert_eq!(aimed, [(board, false)]);
+        let quarter = |d| match d {
+            Dir::East => Dir::South,
+            Dir::South => Dir::West,
+            d => d,
+        };
+        assert_eq!(
+            Offset::from_local([0.25, 2.0, -1.0])
+                .unwrap()
+                .turned(quarter),
+            Offset::from_local([2.0, 2.0, 0.25]).unwrap()
         );
         assert!(Offset::from_local([f32::NAN, 0.5, 0.5]).is_none());
         assert!(Offset::from_local([0.5, f32::INFINITY, 0.5]).is_none());
