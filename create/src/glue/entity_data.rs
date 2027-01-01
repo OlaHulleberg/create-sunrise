@@ -128,6 +128,7 @@ impl BlockEntityPart for SavedFields {
             .block_state(event.pos)
             .and_then(|s| states::level_block(level, s));
         write_record(SUBSYSTEMS, event.level, event.pos, block, event.tag);
+        super::nested::pack_block(event.tag, event.pos);
     }
 
     fn block_entity_on_load(&self, event: &mut BlockEntityOnLoadEvent<'_>) {
@@ -151,12 +152,14 @@ impl BlockEntityPart for SavedFields {
         let Some(block) = states::level_block(level, state) else {
             return;
         };
+        let given = super::nested::read(event.tag);
+        let given = given.as_ref();
         // `/data` loads what it changed into the entity that is there.
         let new = ENTITIES.with_borrow(|e| e.get(&(at, pos)) != Some(&entity));
         if let Some(dim) = super::world::level_of(at)
             && new
         {
-            super::contraptions::ropes::loaded(level, dim, pos, event.tag);
+            super::contraptions::ropes::loaded(level, dim, pos, given);
         }
         if let Some(dim) = super::world::level_of(at)
             && !new
@@ -173,16 +176,16 @@ impl BlockEntityPart for SavedFields {
         }
         // Data without the marker isn't the port's own: a structure file of Create for Java, say.
         let mut java = None;
-        if !event.tag.contains_key(&MARKER.into()) {
+        if !given.contains_key(&MARKER.into()) {
             if let Some(dim) = super::world::level_of(at)
-                && super::schematics::holds_javas(block, event.tag)
+                && super::schematics::holds_javas(block, given)
             {
-                super::kinetics::unmarked(dim, pos, event.tag.clone());
+                super::kinetics::unmarked(dim, pos, given.clone());
                 return;
             }
-            java = super::schematics::settings_from_java(block, event.tag);
+            java = super::schematics::settings_from_java(block, given);
         }
-        let tag = java.as_ref().unwrap_or(event.tag);
+        let tag = java.as_ref().unwrap_or(given);
         let known = RECORDS.with_borrow(|r| r.contains_key(&(at, pos)));
         if let Some((fields, sure)) = loaded(SUBSYSTEMS, block, tag, known) {
             came(at, pos, Record { block, fields }, sure, tag);
@@ -533,7 +536,7 @@ pub fn data_of(
         .with_borrow_mut(|a| a.remove(&(dim, pos)))
         .filter(|a| a.entity == entity && !a.changed)
         .map(|a| a.data)
-        .or_else(|| entity.data(host))
+        .or_else(|| Some(super::nested::read(&entity.data(host)?).into_owned()))
 }
 
 fn arrived(host: &dyn crate::platform::Host, dim: usize, level: LevelRef, [x, z]: [i32; 2]) {
@@ -584,6 +587,7 @@ fn note_arrived(
     keys(SUBSYSTEMS, block).any(|k| k != MARKER).then_some(())?;
     let entity = entity?;
     let data = data(entity).filter(|d| d.contains_key(&MARKER.into()))?;
+    let data = super::nested::read(&data).into_owned();
     let arrived = Arrived {
         entity,
         state: id,

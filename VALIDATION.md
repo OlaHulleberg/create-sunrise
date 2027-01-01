@@ -9,6 +9,37 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Shulker boxes in shulker boxes, 5 to 126 deep (branch `fix/nested-boxes`, #1663), in game on Dev `814d486`
+
+Main and the branch by the same scripts, in a single player world and on a dedicated server with a joined client; building in creative, playing in survival
+with 20 health and no effects. The boxes were put into a chest by a structure file, red shulker boxes in one another with 3 diamonds in the innermost, and counted
+in the saved world. A vanilla chest keeps every depth up to 126, the deepest that the game's own commands place.
+
+| | Main | Branch, single player | Branch, server |
+| --- | --- | --- | --- |
+| A minecart with a chest, killed, closed and opened, its chunk unloaded: 5 deep | there | there | there |
+| The same, 6, 10, 20 and 60 deep | the cart is empty | there | there |
+| Such a cart picked up with the wrench, killed, placed again, killed, landed | 5 deep only | every box | every box |
+| The game killed 0 to 4 s after the cart was picked up, 5 and 60 deep, 8 times | 60 deep: neither cart nor item, 2 of 4 | the cart or the item, never both | the same |
+| A package set down, 1, 5 and 6 deep | there | there | there |
+| The same, 10, 20 and 60 deep | gone | there | there |
+| Pistons, bearings, pulleys, elevators, gantries, windmills, clockwork (16), two carts, two trains, 10 and 60 deep, saved moving, landed, opened again | the carts empty, the rest whole | all whole | all whole, the server killed |
+| The same, 126 deep | the 16 and the carts lost, their chunks don't load | all whole | all whole, the server killed |
+| Lying as items, in the player's bag, and in a chest, vault, depot, basin, toolbox, crafter, millstone, deployer, chutes, tunnel, funnel, saw, arm, ejector, packager, frogport, postbox, stock ticker, table cloth, chain conveyor and placard; killed, its chunk unloaded; 5 to 60 deep | there | there | there |
+| A belt and an item drain, 5, 10 and 60 deep; the drain passes its item on | there | there | there |
+| A schematic by the cannon: a chest comes empty, a funnel keeps its filter 5, 10 and 60 deep, as in Create | the same | the same | the same |
+
+More than about 110 deep the game itself disconnects a client that is to see the item lie, be thrown or be in a package, on main and with a vanilla chest's item too; chests, carts and
+trains with them are fine. What no reader could take back (over 512 lists and compounds in one another) is left out, the innermost first, with an error in the log: only unit tests have that, commands
+can't make it. A cart or package saved by main with too deep boxes stays lost: the game leaves the entity out as it loads the chunk, without a line in the log (`API_GAPS.md`).
+
+Data that only an operator may give a block isn't set down with a structure; a lectern keeps any book.
+
+Played again in review, single player and server: boxes and packages 1 to 126 deep in carts and on the ground, killed, closed and
+unloaded; 15 kinds of block with data landed as they left; worlds of 0.2.13 and 0.2.14 opened, and one of 0.2.14 back and forth.
+
+Not played: 20 deep in the 16 and the trains, a cart through a portal with such boxes, opening a world of this version with an older one (it wouldn't read the deep boxes).
+
 ## The trains of a world of Create for Java (branch `fix/java-trains-3`, #1651), in game on Dev `814d486`
 
 The world's `create_tracks.dat` was made after Create 6.0.11's source (`Train.write` and what it calls), for five trains that the port had built and run
@@ -868,6 +899,13 @@ engine on a server, a world of 0.2.12 opened here, there and here again, 324 fil
 explosions, pistons, `/clone` and casings, and clipboards and cloths broken in eleven ways: one each time.
 
 Not played: Create itself beside it, tunnel and train filters with fluid items, a hopper pulling from a drain.
+
+## Release 6.0.11-0.2.15, played before the tag, on Dev `814d486`
+
+0.2.14 with one change: boxes nested in boxes, and what lands of a structure (`fix/nested-boxes`, above). Nothing else that came to `main` after 0.2.14
+is in it. Worlds of 0.2.13 and 0.2.14 opened whole in single player and on a server with a joined client (4,790 blocks), and one of 0.2.14 back and up again. Twelve
+crash rounds: 11 right in single player, 10 on a server; the misses are 0.2.14's too (items through an interface at the kill, and sunrise-org/sunrise#8575).
+0.2.14 and 0.2.15 refuse each other, as Sunrise asks for the same version on both sides.
 
 ## Release 6.0.11-0.2.14, played before the tag, on Dev `814d486`
 

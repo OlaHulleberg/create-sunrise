@@ -22,6 +22,7 @@ use crate::glue::config;
 use crate::glue::logistics::items::slot_limit;
 use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
+use crate::glue::schematics::saved_data;
 use crate::glue::subsystem::CommandCall;
 use crate::platform::{
     BlockHit, BlockPart, BlockShapeKind, ClientHost, Command, CommandArgumentValue, CommandSource,
@@ -2744,7 +2745,7 @@ trait HeldRelease<T> {
 }
 
 /// [`HeldRelease`] on the server level.
-struct ServerHeld<'a, 'b>(&'a mut ServerLevel<'b>);
+struct ServerHeld<'a, 'b>(&'a mut ServerLevel<'b>, Back);
 
 impl HeldRelease<ItemStack> for ServerHeld<'_, '_> {
     type Entity = crate::platform::BlockEntityRef;
@@ -2802,6 +2803,17 @@ impl HeldRelease<ItemStack> for ServerHeld<'_, '_> {
 
     fn replace_data(&mut self, entity: crate::platform::BlockEntityRef, saved: &Compound) -> bool {
         let mut saved = saved.clone();
+        // Create sets the block down without what `NBTProcessors.process` keeps off it.
+        if self.1 == Back::Landed
+            && let Some(kind) = self.entity_kind(entity)
+            && let Some(state) =
+                (entity.position(&*self.0.host)).and_then(|pos| self.0.block_state(pos))
+        {
+            match saved_data::process_landed(&*self.0.host, state.block(), &kind, saved) {
+                Some(processed) => saved = processed,
+                None => return true,
+            }
+        }
         // Another mod's part is moved as Create's are (`KineticBlockEntity.wasMoved`).
         if entity
             .kind(&*self.0.host)
@@ -2934,7 +2946,12 @@ fn held_list_drops(
         Back::Landed => crate::glue::logistics::carried::land_belts(lv, &belts, turn, &placed),
         Back::Standing => crate::glue::logistics::carried::dropped_belt_items(lv, &belts, turn),
     });
-    drops.extend(release_held_data(&mut ServerHeld(lv), list, place, placed));
+    drops.extend(release_held_data(
+        &mut ServerHeld(lv, back),
+        list,
+        place,
+        placed,
+    ));
     drops
 }
 
@@ -11267,7 +11284,7 @@ mod tests {
                     // And back onto a block entity that holds none of it.
                     let entity = lv.host.block_entity(lv.level, pos).unwrap();
                     entity.merge_data(&mut *lv.host, Compound::new()).ok();
-                    ServerHeld(&mut lv).merge_own(pos, entity, Block::Shaft, &own);
+                    ServerHeld(&mut lv, Back::Landed).merge_own(pos, entity, Block::Shaft, &own);
                 });
                 for (k, v) in &own {
                     assert_eq!(s.entity_data[&pos].get(k), Some(v), "{k:?}");
@@ -11302,7 +11319,7 @@ mod tests {
                         let own = Compound::from([(key.into(), Tag::IntArray(was))]);
                         let mut lv = s.level();
                         let entity = lv.host.block_entity(lv.level, pos).unwrap();
-                        ServerHeld(&mut lv).merge_own(pos, entity, block, &own);
+                        ServerHeld(&mut lv, Back::Landed).merge_own(pos, entity, block, &own);
                         Tanks.level_tick(&mut s.level());
                         let now = s.entity_data[&pos].get(&key.into());
                         assert_eq!(now, Some(&Tag::IntArray(Vec::new())), "{name}");
@@ -11347,9 +11364,75 @@ mod tests {
                 with_test_world(world, || {
                     let mut lv = s.level();
                     let entity = lv.host.block_entity(lv.level, pos).unwrap();
-                    assert!(ServerHeld(&mut lv).replace_data(entity, &saved));
+                    assert!(ServerHeld(&mut lv, Back::Landed).replace_data(entity, &saved));
                 });
                 assert_eq!(s.entity_data[&pos], own);
+            },
+        );
+    }
+
+    /// `NBTProcessors.process`, as `Contraption.addBlocksToWorld` calls it. What never left the world
+    /// keeps what it has.
+    #[test]
+    fn what_lands_has_only_the_data_create_lets_it_have() {
+        use crate::glue::trains::test_server::{TestServer, game_kinds, isolated_assembly};
+        use crate::glue::world::with_test_world;
+        const COMMANDS: &str = "minecraft:command_block";
+        const SIGN: &str = "minecraft:oak_sign";
+        const CHEST: &str = "minecraft:chest";
+        const SPAWNER: &str = "minecraft:spawner";
+        const LECTERN: &str = "minecraft:lectern";
+        const KINDS: [&str; 5] = [
+            COMMANDS,
+            "minecraft:sign",
+            CHEST,
+            "minecraft:mob_spawner",
+            LECTERN,
+        ];
+        isolated_assembly(
+            "glue::contraptions::actors::tests::what_lands_has_only_the_data_create_lets_it_have",
+            || {
+                let names = [COMMANDS, SIGN, CHEST, SPAWNER, LECTERN];
+                let (mut s, world) =
+                    TestServer::with_extra_states(&[], &names.map(|n| (n, 0)), |r| {
+                        game_kinds(r, &KINDS);
+                        for name in [COMMANDS, SIGN, CHEST, SPAWNER, LECTERN] {
+                            r.block_key(name);
+                        }
+                    });
+                s.tag_block("minecraft:all_signs", SIGN);
+                // A page whose text can't be read, which the check takes for one to click.
+                let pages = Tag::compound([("pages", Tag::List(vec![Tag::Int(1)]))]);
+                let book = Tag::compound([(
+                    "components",
+                    Tag::compound([("minecraft:written_book_content", pages)]),
+                )]);
+                let cart =
+                    Tag::compound([("id", Tag::String("minecraft:command_block_minecart".into()))]);
+                let saved = Compound::from([
+                    ("front_item".into(), Tag::Int(1)),
+                    ("Book".into(), book),
+                    ("SpawnData".into(), Tag::compound([("entity", cart)])),
+                ]);
+                with_test_world(world, || {
+                    for (i, (name, kind)) in names.into_iter().zip(KINDS).enumerate() {
+                        for (z, back) in [Back::Landed, Back::Standing].into_iter().enumerate() {
+                            let pos = [i as i32, 64, z as i32];
+                            s.game_entity(pos, name, kind, Compound::new());
+                            let mut lv = s.level();
+                            let entity = lv.host.block_entity(lv.level, pos).unwrap();
+                            let blank =
+                                back == Back::Landed && [COMMANDS, SIGN, SPAWNER].contains(&name);
+                            assert!(ServerHeld(&mut lv, back).replace_data(entity, &saved));
+                            let data = if blank {
+                                Compound::new()
+                            } else {
+                                saved.clone()
+                            };
+                            assert_eq!(s.entity_data[&pos], data, "{name}");
+                        }
+                    }
+                });
             },
         );
     }

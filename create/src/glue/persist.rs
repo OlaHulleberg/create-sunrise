@@ -9,6 +9,7 @@
 //! the fields that are numbers from the engine as it is then (`Subsystem::live_fields`); fields
 //! that need the item registry stay as last published.
 
+use super::nested;
 use super::server::ServerLevel;
 use super::subsystem::Subsystem;
 use crate::platform::{
@@ -25,8 +26,14 @@ static COLUMN: RwLock<Option<AttachmentKey<Compound>>> = RwLock::new(None);
 pub fn register(r: &mut dyn Registrar) {
     let descriptor =
         AttachmentDescriptor::new("create:column", Compound::new).serialize(AttachmentCodec {
-            encode: |data, _| Ok(Some(data.clone())),
-            decode: |data, _| Ok(data.clone()),
+            encode: |data, _| {
+                Ok(Some(nested::packed(
+                    data.clone(),
+                    nested::ATTACHED,
+                    "a chunk",
+                )))
+            },
+            decode: |data, _| Ok(nested::unpacked(data)),
         });
     match r.register_attachment_type(descriptor) {
         Ok(key) => {
