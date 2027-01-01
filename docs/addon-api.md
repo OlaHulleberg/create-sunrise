@@ -353,8 +353,9 @@ with `client::still` and keep it with `client::keep`. The game lends your render
 
 While your renderer draws a block that rides, `event.pos` is the position of the structure's anchor. From the release after
 `6.0.11-0.2.15`, `client::speed`, `face_speed`, `theoretical_speed`, `overstressed` and `speed_requirement_fulfilled` answer
-there for the riding block itself, from the data it rides with, as Create's own renderers read it
+at `event.pos` for the riding block itself, from the data it rides with, as Create's own renderers read it
 (`ClientContraption.readBlockEntity`), and `client::flash_color` answers `None`. Before, they answered for the anchor.
+At another position they answer for the block there, as they did.
 Read the block's other data from `event.entity`. Don't read the block entity at `event.pos` yourself:
 it is the anchor's, and its data holds the whole structure, which `data` copies at each call.
 

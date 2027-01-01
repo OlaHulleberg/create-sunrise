@@ -67,7 +67,7 @@ use mod_api::{Compound, Tag};
 fn by_day(ctx: &StartContext<'_>, data: &Compound) -> Start {
     match data.get(&"Text".into()) {
         Some(Tag::String(name)) if ctx.day_time.rem_euclid(24000) < 12000 => {
-            Start::Travel(name.to_string())
+            Start::Travel(name.to_string_lossy())
         }
         _ => Start::Next,
     }

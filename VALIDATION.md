@@ -40,7 +40,11 @@ median 2.9 on main (2.7 to 3.2), 3.0 on the branch (2.8 to 3.7).
 
 #1266 is tests only. Each new test was seen to fail with its line of the game's code taken out.
 
-Not played: an instruction that waits or tries again, a schematic with such an arm, an arm on a ceiling, real addons.
+Played again in review, both modes: blocks registered with `register_part` on a piston took 320 ms a frame on main and take 3. A rider's renderer that asks for
+another block's speed gets that block's, as on main (mended in review; seen on bearing, piston, gantry, pulley, elevator, cart and train). Arms on a ceiling, aims that are NaN or
+far off, blocks turned or replaced mid-swing, and four schematics turned and mirrored (single player): every item there. An instruction that tries again, after a kill too, and through a portal.
+
+Not played: real addons, a chosen arm point whose block is turned before the arm is placed.
 
 ## Shulker boxes in shulker boxes, 5 to 126 deep (branch `fix/nested-boxes`, #1663), in game on Dev `814d486`
 

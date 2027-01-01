@@ -675,8 +675,8 @@ pub fn synced_keys(data: &Compound) -> Compound {
 /// Reads from the block entity's data on a client, as Create's own renderers and goggles do, and
 /// drawing in step with Create's parts. They answer for Create's blocks and for blocks registered
 /// with [`register_part`]. Called from a renderer while a moving structure carries its block, the
-/// readers answer for that block as it rides, whatever position they are given: the game tells the
-/// renderer the position of the structure's anchor.
+/// readers answer at `event.pos` for that block as it rides: the game tells the renderer the
+/// position of the structure's anchor there. At another position they answer for the block there.
 pub mod client {
     use super::{Axis, Cog, dir, engine_axis};
     use crate::glue::kinetics::{axis_vector, client_speeds, source_face, theory_of};
@@ -848,7 +848,7 @@ pub mod client {
         data: &'a Compound,
     }
 
-    /// `read` of the block at `pos`, or of the one drawn now if a structure carries it, if it is
+    /// `read` of the block at `pos`, or of the one a structure has drawn now as the one there, if it is
     /// one of Create's kinetic blocks or a registered one whose part function gives a part for its
     /// state and its data.
     fn synced<R>(
@@ -857,7 +857,16 @@ pub mod client {
         pos: [i32; 3],
         read: impl FnOnce(Synced<'_>) -> R,
     ) -> Option<R> {
-        if let Some(rider) = crate::glue::contraptions::draw::carried_entity() {
+        let there = || {
+            let Some(state) = level.block_state(host, pos) else {
+                return false;
+            };
+            match crate::glue::client_state(host, state) {
+                Some((block, info)) => parts(block, &info, &Settings::default()).is_some(),
+                None => crate::glue::addon_parts::is_registered(host, state),
+            }
+        };
+        if let Some(rider) = crate::glue::contraptions::draw::carried_entity(pos, there) {
             return synced_of(
                 host,
                 rider.state,

@@ -1711,6 +1711,9 @@ struct Carried {
 thread_local! {
     static TURNING: Cell<Option<Turning>> = const { Cell::new(None) };
     static CARRIED: RefCell<Option<Carried>> = const { RefCell::new(None) };
+    /// The position the game tells the renderers of what rides the structure drawn now: its
+    /// anchor's ([`submit`]). Not known while an entity draws it.
+    static TOLD: Cell<Option<[i32; 3]>> = const { Cell::new(None) };
 }
 
 impl Turning {
@@ -1756,9 +1759,30 @@ pub(crate) fn carried_at() -> Option<[i32; 3]> {
 
 /// The block entity being drawn, if a structure carries it, with the state and the data it rides
 /// with (`ClientContraption.readBlockEntity`): the level has the anchor's at the position the game
-/// tells its renderer.
-pub(crate) fn carried_entity() -> Option<Arc<SceneBlockEntity>> {
-    CARRIED.with_borrow(|carried| Some(carried.as_ref()?.under.entity.clone()))
+/// tells its renderer. `None` for another block's `pos`: not the one its renderer is told or, where
+/// that isn't known, one at which the level has a block to answer (`there`).
+pub(crate) fn carried_entity(
+    pos: [i32; 3],
+    there: impl FnOnce() -> bool,
+) -> Option<Arc<SceneBlockEntity>> {
+    let entity = CARRIED.with_borrow(|carried| Some(carried.as_ref()?.under.entity.clone()))?;
+    let other = TOLD.get().map_or_else(there, |told| told != pos);
+    (!other).then_some(entity)
+}
+
+/// [`TOLD`] is a position until this goes.
+struct Telling(Option<[i32; 3]>);
+
+impl Telling {
+    fn of(pos: [i32; 3]) -> Self {
+        Self(TOLD.replace(Some(pos)))
+    }
+}
+
+impl Drop for Telling {
+    fn drop(&mut self) {
+        TOLD.set(self.0);
+    }
 }
 
 /// What the block entity being drawn draws next is turned to `phase` about `axis` through its
@@ -2766,6 +2790,7 @@ fn submit(
     top: Option<(Block, Model)>,
 ) {
     let pos = event.pos;
+    let _told = Telling::of(pos);
     let block = event.block;
     let draw = &mut *event.draw;
     if !take_told(host, key, pos, c, draw.game_time()) {
@@ -5807,6 +5832,12 @@ mod carried_draw_tests {
                         kind,
                         sent(64.0, false),
                     );
+                    s.with_entity(
+                        [9, 70, 7],
+                        "create:shaft[axis=x,waterlogged=false]",
+                        kind,
+                        sent(32.0, false),
+                    );
                     let level = s.level().level;
                     let read = || {
                         let east = crate::platform::Direction::East;
@@ -5831,9 +5862,20 @@ mod carried_draw_tests {
                         at: [1, 0, 0],
                         entity: rider(s.state("test:shaft"), own),
                     };
-                    under.play(&mut Recorder::new(&s, 0, 0, 0.0), |_| {
+                    // Another block its renderer asks for answers for itself.
+                    const FAR: [i32; 3] = [9, 70, 7];
+                    let far = |s: &TestServer, pos| ck::speed(s, level, pos);
+                    under.clone().play(&mut Recorder::new(&s, 0, 0, 0.0), |_| {
+                        let _told = Telling::of(AT);
                         assert_eq!(read(), whole(16.0, false, false), "the rider");
+                        assert_eq!(far(&s, FAR), Some(32.0), "another block");
+                        assert_eq!(far(&s, [7, 71, 7]), None, "nothing there");
                         assert_eq!(ck::flash_color(AT), None, "the anchor's network");
+                    });
+                    // An entity's renderers are told the cell it is in.
+                    under.play(&mut Recorder::new(&s, 0, 0, 0.0), |_| {
+                        assert_eq!(far(&s, [7, 80, 7]), Some(16.0), "the rider");
+                        assert_eq!(far(&s, FAR), Some(32.0), "another block");
                     });
                     assert_eq!(read(), whole(64.0, false, true), "the anchor again");
                 });
