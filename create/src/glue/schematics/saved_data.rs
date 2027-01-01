@@ -25,6 +25,7 @@ use create_engine::printed::{self, Turn};
 use create_engine::schematic::{Mirror, Nbt, Packed, PaletteState, Rotation};
 use create_engine::schematicannon::{Held, Like};
 use create_engine::tank::{Bottle, Fluid};
+use create_engine::trains::SignalState;
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -609,7 +610,7 @@ pub(in crate::glue) fn state_from_java(
     let Tag::Compound(saved) = super::body::to_game(state) else {
         return Err(name(state));
     };
-    let version = if old { JAVA_TAGS } else { JAVA };
+    let version = java_version(old);
     let new = upgraded(host, NbtDataType::BlockState, Some(version), &saved);
     let new = super::body::to_engine(&Tag::Compound(new));
     PaletteState::saved(&new)
@@ -624,7 +625,7 @@ pub(in crate::glue) fn entity_from_java(host: &dyn Host, data: &Nbt, old: bool) 
     let Tag::Compound(data) = super::body::to_game(data) else {
         return Compound::new();
     };
-    let version = if old { JAVA_TAGS } else { JAVA };
+    let version = java_version(old);
     let mut data = upgraded(host, NbtDataType::BlockEntity, Some(version), &data);
     if let Some(Tag::Compound(all)) = data.get_mut(&"components".into()) {
         all.retain(|key, _| known(host, &key.to_string_lossy()));
@@ -779,6 +780,9 @@ pub(super) fn shown(
     {
         own.insert(tracks::CURVES.into(), curves);
     }
+    if block == Block::TrackSignal {
+        show_light(&mut own);
+    }
     if matches!(block, Block::CopycatPanel | Block::CopycatStep) {
         let material = match own.get(&COPYCAT_MATERIAL.into()) {
             Some(Tag::String(text)) => text.to_string_lossy().to_string(),
@@ -787,6 +791,24 @@ pub(super) fn shown(
         own.extend(copycat::shown_material(host, level, &material));
     }
     own
+}
+
+/// A signal's light as it was saved, by Create for Java as the name of its state. A ghost is drawn
+/// once and kept: an invalid signal, which blinks, stays dark.
+fn show_light(own: &mut Compound) {
+    let red = match (own.get(&"State".into()), own.get(&tracks::LIGHT.into())) {
+        (Some(Tag::String(name)), _) => {
+            SignalState::named(&name.to_string_lossy()) == SignalState::Red
+        }
+        (_, Some(Tag::Byte(light))) => *light as u8 == create_engine::trains::LIGHT_RED,
+        _ => return,
+    };
+    let light = if red {
+        create_engine::trains::LIGHT_RED
+    } else {
+        create_engine::trains::LIGHT_DARK
+    };
+    own.insert(tracks::LIGHT.into(), Tag::Byte(light as i8));
 }
 
 fn adopt_material(
@@ -1207,13 +1229,18 @@ fn upgraded(host: &dyn Host, kind: NbtDataType, version: Option<i32>, old: &Comp
 const JAVA: i32 = 3955;
 const JAVA_TAGS: i32 = 3465;
 
+/// The data version of Java's Create's game, the one before components if `old`.
+pub(in crate::glue) fn java_version(old: bool) -> i32 {
+    if old { JAVA_TAGS } else { JAVA }
+}
+
 /// A stack Java's Create saved as this game has it, without components this game doesn't know: it
 /// would not read a stack with one. None of an item it doesn't have.
 fn java_item(host: &dyn Host, item: Nbt, old: bool) -> Option<Nbt> {
     let Tag::Compound(item) = super::body::to_game(&item) else {
         return None;
     };
-    let version = if old { JAVA_TAGS } else { JAVA };
+    let version = java_version(old);
     let mut item = upgraded(host, NbtDataType::ItemStack, Some(version), &item);
     in_this_game(host, &mut item).then(|| super::body::to_engine(&Tag::Compound(item)))
 }
@@ -1578,6 +1605,38 @@ mod tests {
         Block::MechanicalRoller,
         Block::TrackObserver,
     ];
+
+    /// Issue #1658: a ghost's signal has the light it was saved with, by Create for Java too.
+    #[test]
+    fn a_ghost_s_signal_has_its_saved_light() {
+        use create_engine::trains::{LIGHT_BLINK, LIGHT_DARK, LIGHT_RED};
+        let shown = |key: &str, saved: Tag| {
+            let mut own = Compound::from([(key.into(), saved)]);
+            show_light(&mut own);
+            own.get(&tracks::LIGHT.into()).cloned()
+        };
+        let light = |light: u8| Some(Tag::Byte(light as i8));
+        for (state, is) in [
+            ("RED", LIGHT_RED),
+            ("YELLOW", LIGHT_DARK),
+            ("GREEN", LIGHT_DARK),
+            ("INVALID", LIGHT_DARK),
+        ] {
+            assert_eq!(
+                shown("State", Tag::String(state.into())),
+                light(is),
+                "{state}"
+            );
+        }
+        for (own, is) in [
+            (LIGHT_RED, LIGHT_RED),
+            (LIGHT_BLINK, LIGHT_DARK),
+            (LIGHT_DARK, LIGHT_DARK),
+        ] {
+            assert_eq!(shown(tracks::LIGHT, Tag::Byte(own as i8)), light(is));
+        }
+        assert_eq!(shown("Other", Tag::Byte(1)), None);
+    }
 
     #[test]
     fn every_filtered_block_prints_its_filter() {

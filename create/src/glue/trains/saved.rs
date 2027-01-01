@@ -18,6 +18,7 @@ use create_engine::trains::{
     Placed, SavedMotion, SavedStation, Status, Train, TrainOnTrack,
 };
 use create_engine::world::CreateWorld;
+use std::collections::BTreeSet;
 
 /// A train's schedule.
 pub(super) const SCHEDULE: &str = "schedule2";
@@ -430,7 +431,7 @@ fn key_to_ints(key: u128) -> [i32; 4] {
     ]
 }
 
-fn ints_to_key(ints: &[i32]) -> Option<u128> {
+pub(super) fn ints_to_key(ints: &[i32]) -> Option<u128> {
     if ints.len() != 4 {
         return None;
     }
@@ -439,6 +440,20 @@ fn ints_to_key(ints: &[i32]) -> Option<u128> {
         | (u128::from(ints[2] as u32) << 32)
         | u128::from(ints[3] as u32);
     (key != 0).then_some(key)
+}
+
+/// Trains' keys, four ints each.
+pub(super) fn keys_to_nbt(keys: &BTreeSet<u128>) -> Tag {
+    Tag::IntArray(keys.iter().flat_map(|key| key_to_ints(*key)).collect())
+}
+
+/// What [`keys_to_nbt`] wrote.
+pub(super) fn keys_from_nbt(tag: &Tag) -> BTreeSet<u128> {
+    let Tag::IntArray(v) = tag else {
+        return BTreeSet::new();
+    };
+    let keys = v.as_chunks::<4>().0.iter();
+    keys.filter_map(|key| ints_to_key(key)).collect()
 }
 
 fn builtin_instruction_data(instruction: &Instruction) -> Option<(&'static str, Compound)> {
@@ -1425,13 +1440,14 @@ impl Palette {
     }
 }
 
-/// The parts of Create for Java's railway file this one has taken in ([`JAVAS_POINTS`]). Its trains
-/// aren't among them yet: they are still to be read from it.
+/// The parts of Create for Java's railway file this one has taken in ([`JAVAS_POINTS`]).
 const JAVAS_READ: &str = "JavasRead";
 /// The points of Java's `RailGraphs`.
 pub(super) const JAVAS_POINTS: &str = "points";
 /// The stations of Java's file whose column hasn't come since (`Railway::awaited`).
 const AWAITED: &str = "Awaited";
+/// The trains of Java's file that came, four ints each (`Railway::javas_trains`).
+pub(super) const JAVAS_TRAINS: &str = "JavasTrains";
 /// The railway file's stations, by level.
 pub(super) const STATIONS: &str = "Stations";
 
@@ -1607,6 +1623,9 @@ pub fn structure_to_nbt(w: &CreateWorld) -> Compound {
     if !r.javas_read.is_empty() {
         let parts = r.javas_read.iter().map(|p| Tag::String(p.as_str().into()));
         data.insert(JAVAS_READ.into(), Tag::List(parts.collect()));
+    }
+    if let Some(trains) = &r.javas_trains {
+        data.insert(JAVAS_TRAINS.into(), keys_to_nbt(trains));
     }
     let mut awaited: Vec<_> = r.awaited.iter().collect();
     awaited.sort_by_key(|(p, _)| **p);
@@ -1827,6 +1846,7 @@ pub fn structure_from_nbt(w: &mut CreateWorld, levels: &[Option<usize>], data: &
             w.railway.javas_read.insert(part.to_string_lossy());
         }
     }
+    w.railway.javas_trains = data.get(&JAVAS_TRAINS.into()).map(keys_from_nbt);
     for t in listed(AWAITED) {
         let Tag::Compound(c) = t else { continue };
         let at = ints(c, "Pos").filter(|p| p.len() == 4);

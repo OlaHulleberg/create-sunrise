@@ -9,7 +9,7 @@ use crate::glue::{SUBSYSTEMS, config, fluids, logistics, processing, schematics,
 use crate::platform::{BlockState, Compound, Host, ItemStack, Tag};
 use create_engine::actors::Carried;
 use create_engine::java_contents::SPILL;
-use create_engine::java_contraption::{Contraption, Held, Kind, Refused};
+use create_engine::java_contraption::{Actor, Contraption, Held, Kind, Refused};
 use create_engine::schematic::Nbt;
 use create_engine::{Block, dye, toolbox, vault};
 use std::collections::{BTreeMap, HashMap};
@@ -29,57 +29,16 @@ pub(crate) struct FromJava {
 /// The structure of a cart Create for Java saved as `tag`, by the game before components if `old`.
 /// The reason it isn't read otherwise.
 pub(crate) fn from_java(host: &dyn Host, tag: &Tag, old: bool) -> Result<FromJava, String> {
-    let most = usize::try_from(config::rules().max_blocks_moved).unwrap_or(0);
-    let tag = schematics::body::to_engine(tag);
-    let java = Contraption::read(&tag, most).map_err(|why| match why {
-        Refused::Broken => "it isn't one, or is damaged".to_owned(),
-        Refused::TooMany(n) => format!("it has {n} blocks, more than maxBlocksMoved ({most})"),
-        Refused::TooFar(at) => format!("it has a block at {at:?}, apart from the others"),
-        Refused::TooFull => "it holds too many stacks".to_owned(),
-    })?;
-    let mut read = Read {
-        host,
-        java: &java,
-        old,
-        storage: Vec::new(),
-        held: Vec::new(),
-        carried: Carried::default(),
-        left: Vec::new(),
-    };
-    let mut palette = HashMap::new();
-    let mut blocks = Vec::new();
-    let mut missing: BTreeMap<String, usize> = BTreeMap::new();
-    for (at, part) in &java.blocks {
-        let state = (palette.entry(format!("{:?}", part.state)))
-            .or_insert_with(|| schematics::state_from_java(host, &part.state, old));
-        let state = match state {
-            Ok(state) => *state,
-            Err(name) => {
-                *missing.entry(name.clone()).or_default() += 1;
-                read.without_block(*at);
-                continue;
-            }
-        };
-        let Some(text) = host.block_state_string(state) else {
-            continue;
-        };
-        blocks.push(Tag::compound([
+    let java = structure(&schematics::body::to_engine(tag))?;
+    let (read, blocks, missing) = Read::of(host, &java, old)?;
+    say_missing(&missing);
+    let blocks = blocks.iter().map(|(at, _, text)| {
+        Tag::compound([
             ("Pos", ints(at)),
             ("State", Tag::String(text.as_str().into())),
-        ]));
-        read.block(*at, state, &text);
-    }
-    if blocks.is_empty() {
-        return Err("this game has none of its blocks".to_owned());
-    }
-    for (name, n) in &missing {
-        let name: String = name.chars().take(100).collect();
-        log::warn!(
-            "create: {n} {name:?} of a structure of Create for Java: this game has none. Items in it \
-             are dropped, all else it held is lost"
-        );
-    }
-    let mut saved = Compound::from([("Blocks".into(), Tag::List(blocks))]);
+        ])
+    });
+    let mut saved = Compound::from([("Blocks".into(), Tag::List(blocks.collect()))]);
     if let Kind::Mounted { mode, initial } = &java.kind {
         saved.insert("RotationMode".into(), Tag::String(mode.name().into()));
         if let Some(initial) = initial {
@@ -94,17 +53,10 @@ pub(crate) fn from_java(host: &dyn Host, tag: &Tag, old: bool) -> Result<FromJav
     };
     let glue = java.glue.iter().map(|g| [g.min, g.max].concat());
     list("Glue", glue.map(Tag::IntArray).collect());
-    list(cart_log::STORAGE, read.storage);
+    let storage = read.storage.into_iter();
+    let storage = storage.map(|s| s.tag(["Pos", "Size", "Items", "Internal"]));
+    list(cart_log::STORAGE, storage.collect());
     list(cart_log::HELD, read.held);
-    // An empty stack is all of them.
-    let off = |stack: &Nbt| match stack.get("id") {
-        Some(_) => Some(Some(filters::filter_of(
-            host,
-            &schematics::stack_from_java(host, stack)?,
-        ))),
-        None => Some(None),
-    };
-    read.carried.disabled = java.off.iter().filter_map(off).collect();
     actors::extras_to_nbt(&mut saved, &read.carried);
     Ok(FromJava {
         saved,
@@ -113,21 +65,189 @@ pub(crate) fn from_java(host: &dyn Host, tag: &Tag, old: bool) -> Result<FromJav
     })
 }
 
+/// A train's carriage of Create for Java's, as the port has one.
+pub(crate) struct CarriageOfJava {
+    pub(crate) blocks: Vec<(At, BlockState)>,
+    /// The way the front of its train faced when it was assembled.
+    pub(crate) heading: [i32; 2],
+    pub(crate) seats: Vec<At>,
+    /// Which ends a block of it conducts.
+    pub(crate) conductors: [bool; 2],
+    /// Its `Storage`, `Extras` and `Doors` as a train's cargo has them.
+    pub(crate) cargo: Compound,
+    /// What has no place in it.
+    pub(crate) left: Vec<ItemStack>,
+    pub(crate) missing: Missing,
+}
+
+/// How many blocks of each kind this game doesn't have.
+pub(crate) type Missing = BTreeMap<String, usize>;
+
+pub(crate) fn say_missing(missing: &Missing) {
+    for (name, n) in missing {
+        let name: String = name.chars().take(100).collect();
+        log::warn!(
+            "create: {n} {name:?} of a structure of Create for Java: this game has none. Items in \
+             it are dropped, all else it held is lost"
+        );
+    }
+}
+
+/// [`from_java`] of a carriage's structure, with what its storages hold in it.
+pub(crate) fn carriage_from_java(
+    host: &dyn Host,
+    tag: &Nbt,
+    old: bool,
+) -> Result<CarriageOfJava, String> {
+    let java = structure(tag)?;
+    let Kind::Carriage {
+        assembly,
+        conductors,
+        ..
+    } = &java.kind
+    else {
+        return Err("it is no carriage".to_owned());
+    };
+    let [x, y, z] = assembly.offset();
+    if y != 0 {
+        return Err("it was assembled upward".to_owned());
+    }
+    let (mut read, blocks, missing) = Read::of(host, &java, old)?;
+    let storage = read.storage.drain(..);
+    let mut storage: Vec<_> =
+        (storage.map(|s| s.tag(["pos", "size", "items", "internal"]))).collect();
+    storage.append(&mut read.held);
+    let mut cargo = Compound::new();
+    if !storage.is_empty() {
+        cargo.insert("Storage".into(), Tag::List(storage));
+    }
+    read.carried.glue.clone_from(&java.glue);
+    let mut extras = Compound::new();
+    actors::extras_to_nbt(&mut extras, &read.carried);
+    if !extras.is_empty() {
+        cargo.insert("Extras".into(), Tag::Compound(extras));
+    }
+    // `SlidingDoorMovementBehaviour`'s `Open`.
+    let door = |a: &Actor| {
+        let open = matches!(a.data.get("Open")?, Nbt::Byte(1));
+        Some([a.at[0], a.at[1], a.at[2], i32::from(open)])
+    };
+    let doors: Vec<i32> = java.actors.iter().filter_map(door).flatten().collect();
+    if !doors.is_empty() {
+        cargo.insert("Doors".into(), Tag::IntArray(doors));
+    }
+    Ok(CarriageOfJava {
+        blocks: blocks
+            .into_iter()
+            .map(|(at, state, _)| (at, state))
+            .collect(),
+        heading: [-x, -z],
+        seats: java.seats.clone(),
+        conductors: *conductors,
+        cargo,
+        left: read.left,
+        missing,
+    })
+}
+
+fn structure(tag: &Nbt) -> Result<Contraption, String> {
+    let most = usize::try_from(config::rules().max_blocks_moved).unwrap_or(0);
+    Contraption::read(tag, most).map_err(|why| match why {
+        Refused::Broken => "it isn't one, or is damaged".to_owned(),
+        Refused::TooMany(n) => format!("it has {n} blocks, more than maxBlocksMoved ({most})"),
+        Refused::TooFar(at) => format!("it has a block at {at:?}, apart from the others"),
+        Refused::TooFull => "it holds too many stacks".to_owned(),
+    })
+}
+
 fn ints(at: &At) -> Tag {
     Tag::IntArray(at.to_vec())
 }
+
+/// A block's mounted storage.
+struct Stored {
+    at: At,
+    size: usize,
+    internal: bool,
+    items: Vec<Tag>,
+}
+
+impl Stored {
+    fn tag(self, [at, size, items, internal]: [&'static str; 4]) -> Tag {
+        let mut c = vec![
+            (at, ints(&self.at)),
+            (size, Tag::Int(self.size as i32)),
+            (items, Tag::List(self.items)),
+        ];
+        c.extend(self.internal.then_some((internal, Tag::Byte(1))));
+        Tag::compound(c)
+    }
+}
+
+/// A block, its state and that as text.
+type Placed = (At, BlockState, String);
 
 struct Read<'a> {
     host: &'a dyn Host,
     java: &'a Contraption,
     old: bool,
-    storage: Vec<Tag>,
+    storage: Vec<Stored>,
     held: Vec<Tag>,
     carried: Carried,
     left: Vec<ItemStack>,
 }
 
-impl Read<'_> {
+impl<'a> Read<'a> {
+    /// What the blocks of `java` hold, those blocks, and the others.
+    fn of(
+        host: &'a dyn Host,
+        java: &'a Contraption,
+        old: bool,
+    ) -> Result<(Read<'a>, Vec<Placed>, Missing), String> {
+        let mut read = Read {
+            host,
+            java,
+            old,
+            storage: Vec::new(),
+            held: Vec::new(),
+            carried: Carried::default(),
+            left: Vec::new(),
+        };
+        let mut palette = HashMap::new();
+        let mut blocks = Vec::new();
+        let mut missing = Missing::new();
+        for (at, part) in &java.blocks {
+            let state = (palette.entry(format!("{:?}", part.state)))
+                .or_insert_with(|| schematics::state_from_java(host, &part.state, old));
+            let state = match state {
+                Ok(state) => *state,
+                Err(name) => {
+                    *missing.entry(name.clone()).or_default() += 1;
+                    read.without_block(*at);
+                    continue;
+                }
+            };
+            let Some(text) = host.block_state_string(state) else {
+                continue;
+            };
+            read.block(*at, state, &text);
+            blocks.push((*at, state, text));
+        }
+        if blocks.is_empty() {
+            return Err("this game has none of its blocks".to_owned());
+        }
+        // An empty stack is all of them.
+        let off = |stack: &Nbt| match stack.get("id") {
+            Some(_) => Some(Some(filters::filter_of(
+                host,
+                &schematics::stack_from_java(host, stack)?,
+            ))),
+            None => Some(None),
+        };
+        read.carried.disabled = java.off.iter().filter_map(off).collect();
+        Ok((read, blocks, missing))
+    }
+
     fn block(&mut self, at: At, state: BlockState, text: &str) {
         let name = states::split(text).0;
         let ours = || Block::from_name(name.strip_prefix("create:")?);
@@ -175,13 +295,12 @@ impl Read<'_> {
 
     fn store(&mut self, at: At, size: usize, internal: bool, stacks: Vec<(usize, ItemStack)>) {
         let items = self.slots(size, stacks);
-        let mut c = vec![
-            ("Pos", ints(&at)),
-            ("Size", Tag::Int(size as i32)),
-            ("Items", Tag::List(items)),
-        ];
-        c.extend(internal.then_some(("Internal", Tag::Byte(1))));
-        self.storage.push(Tag::compound(c));
+        self.storage.push(Stored {
+            at,
+            size,
+            internal,
+            items,
+        });
     }
 
     fn hold(&mut self, at: At, size: usize, stacks: Vec<(usize, ItemStack)>, held: Compound) {

@@ -739,7 +739,7 @@ fn save(lv: &ServerLevel<'_>) -> bool {
 /// [`save`] has them. The railway tells of a file that can't be read.
 fn javas_ports(host: &dyn ServerHost) -> Option<Compound> {
     let (_, railway) = crate::glue::world_data::javas_railway(host)?;
-    let railway = railway.ok()?;
+    let (_, railway) = railway.ok()?;
     if railway.too_large > 0 {
         log::warn!(
             "create: what waited for {} postboxes of Create for Java's railway is too large and left out",

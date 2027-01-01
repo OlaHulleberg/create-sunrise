@@ -3859,6 +3859,37 @@ mod tests {
         );
     }
 
+    /// The game tells the mod of another block at a target: its lines are free again.
+    #[test]
+    fn a_replaced_target_gives_its_lines_back() {
+        use super::*;
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+        use crate::platform::{BlockPos, LevelDimension, dispatch_block_changed};
+        const SIGN: &str = "minecraft:stone";
+        isolated_assembly(
+            "glue::display::tests::a_replaced_target_gives_its_lines_back",
+            || {
+                let (mut s, world) = TestServer::with_create(&[], &[]);
+                with_test_world(world, || {
+                    let (target, by) = ([3, 64, 0], [20, 64, 0]);
+                    reserve_line(0, target, 1, by);
+                    let [stood, air] = [SIGN, "minecraft:air"].map(|b| s.state(b));
+                    s.place(target, "minecraft:air");
+                    let told = |now| {
+                        let at = BlockPos::new(target[0], target[1], target[2]);
+                        let flags = crate::glue::server::update_all();
+                        let level = LevelDimension::Overworld;
+                        dispatch_block_changed(&s.level_view(), level, at, stood, now, flags);
+                        with_world(|w| w.dims[0].displays.reserved.contains_key(&(target, 1)))
+                    };
+                    assert_eq!(told(stood), Some(true));
+                    assert_eq!(told(air), Some(false));
+                });
+            },
+        );
+    }
+
     #[test]
     fn a_page_keeps_its_names_for_the_reader() {
         let head = display::name("block.head", "Head");

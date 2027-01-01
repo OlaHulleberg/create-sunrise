@@ -125,7 +125,7 @@ pub mod footing;
 pub(crate) mod hinge;
 pub(crate) mod interface;
 mod java;
-pub(crate) use java::from_java;
+pub(crate) use java::{CarriageOfJava, Missing, carriage_from_java, from_java, say_missing};
 pub(crate) mod joined;
 pub(crate) mod kept;
 mod landed_on;
@@ -1987,7 +1987,12 @@ fn facts(
 }
 
 /// `state.getCollisionShape(world, p).isEmpty()`; false where the shape can't be read.
-fn no_collision(host: &dyn Host, level: LevelRef, p: [i32; 3], state: BlockState) -> bool {
+pub(super) fn no_collision(
+    host: &dyn Host,
+    level: LevelRef,
+    p: [i32; 3],
+    state: BlockState,
+) -> bool {
     level
         .visit_block_shape(
             host,

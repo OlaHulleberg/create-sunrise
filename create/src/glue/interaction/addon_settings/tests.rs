@@ -776,7 +776,7 @@ fn client_predicates_see_the_value_the_server_sent() {
                     let lv = TestServer::level(&mut s);
                     lv.host.player(3).unwrap()
                 };
-                let client = TestClient {
+                let mut client = TestClient {
                     server: s,
                     player,
                     head: None,
@@ -798,11 +798,19 @@ fn client_predicates_see_the_value_the_server_sent() {
                 let copied = [("Value".into(), Tag::Int(6)), ("Row".into(), Tag::Int(0))];
                 let copied = Tag::Compound(Compound::from(copied));
                 let copied = Compound::from([(entry.spec.clipboard_key.as_str().into(), copied)]);
+                let clipboard = client.server.stack("create:clipboard", 1);
+                client.main_hand = Some(crate::glue::display::clipboard::with_copied_values(
+                    &client, &clipboard, copied,
+                ));
+                client.target = Some(crate::platform::CrosshairTarget::Block {
+                    pos: crate::platform::BlockPos::new(pos[0], pos[1], pos[2]),
+                    state: client.server.state(STATE),
+                    hit: crate::platform::BlockHit::new(point, Dir::South.offset(), false),
+                });
+                // What a click does: copies, and pastes too where it can.
                 let pastes = |client: &TestClient| {
-                    let host: &dyn Host = client;
-                    let level = host.level(host.dimension()).unwrap();
-                    let told = |key: &str| super::super::board::seen_of(client, pos, key);
-                    clipboard_pastes_at(client, level, pos, &told, &copied)
+                    let tip = crate::glue::redstone::clipboard_values::hover_tip(client);
+                    tip.is_some_and(|(_, lines)| lines.len() == 3)
                 };
                 assert!(!pastes(&client));
                 super::super::board::values_from_server(&client, &packet(12));
@@ -829,11 +837,14 @@ fn client_predicates_see_the_value_the_server_sent() {
                 client.server.with_entity(pos, OTHER, kind, Compound::new());
                 assert_eq!(client_value(&client, pos), 6);
                 client.server.with_entity(pos, STATE, kind, Compound::new());
-                super::super::board::forget(pos);
+                crate::glue::forget_drawn(pos);
                 assert_eq!(client_value(&client, pos), 4);
                 super::super::board::values_from_server(&client, &packet(12));
-                super::super::board::retain(&|_| true);
+                crate::glue::retain_drawn(&|_| true);
                 assert_eq!(client_value(&client, pos), 12);
+                crate::glue::retain_drawn(&|at| at != pos);
+                assert_eq!(client_value(&client, pos), 4);
+                super::super::board::values_from_server(&client, &packet(12));
                 client.server.set_entity_kind(pos, *STRANGE.get().unwrap());
                 assert!(board_entry(&client, pos, DATA_KEY).is_none());
                 assert!(

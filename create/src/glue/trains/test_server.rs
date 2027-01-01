@@ -500,6 +500,14 @@ pub(in crate::glue) struct TestServer {
     pub(in crate::glue) entity_data: HashMap<[i32; 3], Compound>,
     /// The data packs' copies of a file by its identifier, lowest first.
     pub(in crate::glue) data_files: HashMap<String, Vec<Vec<u8>>>,
+    /// The files of its client's resource packs by their identifiers.
+    pub(in crate::glue) client_files: HashMap<String, Vec<u8>>,
+    /// The models its client has by id.
+    pub(in crate::glue) models: Vec<String>,
+    /// The outline of each state that is no full cube.
+    pub(in crate::glue) outlines: HashMap<BlockState, [f64; 6]>,
+    /// The block light of the places a test lit.
+    pub(in crate::glue) lamps: HashMap<[i32; 3], i32>,
     /// Tank capacities of each block state whose writes bring a mod block entity's tanks.
     tank_capacities: HashMap<BlockKey, Vec<u32>>,
     /// What a block entity waiting for its loot table (`LootTable`) is given.
@@ -793,6 +801,10 @@ impl TestServer {
             criteria: Vec::new(),
             entity_data: HashMap::new(),
             data_files: HashMap::new(),
+            client_files: HashMap::new(),
+            models: Vec::new(),
+            outlines: HashMap::new(),
+            lamps: HashMap::new(),
             tank_capacities: HashMap::new(),
             loot: Compound::new(),
             data_sent: Vec::new(),
@@ -1141,6 +1153,25 @@ impl TestServer {
 
     pub(in crate::glue) fn state(&self, name: &str) -> BlockState {
         self.block_state_id(name).unwrap()
+    }
+
+    /// Its client has Create's own rules of joined textures, and of their `sheets` these.
+    pub(in crate::glue) fn ship_joined(&mut self, sheets: &[&str]) {
+        let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/create");
+        for dir in ["sunrise/connected_tables", "sunrise/connected"] {
+            for file in std::fs::read_dir(assets.join(dir)).unwrap() {
+                let path = file.unwrap().path();
+                let name = path.file_name().unwrap().to_str().unwrap();
+                let bytes = std::fs::read(&path).unwrap();
+                self.client_files
+                    .insert(format!("create:{dir}/{name}"), bytes);
+            }
+        }
+        for sheet in sheets {
+            let (space, path) = sheet.split_once(':').unwrap();
+            let image = format!("{space}:textures/{path}.png");
+            self.client_files.insert(image, Vec::new());
+        }
     }
 
     pub(in crate::glue) fn set_recipes(
@@ -2101,8 +2132,19 @@ fn tag_of(json: &crate::platform::serde_json::Value) -> Tag {
     }
 }
 
-/// The data packs' files a test set.
+/// The data packs' and the resource packs' files a test set.
 impl ResourcesHost for TestServer {
+    fn open_resource(
+        &self,
+        kind: crate::platform::PackType,
+        file: &Identifier,
+    ) -> Result<Option<Box<dyn std::io::Read + '_>>, crate::platform::ResourceOpenError> {
+        let client = kind == crate::platform::PackType::ClientResources;
+        let bytes = self.client_files.get(&file.to_string());
+        let open = |b| Box::new(std::io::Cursor::new(b)) as Box<dyn std::io::Read>;
+        Ok(bytes.filter(|_| client).map(open))
+    }
+
     fn resource_stack(
         &self,
         _: crate::platform::PackType,
@@ -2114,14 +2156,19 @@ impl ResourcesHost for TestServer {
             .unwrap_or_default()
     }
 
-    /// No client resources: nothing is joined.
+    /// The client's alone: nothing is joined unless a test set its files.
     fn list_resources(
         &self,
         _: crate::platform::PackType,
-        _: &str,
-        _: &str,
-    ) -> Vec<crate::platform::Identifier> {
-        Vec::new()
+        dir: &str,
+        end: &str,
+    ) -> Vec<Identifier> {
+        let ids = self.client_files.keys().map(|k| Identifier::parse(k));
+        let listed = |id: &Identifier| {
+            let rest = id.path().strip_prefix(dir);
+            rest.is_some_and(|r| r.starts_with('/') && r.ends_with(end))
+        };
+        ids.map(Result::unwrap).filter(listed).collect()
     }
 }
 
@@ -4179,6 +4226,15 @@ impl crate::platform::__private::game::BakedQuadSource for TestFace {
 }
 
 impl crate::platform::RenderAssets for TestServer {
+    fn model(
+        &self,
+        id: &Identifier,
+    ) -> Result<crate::platform::ModelRef, crate::platform::ModelError> {
+        let at = self.models.iter().position(|m| *m == id.to_string());
+        at.map(|slot| crate::platform::__private::built::model_ref(1, slot as u32))
+            .ok_or(crate::platform::ModelError::UnknownModel)
+    }
+
     fn block_state_models(
         &self,
         _: BlockState,
@@ -4216,6 +4272,13 @@ impl crate::platform::prelude::ClientRenderClientHost for TestServer {
     fn set_section_dirty(&mut self, section: [i32; 3], _: bool) -> bool {
         self.dirtied.push(section);
         true
+    }
+
+    fn create_mesh(
+        &self,
+        _: &crate::platform::MeshDescriptor<'_>,
+    ) -> Result<crate::platform::MeshRef, crate::platform::MeshError> {
+        Err(crate::platform::MeshError::Unavailable)
     }
 
     fn texture_sprites(&self, textures: &[&str]) -> Vec<Option<crate::platform::SpriteRef>> {
@@ -4817,7 +4880,8 @@ impl LevelCollisionBackend for TestServer {
         if air || hollow {
             return Some(ControlFlow::Continue(()));
         }
-        Some(visit([0.0, 0.0, 0.0, 1.0, 1.0, 1.0]))
+        let outline = self.outlines.get(&state).copied();
+        Some(visit(outline.unwrap_or([0.0, 0.0, 0.0, 1.0, 1.0, 1.0])))
     }
 }
 
@@ -4975,10 +5039,11 @@ impl crate::platform::prelude::LevelLightBackend for TestServer {
     fn level_brightness(
         &self,
         _: LevelRef,
-        _: crate::platform::LightLayer,
-        _: [i32; 3],
+        layer: crate::platform::LightLayer,
+        pos: [i32; 3],
     ) -> Option<i32> {
-        None
+        let lit = self.lamps.get(&pos).copied();
+        lit.filter(|_| layer == crate::platform::LightLayer::Block)
     }
 }
 

@@ -92,6 +92,7 @@ pub(crate) mod fuel;
 pub(crate) mod gui;
 mod horn;
 mod javas;
+mod javas_trains;
 pub(crate) mod points;
 pub(crate) mod portal;
 pub(super) mod railway;

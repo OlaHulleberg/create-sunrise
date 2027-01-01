@@ -69,6 +69,7 @@ pub fn content(stack: &ItemStack) -> Content {
                     }
                     _ => None,
                 },
+                came: None,
             })
             .collect()
         })
@@ -379,13 +380,11 @@ struct Open {
     opened: std::time::Instant,
     /// The screen's size in GUI pixels when last drawn, for clicks.
     size: [f32; 2],
-    /// The entries with names in them: as this client reads them, and as they came.
-    names: Vec<(String, String)>,
 }
 
 impl Open {
     fn of(host: &dyn ClientHost, mut open: cb::Open) -> Open {
-        let names = read_names(host, &mut open.content);
+        read_names(host, &mut open.content);
         Open {
             editor: Editor::open(open.content),
             slot: open.slot,
@@ -393,7 +392,6 @@ impl Open {
             dragging: false,
             opened: std::time::Instant::now(),
             size: [0.0, 0.0],
-            names,
         }
     }
 
@@ -402,7 +400,7 @@ impl Open {
         cb::Edit {
             slot: self.slot,
             pos: self.pos,
-            content: with_names(self.editor.close(), &self.names),
+            content: with_names(self.editor.close()),
         }
     }
 }
@@ -445,25 +443,24 @@ pub(super) fn server_message(host: &mut dyn ClientHost, channel: &str, data: &[u
     true
 }
 
-/// Puts the names in the entries in this client's language: each entry that had any, then and
-/// before.
-fn read_names(host: &dyn ClientHost, content: &mut Content) -> Vec<(String, String)> {
-    let mut names = Vec::new();
+/// Puts the names in the entries in this client's language. An entry that had any keeps both.
+fn read_names(host: &dyn ClientHost, content: &mut Content) {
     for entry in content.pages.iter_mut().flatten() {
         let read = super::client::read_names(host, &entry.text);
         if read != entry.text {
-            names.push((read.clone(), std::mem::replace(&mut entry.text, read)));
+            entry.came = Some((read.clone(), std::mem::replace(&mut entry.text, read)));
         }
     }
-    names
 }
 
 /// The entries left as they were have their names again, for the next reader.
-fn with_names(content: Option<Content>, names: &[(String, String)]) -> Option<Content> {
+fn with_names(content: Option<Content>) -> Option<Content> {
     let mut content = content?;
     for entry in content.pages.iter_mut().flatten() {
-        if let Some((_, came)) = names.iter().find(|(read, _)| *read == entry.text) {
-            entry.text.clone_from(came);
+        if let Some((read, came)) = entry.came.take()
+            && read == entry.text
+        {
+            entry.text = came;
         }
     }
     Some(content)
@@ -952,5 +949,26 @@ fn mouse(host: &dyn ClientHost, at: [f32; 2], pressed: bool, shift: bool) {
     OPEN.with_borrow_mut(|o| *o = Some(open));
     if closing {
         LATER.with_borrow_mut(|l| l.close = true);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_an_untouched_entry_takes_its_names_back() {
+        let entry = |text: &str| Entry {
+            text: text.into(),
+            came: Some(("Cat".into(), "{disc.cat}".into())),
+            ..Entry::default()
+        };
+        let content = Content {
+            pages: vec![vec![entry("Cat"), entry("Cat, two of them")]],
+            ..Content::default()
+        };
+        let sent = with_names(Some(content)).unwrap();
+        let texts: Vec<_> = sent.pages[0].iter().map(|e| e.text.as_str()).collect();
+        assert_eq!(texts, ["{disc.cat}", "Cat, two of them"]);
     }
 }

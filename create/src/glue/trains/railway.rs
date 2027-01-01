@@ -1149,6 +1149,9 @@ fn run_trains(lv: &mut ServerLevel<'_>) {
     }
     // The controls drive before the trains move; their HUD hears of the move after.
     super::controls::before_trains(lv);
+    if !super::javas_trains::settle(lv) {
+        return;
+    }
     tick_trains(lv);
 }
 

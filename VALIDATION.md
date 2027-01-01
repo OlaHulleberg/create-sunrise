@@ -40,6 +40,81 @@ unloaded; 15 kinds of block with data landed as they left; worlds of 0.2.13 and 
 
 Not played: 20 deep in the 16 and the trains, a cart through a portal with such boxes, opening a world of this version with an older one (it wouldn't read the deep boxes).
 
+## The trains of a world of Create for Java (branch `fix/java-trains-3`, #1651), in game on Dev `814d486`
+
+The world's `create_tracks.dat` was made after Create 6.0.11's source (`Train.write` and what it calls), for five trains that the port had built and run
+first, so that each could be compared with its twin: one carriage; three carriages with vault, tank, chest, seats, doors and a cow on a seat,
+in the middle of a wait of 100 s; two bogeys and double ended; one half through a nether portal; one on a curve. Main and the branch played by the same script, in a
+single-player world and on a dedicated server with a joined client. Building in creative, playing in survival with 20 health and no effects.
+
+| | Main | Branch, single player | Branch, server |
+| --- | --- | --- | --- |
+| The five trains are there, each where it stood | none | yes; the one in the portal once its nether side was loaded | the same |
+| Wheels, blocks, cargo, doors, mob, name and icon as the twin's | - | the same for all five, again after a kill | the same |
+| Each goes on with its schedule, both ways, through the portal too | - | yes | yes |
+| The wait of 100 s goes on where it was | - | left after the rest of it | the same |
+| An empty hand takes the schedule back, then driven by hand | - | all five, the one in the portal on its nether side | not played |
+| Taken apart at a station, every block, item, mB and the cow counted | - | all five | all five |
+| A kill and a reopening after that | - | none of those comes back, their blocks are there once | the same |
+| Killed at 9 moments around the first opening, between its two files too, and four times in a row | - | five trains, each once, whole | the same |
+| `create_tracks.dat` after all of it | as it was | as it was | as it was |
+
+A world played with an older version first (0.2.13 and main in single player, 0.2.14 on a server), a stone put where one train stood and the track taken from under another: the
+other three came, standing, their schedules paused; those two waited, the log said why, and each came within seconds of the stone gone and
+the track back. One was taken apart, the world opened with the older version and again with the branch: nothing came twice.
+
+Also: a train on a slope, one that had crashed, one whose track had other nodes since and one with a bogey of a mod that isn't there came as they
+stood; one 5,000 blocks away waited.
+
+Files that aren't well, each with the five whole trains in it, which came unless said: 2,000 more trains in one place (they wait for it to be free), a
+carriage of 300,000 blocks (refused, the log says so), NaN, infinite and far numbers, each id twice, and 900 trains damaged at random. In one of those three
+sets damaged copies without a station took the place of two whole trains, which then wait, as they should. With 30,000 more trains the world opened in 11 s
+in place of 9 and the client took 1.9 GB in place of 1.7. No panic, no hang. A file over 128 MB unpacked is left alone, with a line in the log.
+
+Played again in review with trains written by another script, single player and server: a carriage with 65 kinds of block, six mobs and six
+schedule entries came whole, also after a kill, and came apart with every item. Trains waited at red signals and kept out of each other's
+sections (single player). One standing in a train's place was put on its deck, unhurt. Crashed trains and trains without track were put back
+with a wrench. Two faults found there are mended, each played before and after: a train that came while `railway.nbt` couldn't be written, and the
+game killed after that, was lost; and a kill between the two files wasn't made good by opening the world again, so that after a visit to
+0.2.14 the train came a second time.
+
+Not played: driving by hand right through the portal, a file Create for Java itself wrote, a real addon's bogey, a copied world.
+
+## Small finds: curves, girders, settings files and ghosts (branch `fix/small-finds-3`, #1571, #1658), in game on Dev `814d486`
+
+Main and the branch played by the same scripts, in single player and on a dedicated server with a joined client: building in creative, playing in
+survival with 20 health and no effects; ghosts looked at in creative. Items counted from the saved files.
+
+| | Main | Branch |
+| --- | --- | --- |
+| A function takes 400 curves with girders up in one tick: the longest the server didn't answer | 13.1 s in single player, 10.2 s on a server | 0.4 s, 0.2 s |
+| 1,000 of them | the server's watchdog stops it after 60 s | 20 ticks a second all along |
+| What 10 and 60 curves dropped, with and without girders | 24 track and 48 girders each | the same |
+| A layer of tanks on 2x2 or 3x3 tanks with one or two creative tanks in it | 1 tank placed | all 3, 8 and 7, as many used |
+| A clipboard with two music discs that read the same, an entry ticked, closed | the second disc became the first | each its own |
+| `kinetics = { maxBeltLength = 7 }`, a setting changed in Create's settings screen, restarted | a second `[kinetics]`: no longer TOML | written between the braces |
+| The same with `\"""` in a text over several lines | written into the text | written behind it |
+| Flags of stations at crossings and diagonal tracks, in the world and in a ghost | another side than Create's for some | Create's side (by its source) |
+| Signals of a file made as Create for Java writes it, in a ghost | all dark | red lit; yellow and green dark, as in Create; invalid dark, where Create blinks it |
+| A resource pack with an animated connected texture, in a ghost | garbled | its first frame |
+
+Girders: a curve laid by hand took 24 and gave 24 back, in 42 rounds on main and the branch, in both modes. Where the floor beside the straight run had gaps, 1 or 2
+more were used to pave them, as in Create, and stayed as blocks; 64 of 64 there each time.
+
+Also played, right on main too: a pump turned eight times with the wrench's wheel while it pumped (stops, pumps back, goes on), and a train that
+waits for 2 buckets of lava told by a bucket or another mod's canister (branch only), not for water;
+an attribute filter tells items by the fluid in them, and no fluid itself, as in Create.
+
+The ghosts of 99 kinds of blocks look the same as on main (at most 78 pixels of a frame differ, in the sky). Ghosts turned and mirrored: whole, their red signals lit; not compared with Create's.
+A standing ghost is put together once; main did it again every half second. With 50,000 blocks and 0, 40 or 256 curves a frame takes 0.50 to 0.93 ms on main and 0.51 to 0.65 ms on the branch
+(medians of two runs each, other work on the machine, so noisy); the first look takes 0.11 to 0.29 s and 0.12 to 0.21 s.
+
+Every new test was seen to fail with its fix or line taken out.
+
+Not played: Create itself beside it; a file written by Create for Java itself (this one was made after its source).
+
+Run: every check below (`cargo fmt`, `clippy`, the tests of the mod, the engine, `tools/create-data` and `tools/create-fuzz`). `./run.sh fuzz check` against a running server was not.
+
 ## A minecart's structure of Create for Java, placed from its item (branch `fix/java-structures-2`, #1651), in game on Dev `814d486`
 
 The items were made after Create 6.0.11's source (`Contraption.writeNBT` and the storages' codecs), and the same ones as

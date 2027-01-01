@@ -104,7 +104,7 @@ use create_engine::schematicannon::{
 use create_engine::structure_log::Taken;
 use saved_data::Access;
 pub(in crate::glue) use saved_data::{
-    carried, entity_from_java, from_java, holds_javas, javas_buffer, javas_networks,
+    carried, entity_from_java, from_java, holds_javas, java_version, javas_buffer, javas_networks,
     settings_from_java, stack_from_java, state_from_java,
 };
 use std::cell::{Cell, RefCell};
@@ -3646,6 +3646,7 @@ fn checklist_clipboard(host: &dyn Host, c: &cn::Checklist) -> Option<ItemStack> 
             checked: false,
             text: super::display::with_names(host, |l| l.get(NOT_LOADED)),
             icon: None,
+            came: None,
         });
     }
     let (missing, done) = c.entries(name, |item| max_damage(host, item));
@@ -3658,6 +3659,7 @@ fn checklist_clipboard(host: &dyn Host, c: &cn::Checklist) -> Option<ItemStack> 
                     checked: finished,
                     text: ">>>".into(),
                     icon: None,
+                    came: None,
                 });
                 pages.push(std::mem::take(&mut page));
             }
@@ -3666,6 +3668,7 @@ fn checklist_clipboard(host: &dyn Host, c: &cn::Checklist) -> Option<ItemStack> 
                 checked: finished,
                 text: format!("{}\n x{n} | {}\u{25A4} +{}", shown(item), n / 64, n % 64),
                 icon: Some((item.clone(), if finished { 0 } else { *n as i32 })),
+                came: None,
             });
         }
     }
@@ -7980,6 +7983,21 @@ mod hardening_tests {
         let plain = create_engine::display::plain(&texts(&came)[1]);
         assert_eq!(plain, format!("Redstone{entry}"));
         assert_eq!(texts(&back.unwrap()), texts(&came));
+
+        // Issue #1571: two that read the same here each go back as they came.
+        let named = |fallback: &str| {
+            create_engine::display::name("item.minecraft.redstone", fallback) + " x1"
+        };
+        let mut twins = came.clone();
+        let entry = twins.pages[0][1].clone();
+        let twin = |text| create_engine::clipboard::Entry {
+            text,
+            ..entry.clone()
+        };
+        twins.pages[0] = vec![twin(named("Redstone")), twin(named("Red Dust"))];
+        let (content, back) = clipboard::read_and_closed(&s, twins.clone());
+        assert_eq!(texts(&content), ["item.minecraft.redstone x1"; 2]);
+        assert_eq!(texts(&back.unwrap()), texts(&twins));
         let book = checklist_entry(&s, "minecraft:redstone", 70, true);
         assert!(format!("{book:?}").contains(&format!(
             "{:?}",

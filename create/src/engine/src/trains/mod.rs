@@ -35,7 +35,7 @@ mod station;
 mod status;
 mod styles;
 #[cfg(test)]
-mod test_support;
+pub(crate) mod test_support;
 mod train;
 
 pub use ahead::*;
