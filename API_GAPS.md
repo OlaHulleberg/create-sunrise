@@ -407,7 +407,7 @@ API, and remove it once the API has it and the port uses it.
   And `BlockEntitySubmitEvent::pos` is the caller's block there, whose data is the whole structure's. Create's own readers
   (`client::speed`) answer for the riding block; a renderer that reads the block entity at `event.pos` itself copies the
   structure for each block it draws (`BlockEntityRef::data`, sunrise#8369): 400 blocks on a piston took 11 ms a frame
-  so, and 3 without. Needed: a mark on the event that the block rides, or its own position. Not asked yet.
+  so, and 3 without. Needed: a mark on the event that the block rides, or its own position (asked there too).
 - **The items a vanilla block entity shows, drawn by `block_entity`**: `BlockEntityDrawContext::block_entity` draws a shelf
   and a campfire without their items (Dev `814d486`: the `SceneBlockEntity` had them in `fields.nbt` as saved and in `fields.items`),
   so both look empty while a structure carries them and show their items again where it lands. The
@@ -733,7 +733,7 @@ API, and remove it once the API has it and the port uses it.
   is in no crate a mod can name: with the SDK's runtime crate as a dev-dependency, `cargo sunrise-mod run --with` no longer
   builds the mod for another one. The port's tests read from `prepare_parts`' refusal which parts are attached, and call their
   functions themselves. Needed: a call beside `part_tests::install_parts_fixture` that publishes blocks by name and state count.
-  Not asked yet.
+  sunrise-org/sunrise#9045.
 
 ## Commands
 
