@@ -15,6 +15,7 @@ pub(crate) mod overlay;
 pub(crate) mod screen;
 
 use crate::glue::names::Named as _;
+use crate::glue::nested;
 use crate::platform::{
     AttachmentCodec, AttachmentDescriptor, AttachmentError, AttachmentKey, AttachmentSyncCodec,
     AttackEntityEvent, BlockEntityDrawContext, BlockFace, ClientHost, ClientPickEvent,
@@ -183,8 +184,11 @@ fn decode_sheet(
 }
 
 const CODEC: AttachmentCodec<Option<Arc<Sheet>>> = AttachmentCodec {
-    encode: |sheet, cx| Ok(encode_sheet(sheet.as_deref(), |s| encode_stack(s, cx))),
-    decode: decode_sheet,
+    encode: |sheet, cx| {
+        let sheet = encode_sheet(sheet.as_deref(), |s| encode_stack(s, cx));
+        Ok(sheet.map(|s| nested::packed(s, nested::ATTACHED, "a crafting blueprint")))
+    },
+    decode: |saved, cx| decode_sheet(&nested::unpacked(saved), cx),
 };
 
 /// Clients are sent the items without data no picture needs: a schematic made on a client has the

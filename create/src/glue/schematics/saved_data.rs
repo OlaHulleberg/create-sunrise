@@ -110,6 +110,17 @@ pub(super) fn prepare_block(
     } else {
         copycat::schematic_safe_data(block, data)?
     };
+    process(host, block, kind, data)
+}
+
+/// `NBTProcessors.process`: what a `block` set down with the saved `data` of its block entity of
+/// type `kind` loads of it; None for nothing.
+pub(in crate::glue) fn process(
+    host: &dyn Host,
+    block: BlockKey,
+    kind: &str,
+    data: Compound,
+) -> Option<Compound> {
     let sign = block_in_tag(host.tags(), block, "minecraft:all_signs") == Some(true);
     process_block(kind, sign, data, |tag| match host.text_from_nbt(tag) {
         Ok(Some(text)) => has_click(&text),

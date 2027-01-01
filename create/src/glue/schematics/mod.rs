@@ -42,7 +42,7 @@ mod quill;
 pub(crate) use quill::face_of;
 mod renderer;
 pub(crate) mod riding;
-mod saved_data;
+pub(in crate::glue) mod saved_data;
 mod screens;
 mod settings;
 mod sheets;

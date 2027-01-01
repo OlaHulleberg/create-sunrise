@@ -9,6 +9,34 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Shulker boxes in shulker boxes, 5 to 126 deep (branch `fix/nested-boxes`, #1663), in game on Dev `814d486`
+
+Main and the branch by the same scripts, in a single player world and on a dedicated server with a joined client; building in creative, playing in survival
+with 20 health and no effects. The boxes were put into a chest by a structure file, red shulker boxes in one another with 3 diamonds in the innermost, and counted
+in the saved world. A vanilla chest keeps every depth up to 126, the deepest that the game's own commands place.
+
+| | Main | Branch, single player | Branch, server |
+| --- | --- | --- | --- |
+| A minecart with a chest, killed, closed and opened, its chunk unloaded: 5 deep | there | there | there |
+| The same, 6, 10, 20 and 60 deep | the cart is empty | there | there |
+| Such a cart picked up with the wrench, killed, placed again, killed, landed | 5 deep only | every box | every box |
+| The game killed 0 to 4 s after the cart was picked up, 5 and 60 deep, 8 times | 60 deep: neither cart nor item, 2 of 4 | the cart or the item, never both | the same |
+| A package set down, 1, 5 and 6 deep | there | there | there |
+| The same, 10, 20 and 60 deep | gone | there | there |
+| Pistons, bearings, pulleys, elevators, gantries, windmills, clockwork (16), two carts, two trains, 10 and 60 deep, saved moving, landed, opened again | the carts empty, the rest whole | all whole | all whole, the server killed |
+| The same, 126 deep | the 16 and the carts lost, their chunks don't load | all whole | all whole, the server killed |
+| Lying as items, in the player's bag, and in a chest, vault, depot, basin, toolbox, crafter, millstone, deployer, chutes, tunnel, funnel, saw, arm, ejector, packager, frogport, postbox, stock ticker, table cloth, chain conveyor and placard; killed, its chunk unloaded; 5 to 60 deep | there | there | there |
+| A belt and an item drain, 5, 10 and 60 deep; the drain passes its item on | there | there | there |
+| A schematic by the cannon: a chest comes empty, a funnel keeps its filter 5, 10 and 60 deep, as in Create | the same | the same | the same |
+
+More than about 110 deep the game itself disconnects a client that is to see the item lie, be thrown or be in a package, on main and with a vanilla chest's item too; chests, carts and
+trains with them are fine. What no reader could take back (over 512 lists and compounds in one another) is left out, the innermost first, with an error in the log: only unit tests have that, commands
+can't make it. A cart or package saved by main with too deep boxes stays lost: the game leaves the entity out as it loads the chunk, without a line in the log (`API_GAPS.md`).
+
+A structure's blocks are checked as they are set down, as in Create.
+
+Not played: 20 deep in the 16 and the trains, a cart through a portal with such boxes, opening a world of this version with an older one (it wouldn't read the deep boxes).
+
 ## A minecart's structure of Create for Java, placed from its item (branch `fix/java-structures-2`, #1651), in game on Dev `814d486`
 
 The items were made after Create 6.0.11's source (`Contraption.writeNBT` and the storages' codecs), and the same ones as

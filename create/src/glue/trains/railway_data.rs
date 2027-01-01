@@ -277,6 +277,7 @@ pub(in crate::glue) mod tests {
         let Tag::Compound(file) = file else {
             panic!("not a compound")
         };
+        let file = crate::glue::nested::unpacked(&file);
         assert!(
             file.get(&super::TRAINS.into()) == Some(trains),
             "a stale train"

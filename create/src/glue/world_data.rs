@@ -6,6 +6,7 @@
 //! of them; the overworld doesn't tick while every player is elsewhere. Worlds saved before 6.0.11-0.2.1 hold the data in the overworld's attachment, which
 //! is read when there is no file.
 
+use super::nested;
 use super::server::ServerLevel;
 use crate::platform::{
     AttachmentCodec, AttachmentDescriptor, AttachmentKey, Compound, Holder, Registrar, ServerHost,
@@ -21,6 +22,9 @@ use std::time::{Duration, Instant};
 
 /// How long a file that can't be read is left alone before it is read again.
 const RETRY: Duration = Duration::from_secs(60);
+
+/// What the files hold, as the log names it.
+const KEPT: &str = "a structure or a package under way";
 
 pub(super) struct WorldData {
     /// The attachment older versions kept it in.
@@ -224,18 +228,22 @@ pub(super) fn read(dir: &Path, file: &str) -> io::Result<Option<Compound>> {
     };
     let raw = gzip::decode(&bytes, usize::MAX).map_err(invalid)?;
     match Tag::from_network_bytes(&raw, Some(u64::MAX)).map_err(invalid)? {
-        (Tag::Compound(data), _) => Ok(Some(data)),
+        (Tag::Compound(data), _) => Ok(Some(nested::unpacked(&data))),
         _ => Err(invalid("not a compound")),
     }
 }
 
 /// `tag` as a file has it, before it is compressed.
 pub(super) fn encoded(tag: &Tag) -> io::Result<Vec<u8>> {
-    tag.to_network_bytes().map_err(invalid)
+    match tag.to_network_bytes() {
+        Ok(raw) => Ok(raw),
+        Err(_) => nested::packed_tag(tag.clone(), nested::READ, KEPT)
+            .to_network_bytes()
+            .map_err(invalid),
+    }
 }
 
-/// `tag` [`encoded`] for a file that has it `inside` as many lists and compounds, one at least:
-/// nested too deep to be read back there, it is an error, as it is for the whole file.
+/// `tag` [`encoded`] for a file that has it `inside` as many lists and compounds, one at least.
 pub(super) fn encoded_inside(tag: Tag, inside: usize) -> io::Result<Vec<u8>> {
     let nested = (0..inside).fold(tag, |t, _| Tag::List(vec![t]));
     // After a list's own type come its elements' type and how many there are, one here.
@@ -292,13 +300,13 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_part_of_a_file_is_encoded_as_on_its_own_unless_it_is_nested_too_deep() {
+    fn a_part_of_a_file_is_encoded_as_on_its_own() {
         let deep = |n| (0..n).fold(Tag::Int(7), |t, _| Tag::List(vec![t]));
         for tag in [Tag::Compound(data(3)), deep(1), deep(507)] {
             let own = encoded(&tag).unwrap();
             assert!(encoded_inside(tag, 5).unwrap() == own);
         }
-        assert!(encoded(&deep(508)).is_ok() && encoded_inside(deep(508), 5).is_err());
+        assert!(encoded_inside(deep(508), 5).is_ok());
     }
 
     /// `root` as `NbtIo.writeCompressed` writes a file, its root named `name`.
