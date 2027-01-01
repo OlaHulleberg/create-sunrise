@@ -20,10 +20,10 @@ use crate::glue::outline::{Lines, cluster_faces};
 use crate::glue::owned::OwnedEquipment as _;
 use crate::glue::pipelines::Textured;
 use crate::platform::{
-    BlockFace, BlockState, ClientHost, ClipBlock, ClipFluid, ClipOutcome, CollisionContext, Hand,
-    Host, HostBlockStates, HostSide, InteractionResult, ItemPart, ItemStack, LevelRef, PlayerRef,
-    ServerHost, SoundSource, SubmitCustomGeometryEvent, SupportType, Tag, Text, UseItemEvent,
-    UseOnEvent,
+    BlockFace, BlockState, ClientHost, ClipBlock, ClipFluid, ClipOutcome, CollisionContext,
+    Compound, Hand, Host, HostBlockStates, HostSide, InteractionResult, ItemPart, ItemStack,
+    LevelRef, PlayerRef, ServerHost, SoundSource, SubmitCustomGeometryEvent, SupportType, Tag,
+    Text, UseItemEvent, UseOnEvent,
 };
 use create_engine::kinetics::Dir;
 use create_engine::outline::{Cluster, cluster};
@@ -160,8 +160,16 @@ pub(super) fn shown(
     ItemStack::new(host.block_item(block)?, 1)
 }
 
-/// `WorldshaperItem.configureSettings` (and the block, when given: `trySelect`).
-fn set_shaper(stack: &mut ItemStack, s: &ws::Settings, block: Option<&str>) {
+/// The data of the block it uses (`SHAPER_BLOCK_DATA`).
+fn block_data(stack: &ItemStack) -> Option<Compound> {
+    match custom(stack).get(&ws::DATA_KEY.into()) {
+        Some(Tag::Compound(data)) => Some(data.clone()),
+        _ => None,
+    }
+}
+
+/// `WorldshaperItem.configureSettings` (and the block with its data, when given: `trySelect`).
+fn set_shaper(stack: &mut ItemStack, s: &ws::Settings, block: Option<(&str, Option<Compound>)>) {
     let mut entries = vec![
         (ws::BRUSH_KEY, Some(Tag::String(s.brush.name().into()))),
         (ws::PARAMS_KEY, s.params.map(|p| Tag::IntArray(p.to_vec()))),
@@ -172,8 +180,9 @@ fn set_shaper(stack: &mut ItemStack, s: &ws::Settings, block: Option<&str>) {
         ),
         (ws::PATTERN_KEY, Some(Tag::String(s.pattern.name().into()))),
     ];
-    if let Some(b) = block {
-        entries.push((ws::BLOCK_KEY, Some(Tag::String(b.into()))));
+    if let Some((block, data)) = block {
+        entries.push((ws::BLOCK_KEY, Some(Tag::String(block.into()))));
+        entries.push((ws::DATA_KEY, data.map(Tag::Compound)));
     }
     set_custom(stack, &entries);
 }
@@ -263,13 +272,21 @@ fn is_air(host: &dyn Host, state: BlockState) -> bool {
     crate::glue::is_air(state.block().name(host).as_str())
 }
 
-/// Whether `trySelect` takes `state` for what its block entity is: none, or one of Create's in
-/// `create:safe_nbt`. Create takes the game's own there too (a sign, a banner), with their data,
-/// which the port doesn't copy.
+/// Whether `trySelect` takes `state` for what its block entity is: none, or one in
+/// `create:safe_nbt`.
 fn block_entity_allows(host: &dyn Host, state: BlockState) -> bool {
     !has_block_entity(host, state)
-        || (host.block_states().has_block_entity(state) != Some(true)
-            && block_in_tag(host.tags(), state.block(), "create:safe_nbt") == Some(true))
+        || block_in_tag(host.tags(), state.block(), "create:safe_nbt") == Some(true)
+}
+
+/// What `trySelect` copies of the block entity at `pos`.
+fn copied_data(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<Compound> {
+    let entity = lv.host.block_entity(lv.level, pos)?;
+    let mut data = crate::glue::entity_data::saved(lv, pos, entity)?;
+    for key in ["x", "y", "z", "id"] {
+        data.remove(&key.into());
+    }
+    Some(data)
 }
 
 /// `ZapperInteractionHandler.leftClickingBlocksWithTheZapperSelectsTheBlock` → `trySelect`: the
@@ -292,10 +309,11 @@ fn select(lv: &mut ServerLevel<'_>, player: PlayerRef) -> Option<()> {
     }
     let text = lv.host.block_state_string(picked(&*lv.host, state)?)?;
     let (settings, used) = shaper(&stack);
-    if used.as_deref() == Some(text.as_str()) {
+    let data = copied_data(lv, hit);
+    if used.as_deref() == Some(text.as_str()) && data == block_data(&stack) {
         return None;
     }
-    set_shaper(&mut stack, &settings, Some(&text));
+    set_shaper(&mut stack, &settings, Some((&text, data)));
     if !set_held(lv.host, player, Hand::Main, Some(stack)) {
         return None;
     }
@@ -401,6 +419,7 @@ fn shape(
         ws::zero_age(&mut props);
         with_props(&*lv.host, paint, &props)
     };
+    let data = block_data(event.stack);
     let mut seed = (lv.game_time() as u64) ^ 0x2545_f491_4f6c_dd1d;
     let positions = ws::positions(
         &settings,
@@ -439,6 +458,9 @@ fn shape(
             },
         };
         lv.replace_state(p, to, update_all());
+        if let Some(data) = data.as_ref().filter(|_| matches!(w, ws::Write::Paint)) {
+            crate::glue::schematics::set_safe_data(&mut lv, p, paint, data);
+        }
     }
     Some(())
 }
@@ -512,8 +534,7 @@ pub(super) fn configure(host: &mut dyn ServerHost, player: PlayerRef, data: &[u8
             };
         }
     }
-    let (_, block) = shaper(&stack);
-    set_shaper(&mut stack, &settings, block.as_deref());
+    set_shaper(&mut stack, &settings, None);
     let _ = set_held(host, player, hand, Some(stack));
 }
 
@@ -670,6 +691,61 @@ mod tests {
                 for (state, picks) in [(SHAFT, false), (MOTOR, true), (CASING, true)] {
                     assert_eq!(block_entity_allows(&s, s.state(state)), picks, "{state}");
                 }
+            },
+        );
+    }
+
+    /// What `trySelect` copies and `setBlockEntityData` loads: a tagged block's settings, the port's
+    /// or Java's, but of no other block.
+    #[test]
+    fn a_picked_block_s_data_is_painted_with_it() {
+        isolated_assembly(
+            "glue::items::worldshaper::tests::a_picked_block_s_data_is_painted_with_it",
+            || {
+                const MOTOR: &str = "create:creative_motor[facing=north]";
+                const DEPOT: &str = "create:depot";
+                const KEY: &str = "ScrollValue";
+                let states = [(MOTOR, 0), (DEPOT, 0)];
+                let (mut s, world) = TestServer::with_extra_states_and_items(
+                    &states,
+                    &[SHAPER],
+                    crate::glue::kinetics::register_kinetics,
+                );
+                s.tag_block("create:safe_nbt", MOTOR);
+                let kind = crate::glue::kinetics::kind().unwrap();
+                crate::glue::world::with_test_world(world, || {
+                    let [from, to] = [[0, 64, 0], [4, 64, 0]];
+                    let java = Compound::from([(KEY.into(), Tag::Int(48))]);
+                    let at = Compound::from([("x".into(), Tag::Int(0))]);
+                    s.with_entity(from, MOTOR, kind, at);
+                    let mut copied = copied_data(&TestServer::level(&mut s), from).unwrap();
+                    let marker = crate::glue::entity_data::MARKER.into();
+                    assert_eq!(copied, Compound::from([(marker, Tag::Byte(1))]));
+                    copied.extend(java.clone());
+                    let mut stack = s.stack(SHAPER, 1);
+                    let settings = ws::Settings::default();
+                    set_shaper(&mut stack, &settings, Some((MOTOR, Some(copied.clone()))));
+                    set_shaper(&mut stack, &settings, None);
+                    assert_eq!(block_data(&stack), Some(copied.clone()));
+                    for (block, data, loads) in [
+                        (MOTOR, &copied, true),
+                        (MOTOR, &java, true),
+                        (DEPOT, &copied, false),
+                    ] {
+                        s.with_entity(to, block, kind, Compound::new());
+                        let state = s.state(block);
+                        crate::glue::schematics::set_safe_data(
+                            &mut TestServer::level(&mut s),
+                            to,
+                            state,
+                            data,
+                        );
+                        let speed = s.entity_data[&to].get(&KEY.into()).cloned();
+                        assert_eq!(speed, loads.then_some(Tag::Int(48)), "{block}");
+                    }
+                    set_shaper(&mut stack, &settings, Some((DEPOT, None)));
+                    assert_eq!(block_data(&stack), None);
+                });
             },
         );
     }

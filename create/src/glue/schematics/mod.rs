@@ -1722,6 +1722,24 @@ fn place_printed(
     true
 }
 
+/// `ZapperItem.setBlockEntityData`: the block entity of `state` placed at `pos` loads `data`, if it is
+/// tagged `create:safe_nbt`.
+pub(super) fn set_safe_data(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    state: BlockState,
+    data: &Compound,
+) {
+    if crate::glue::block_in_tag(lv.host.tags(), state.block(), "create:safe_nbt") != Some(true) {
+        return;
+    }
+    let own = data.contains_key(&super::entity_data::MARKER.into());
+    let javas = lv.create_block(pos).filter(|_| !own);
+    let read = javas.and_then(|block| from_java(&*lv.host, block, data));
+    let data = body::to_engine(&Tag::Compound(read.unwrap_or_else(|| data.clone())));
+    merge_block_data(lv, pos, state, &data);
+}
+
 /// `placeSchematicBlock`'s data: the block entity placed at `pos` (`state`) loads the
 /// schematic's data (`loadWithComponents`, its `x`, `y`, `z` set to where it is), after
 /// `BlockHelper.prepareBlockEntityData` and `NBTProcessors.process`.

@@ -1,12 +1,32 @@
-//! Stacks of Create for Java that come to a player: what it kept in its own components moves to where
-//! the port keeps it, once, as the stack is first in the inventory.
+//! Stacks of Create for Java outside its own blocks: what it kept in its own components moves to where
+//! the port keeps it, once, as the stack is first in a player's inventory, or as one of Create's blocks
+//! or a hopper is to take it out of a container.
 
-use crate::platform::{Host, ItemStack, PlayerRef, ServerHost};
+use crate::glue::logistics::items;
+use crate::glue::server::ServerLevel;
+use crate::glue::world;
+use crate::platform::{
+    Host, HostTransaction as _, InventoryMoveItemEvent, ItemResource, ItemStack, LevelRef,
+    PlayerRef, ResourceHandler, ServerHost,
+};
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 thread_local! {
     static CHANGED: RefCell<HashSet<u128>> = RefCell::default();
+    /// The containers hoppers took items of Create out of lately.
+    static HOPPED: RefCell<HashMap<(LevelRef, [i32; 3]), Hopped>> = RefCell::default();
+}
+
+/// Ticks without a hopper's move until a container may hold stacks that weren't read again.
+const LOOKED: u8 = 20;
+
+#[derive(Default)]
+struct Hopped {
+    /// What is in it is read at the next tick.
+    looks: bool,
+    /// Ticks for which it counts as read.
+    left: u8,
 }
 
 /// Written at the player's tick, not while the game looks through the inventory.
@@ -39,6 +59,72 @@ pub(super) fn player_tick(host: &mut dyn ServerHost, player: PlayerRef) {
             log::warn!("create: slot {slot} keeps an item of Create for Java as it is: {e:?}");
         }
     }
+}
+
+/// Reads the stacks in `from` where they are. One it wouldn't take back stays as it is.
+pub(in crate::glue) fn read_in(
+    host: &mut dyn ServerHost,
+    from: &dyn ResourceHandler<ItemResource>,
+) {
+    for i in 0..from.size(host) {
+        let Some(java) = from.resource(host, i) else {
+            continue;
+        };
+        let Some(own) = read(&*host, java.as_stack()) else {
+            continue;
+        };
+        let (own, n) = (ItemResource::of(&own), from.amount(host, i));
+        let _ = host.transaction(|host, tx| {
+            let moved = from.extract_at(host, tx, i, &java, n) == Ok(n)
+                && from.insert_at(host, tx, i, &own, n) == Ok(n);
+            moved.then_some(()).ok_or(())
+        });
+    }
+}
+
+/// The first item a hopper is to take out of a container waits until the level's next tick read
+/// what is in it: the hook can't look into it, nor write.
+pub(crate) fn hopper_moves(host: &dyn Host, event: &mut InventoryMoveItemEvent<'_>) {
+    let holds = ["shulker_box", "bundle", "crossbow"];
+    if !event.item.starts_with("create:") && !holds.iter().any(|h| event.item.ends_with(h)) {
+        return;
+    }
+    let level = (0..world::level_count())
+        .filter_map(world::level_handle)
+        .find(|l| l.in_place(host));
+    if let Some(level) = level {
+        HOPPED.with_borrow_mut(|h| {
+            let at = h.entry((level, event.source)).or_default();
+            at.looks = true;
+            event.cancelled = at.left == 0;
+        });
+    }
+}
+
+pub(super) fn level_tick(lv: &mut ServerLevel<'_>) {
+    let level = lv.level;
+    let looks: Vec<[i32; 3]> = HOPPED.with_borrow_mut(|h| {
+        h.retain(|(l, _), at| {
+            if *l != level {
+                return true;
+            }
+            at.left = if at.looks { LOOKED } else { at.left - 1 };
+            at.left > 0
+        });
+        let here = h.iter_mut().filter(|((l, _), _)| *l == level);
+        here.filter_map(|((_, pos), at)| std::mem::take(&mut at.looks).then_some(*pos))
+            .collect()
+    });
+    for pos in looks {
+        if let Some(from) = items::items_at(lv, pos, None) {
+            read_in(lv.host, &*from);
+        }
+    }
+}
+
+pub(super) fn world_closed() {
+    CHANGED.take();
+    HOPPED.take();
 }
 
 #[cfg(test)]
@@ -123,6 +209,61 @@ mod tests {
                 };
                 let kept = ItemStack::from_nbt(&s, item).unwrap();
                 assert_eq!(kept, after[2], "a minecart's structure in a block");
+            });
+        });
+    }
+
+    /// One of Create's blocks takes a stack of Java's out of a barrel read, and a hopper waits
+    /// until it is.
+    #[test]
+    fn a_stack_of_java_s_is_read_as_it_leaves_a_container() {
+        let name = "glue::items::javas::tests::a_stack_of_java_s_is_read_as_it_leaves_a_container";
+        isolated_assembly(name, || {
+            const AT: [i32; 3] = [2, 64, 2];
+            let (mut s, world) = TestServer::with_create(&[], &["create:filter"]);
+            with_test_world(world, || {
+                s.whole_transactions = true;
+                let level = s.level().level;
+                world::note_level(level, 0);
+                let deny = || ("create:filter_items_blacklist", Tag::Byte(1));
+                let java = with(s.stack("create:filter", 3), vec![deny()]);
+                let custom = ("minecraft:custom_data", Tag::compound([deny()]));
+                let own = with(s.stack("create:filter", 3), vec![custom]);
+                let fill = |s: &mut TestServer| {
+                    s.container(AT, crate::glue::trains::test_server::BARREL, 27);
+                    s.put_slot(AT, 0, Some(java.clone()));
+                };
+                fill(&mut s);
+                let up = crate::platform::Direction::Up;
+                let took = items::take_from(&mut s.level(), AT, up, |_| true, 64, false);
+                assert_eq!(took, Some(own.clone()));
+                let asks = |s: &TestServer, item: &str| {
+                    let mut cancel = false;
+                    crate::platform::dispatch_inventory_move_item(
+                        s,
+                        AT,
+                        [2, 63, 2],
+                        item,
+                        &mut cancel,
+                    );
+                    cancel
+                };
+                fill(&mut s);
+                assert!(!asks(&s, "minecraft:stone"));
+                assert!(asks(&s, "create:filter"));
+                assert_eq!(s.barrel_slot(AT), Some(&java));
+                level_tick(&mut s.level());
+                assert_eq!(s.barrel_slot(AT), Some(&own));
+                assert!(!asks(&s, "create:filter"));
+                level_tick(&mut s.level());
+                (1..LOOKED).for_each(|_| level_tick(&mut s.level()));
+                assert!(
+                    !asks(&s, "create:filter"),
+                    "one that goes on hopping never waits"
+                );
+                (0..=LOOKED).for_each(|_| level_tick(&mut s.level()));
+                assert!(HOPPED.with_borrow(HashMap::is_empty));
+                assert!(asks(&s, "create:filter"));
             });
         });
     }

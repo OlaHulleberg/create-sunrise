@@ -221,6 +221,13 @@ pub(super) fn put_aside(dir: &Path, file: &str) {
     }
 }
 
+/// [`put_aside`] of `file` in the world's folder.
+pub(super) fn set_aside(host: &dyn ServerHost, file: &str) {
+    if let Some(dir) = folder(host) {
+        put_aside(&dir, file);
+    }
+}
+
 pub(super) fn folder(host: &dyn ServerHost) -> Option<PathBuf> {
     Some(host.world_dir()?.join("sunrise-mod-data").join("create"))
 }

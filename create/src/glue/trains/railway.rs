@@ -394,18 +394,22 @@ impl Subsystem for Trains {
 
     fn world_saved(&self, overworld: &mut ServerLevel<'_>, flushed: bool) {
         super::changes::world_saved(overworld, flushed);
+        super::left_over::world_saved(overworld.host);
     }
 
     fn player_saved(&self, host: &mut dyn ServerHost, player: u128) {
         super::changes::player_saved(host, player);
+        super::left_over::player_saved(host, player);
     }
 
     fn entities_unloaded(&self, dim: usize, chunk: [i32; 2]) {
         super::changes::entities_unloaded(dim, chunk);
+        super::left_over::entities_unloaded(dim, chunk);
     }
 
     fn item_picked_up(&self, host: &mut dyn ServerHost, player: u128, item: EntityRef) {
         super::changes::picked_up(host, player, item);
+        super::left_over::picked_up(host, player, item);
     }
 
     fn chunk_left_ticking(&self, lv: &mut ServerLevel<'_>, chunk: [i32; 2]) {
@@ -414,6 +418,7 @@ impl Subsystem for Trains {
 
     fn idle_tick(&self, lv: &mut ServerLevel<'_>) {
         super::changes::idle_tick(lv);
+        super::left_over::tick(lv);
         run_trains(lv);
         riding::idle_tick(lv);
     }
@@ -424,6 +429,7 @@ impl Subsystem for Trains {
 
     fn level_tick(&self, lv: &mut ServerLevel<'_>) {
         super::changes::land_left(lv);
+        super::left_over::tick(lv);
         run_trains(lv);
         apply_changes(lv);
         super::actors::tick(lv);
@@ -1133,7 +1139,7 @@ pub fn railway_ready() {
 }
 
 /// `ControlsServerHandler.tick`, then `GlobalRailwayManager.tick`.
-fn run_trains(lv: &mut ServerLevel<'_>) {
+pub(super) fn run_trains(lv: &mut ServerLevel<'_>) {
     let loaded = railway_data::open(lv);
     let removed =
         with_world(|w| std::mem::take(&mut w.railway.removed_stations)).unwrap_or_default();

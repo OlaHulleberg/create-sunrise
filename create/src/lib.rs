@@ -441,6 +441,15 @@ impl Hooks for Create {
         glue::items::inventory_changed(&*host, event.player, event.stacks);
     }
 
+    fn inventory_move_item(
+        &self,
+        host: &dyn crate::platform::Host,
+        event: &mut crate::platform::InventoryMoveItemEvent<'_>,
+    ) -> Flow {
+        glue::items::hopper_moves(host, event);
+        Flow::Continue
+    }
+
     fn player_logged_in(&self, host: &mut dyn ServerHost, event: &mut PlayerLoggedInEvent<'_>) {
         joined(host, event.player);
     }

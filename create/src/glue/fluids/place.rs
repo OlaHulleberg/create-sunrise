@@ -276,9 +276,9 @@ impl BlockPart for Placement {
 }
 
 /// `FluidTankItem.tryMultiPlace`: a tank placed by a player (not sneaking) on the top or bottom
-/// of a tank wider than one fills the rest of that layer with tanks, when the layer is free
-/// and the player has the tanks (creative: always). Done in the level's next tick, as the
-/// placement is not finished yet (its stack not used up).
+/// of a tank wider than one fills the rest of that layer with tanks, when the layer is free,
+/// the player has the tanks (creative: always) and no wand of symmetry in the hotbar. Done in the
+/// level's next tick, as the placement is not finished yet (its stack not used up).
 pub(super) struct TankItem;
 
 /// Tank layers to fill: level, the player, the hand holding the tanks, the positions.
@@ -339,7 +339,7 @@ impl crate::platform::ItemPart for TankItem {
         let Some((c, m)) = with_world(|w| w.tank(dim, on)).flatten() else {
             return;
         };
-        if m.width == 1 {
+        if m.width == 1 || items::symmetry::present_in_hotbar(&*host, player) {
             return;
         }
         let start_y = if up {
@@ -458,17 +458,19 @@ mod tests {
         );
     }
 
-    /// Issue #1571, `FluidTankItem.tryMultiPlace`: a layer goes around any tank in it.
+    /// Issue #1571, `FluidTankItem.tryMultiPlace`: a layer goes around any tank in it, and none is
+    /// placed with a wand of symmetry in the hotbar.
     #[test]
     fn a_layer_of_tanks_goes_around_a_creative_tank() {
         use crate::glue::trains::test_server::{FLUID_TANK, TestServer, isolated_assembly};
         use crate::platform::__private::OnBlockPlacedByCall;
         const CREATIVE: &str = "create:creative_fluid_tank[bottom=true,shape=plain,top=true]";
+        const WAND: &str = "create:wand_of_symmetry";
         const PLAYER: u128 = 7;
         isolated_assembly(
             "glue::fluids::place::tests::a_layer_of_tanks_goes_around_a_creative_tank",
             || {
-                let (mut s, world) = TestServer::with_create(&[(CREATIVE, 0)], &[FLUID_TANK]);
+                let (mut s, world) = TestServer::with_create(&[(CREATIVE, 0)], &[FLUID_TANK, WAND]);
                 crate::glue::world::with_test_world(world, || {
                     s.join(PLAYER);
                     let below = [[0, 64, 0], [1, 64, 0], [0, 64, 1], [1, 64, 1]];
@@ -492,23 +494,34 @@ mod tests {
                     let state = s.state(FLUID_TANK);
                     let level = s.level().level;
                     let placer = crate::glue::player_of(&s, PLAYER);
-                    crate::platform::dispatch_on_block_placed_by(
-                        &mut s,
-                        OnBlockPlacedByCall {
-                            stack: &stack,
-                            placer,
-                            level,
-                            pos: first,
-                            state,
-                            face: crate::platform::BlockFace::Up,
-                            click: [0.5, 65.0, 0.5],
-                        },
-                    );
-                    tick_layers(&mut s.level());
-                    let stands = [first, other, free, last].map(|p| s.blocks.get(&p).copied());
+                    let wand = s.stack(WAND, 1);
                     let [tank, creative] = [FLUID_TANK, CREATIVE].map(|n| Some(s.state(n)));
-                    assert_eq!(stands, [tank, creative, tank, tank]);
-                    assert_eq!(s.carried(PLAYER), [(FLUID_TANK.to_owned(), 3)]);
+                    for (slot, filled) in [(8, false), (9, true)] {
+                        placer.unwrap().set_inventory_slot(&mut s, 8, None).unwrap();
+                        let stack_there = Some(wand.clone());
+                        placer
+                            .unwrap()
+                            .set_inventory_slot(&mut s, slot, stack_there)
+                            .unwrap();
+                        crate::platform::dispatch_on_block_placed_by(
+                            &mut s,
+                            OnBlockPlacedByCall {
+                                stack: &stack,
+                                placer,
+                                level,
+                                pos: first,
+                                state,
+                                face: crate::platform::BlockFace::Up,
+                                click: [0.5, 65.0, 0.5],
+                            },
+                        );
+                        tick_layers(&mut s.level());
+                        let stands = [first, other, free, last].map(|p| s.blocks.get(&p).copied());
+                        let layer = tank.filter(|_| filled);
+                        assert_eq!(stands, [tank, creative, layer, layer], "slot {slot}");
+                    }
+                    let left = [(FLUID_TANK.to_owned(), 3), (WAND.to_owned(), 1)];
+                    assert_eq!(s.carried(PLAYER), left);
                 });
             },
         );

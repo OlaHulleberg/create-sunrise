@@ -19,6 +19,8 @@ pub const TOOL_KEY: &str = "create:shaper_tool";
 pub const PLACEMENT_KEY: &str = "create:shaper_placement_options";
 pub const PATTERN_KEY: &str = "create:placement_pattern";
 pub const BLOCK_KEY: &str = "create:shaper_block_used";
+/// The block entity data of the block it uses.
+pub const DATA_KEY: &str = "create:shaper_block_data";
 /// `WorldshaperItem.getZappingRange`.
 pub const RANGE: f64 = 128.0;
 /// `WorldshaperItem.getCooldownDelay`.

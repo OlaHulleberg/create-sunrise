@@ -137,7 +137,8 @@ ambience), packages, stock, schematics, decor, copycats, items and equipment, ad
    cannon's print reads the filters alone. Data of the port's types with Java's ids (a toolbox) waits for the same tick
    (`kinetics::unmarked`), since a loading block entity has no server to bring stacks up with. A world of Create for Java
    takes the same way. Its logistics networks are read from its own file in the world's folder (`world_data::read_javas`), once, where the
-   port has none, and a stack's components as it comes into a player's inventory (`items::javas`).
+   port has none, and a stack's components as it comes into a player's inventory, or as one of
+   Create's blocks or a hopper is to take it out of a container (`items::javas`).
    A structure on a minecart, kept as an item, is read as its cart is placed: `create_engine::java_contraption` reads
    `Contraption.writeNBT` in its new and old forms, each block's data with what its mounted storage and its actor hold by
    then, and `contraptions::java` writes it as the port saves its own. A block's subsystem says what of its saved state
@@ -152,7 +153,10 @@ ambience), packages, stock, schematics, decor, copycats, items and equipment, ad
    the places of their nodes. Which came is in `railway.nbt` with the trains (`JavasTrains`) and in `java_trains.nbt`, since an older
    version drops the first: a train comes once, by its id. In a world that opens here first, a train comes as it was, or stands off the track if
    that is gone. Where an older version has played (a railway without the mark), anything may have been built since: there a train comes only onto
-   its track (a crashed one where it lay), with no blocks and no train in its way, standing and paused, and waits otherwise.
+   its track (a crashed one where it lay), with no blocks and no train in its way, standing and paused, and waits otherwise. A
+   damaged `java_trains.nbt` is put aside and the world taken as played, if `railway.nbt` has its mark. Items a train has no place
+   for fall beside it, and `railway.nbt` has them too until a save wrote them (`trains::left_over`).
+   A station, signal or observer whose block a loaded column lacks goes (`tracks::drop_lost_points`): the column was written and the railway not.
    What a block entity holds as it comes is not written back to it: its speeds, its kinetic state and a belt segment's
    place in its chain are written only where they differ from what was read (`kinetics::CAME`,
    `CreateWorld::take_kinetic_changes`, `take_belt_records`). Data that a command gives it ends that knowledge

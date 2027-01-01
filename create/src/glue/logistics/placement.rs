@@ -499,9 +499,9 @@ pub fn tick_refused(lv: &mut super::super::server::ServerLevel<'_>) {
 }
 
 /// `ItemVaultItem.tryMultiPlace`: a vault placed by a player (not sneaking) on the end face of a
-/// vault wider than one fills the rest of that cross-section with vaults, when it is free and
-/// the player has the vaults (creative: always). Done in the level's next tick, as the
-/// placement is not finished yet (its stack not used up).
+/// vault wider than one fills the rest of that cross-section with vaults, when it is free, the
+/// player has the vaults (creative: always) and no wand of symmetry in the hotbar. Done in the
+/// level's next tick, as the placement is not finished yet (its stack not used up).
 pub struct VaultItem;
 
 /// Vault layers to fill: level, the player, the hand holding the vaults, the axis, the
@@ -563,7 +563,10 @@ impl crate::platform::ItemPart for VaultItem {
         let Some((c, axis, width, length)) = vault else {
             return;
         };
-        if width == 1 || face.axis() != axis {
+        if width == 1
+            || face.axis() != axis
+            || player_items::symmetry::present_in_hotbar(&*host, player)
+        {
             return;
         }
         // The layer past either end of the vault, where the block went.
@@ -684,6 +687,69 @@ pub fn tick_vault_layers(lv: &mut super::super::server::ServerLevel<'_>) {
 mod tests {
     use super::*;
     use create_engine::place::{Context, Nearby};
+
+    /// Issue #1571, `ItemVaultItem.tryMultiPlace`: the rest of a vault's cross-section is filled,
+    /// but not with a wand of symmetry in the hotbar.
+    #[test]
+    fn a_cross_section_of_vaults_is_filled_without_a_wand_in_the_hotbar() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::platform::__private::OnBlockPlacedByCall;
+        const VAULT: &str = "create:item_vault";
+        const STATE: &str = "create:item_vault[axis=x,large=false]";
+        const WAND: &str = "create:wand_of_symmetry";
+        const PLAYER: u128 = 7;
+        isolated_assembly(
+            "glue::logistics::placement::tests::a_cross_section_of_vaults_is_filled_without_a_wand_in_the_hotbar",
+            || {
+                let (mut s, world) = TestServer::with_create(&[(STATE, 0)], &[VAULT, WAND]);
+                crate::glue::world::with_test_world(world, || {
+                    s.join(PLAYER);
+                    let end = [[0, 64, 0], [0, 65, 0], [0, 64, 1], [0, 65, 1]];
+                    for p in end {
+                        s.place(p, STATE);
+                        with_world(|w| {
+                            w.dims[0]
+                                .vaults
+                                .placed(p, create_engine::kinetics::Axis::X, false);
+                            w.dims[0].vaults.tick();
+                        });
+                    }
+                    let next = end.map(|p| [1, p[1], p[2]]);
+                    s.place(next[0], STATE);
+                    let stack = s.stack(VAULT, 5);
+                    s.act(PLAYER, Some(&stack));
+                    let placer = crate::glue::player_of(&s, PLAYER);
+                    let wand = s.stack(WAND, 1);
+                    let (state, level) = (s.state(STATE), s.level().level);
+                    for (slot, filled) in [(8, false), (9, true)] {
+                        placer.unwrap().set_inventory_slot(&mut s, 8, None).unwrap();
+                        let there = Some(wand.clone());
+                        placer
+                            .unwrap()
+                            .set_inventory_slot(&mut s, slot, there)
+                            .unwrap();
+                        crate::platform::dispatch_on_block_placed_by(
+                            &mut s,
+                            OnBlockPlacedByCall {
+                                stack: &stack,
+                                placer,
+                                level,
+                                pos: next[0],
+                                state,
+                                face: crate::platform::BlockFace::East,
+                                click: [1.0, 64.5, 0.5],
+                            },
+                        );
+                        tick_vault_layers(&mut s.level());
+                        let stands = next.map(|p| s.blocks.contains_key(&p));
+                        assert_eq!(stands, [true, filled, filled, filled], "slot {slot}");
+                    }
+                    let left = [(VAULT.to_owned(), 2), (WAND.to_owned(), 1)];
+                    assert_eq!(s.carried(PLAYER), left);
+                });
+            },
+        );
+    }
 
     #[test]
     fn an_alias_belt_keeps_its_outline_and_supports_funnels_but_not_tunnels() {

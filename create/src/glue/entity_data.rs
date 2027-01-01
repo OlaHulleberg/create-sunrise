@@ -1254,6 +1254,61 @@ mod tests {
         );
     }
 
+    /// An addon's item drain: only data no game with the port saved is read as Java's, and the
+    /// addon's own keys stay as they are.
+    #[test]
+    fn a_block_acting_as_create_s_is_read_as_java_s_until_it_is_saved() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::platform::dispatch_block_entity_save_additional;
+        const DRAIN: &str = "mymod:drain";
+        const AT: [i32; 3] = [4, 64, 4];
+        isolated_assembly(
+            "glue::entity_data::tests::a_block_acting_as_create_s_is_read_as_java_s_until_it_is_saved",
+            || {
+                static KIND: std::sync::OnceLock<BlockEntityTypeKey> = std::sync::OnceLock::new();
+                let (mut s, world) = TestServer::with_extra_states(
+                    &[],
+                    &[(DRAIN, 0), ("create:item_drain", 0)],
+                    |r| {
+                        crate::glue::kinetics::register_kinetics(r);
+                        r.block_key(DRAIN);
+                        let kind = r.block_entity_type(DRAIN).blocks(&[DRAIN]).build();
+                        crate::api::blocks::acts_as(r, DRAIN, &kind, "create:item_drain").unwrap();
+                        let _ = KIND.set(kind);
+                    },
+                );
+                let kind = *KIND.get().unwrap();
+                crate::glue::world::with_test_world(world, || {
+                    let level = s.level().level;
+                    crate::glue::world::note_level(level, 0);
+                    s.with_entity(AT, DRAIN, kind, Compound::new());
+                    let stone = Tag::compound([
+                        ("id", Tag::String("minecraft:stone".into())),
+                        ("count", Tag::Int(1)),
+                    ]);
+                    let held = Tag::compound([("Item", stone)]);
+                    let mut data =
+                        Compound::from([("HeldItem".into(), held), ("Charge".into(), Tag::Int(7))]);
+                    let javas = |s: &TestServer, data: &Compound| {
+                        crate::glue::told::tests::load(s, AT, kind, data);
+                        crate::glue::kinetics::is_unmarked(0, AT)
+                    };
+                    assert!(javas(&s, &data));
+                    crate::glue::kinetics::clear();
+                    PENDING.take();
+                    let entity = s.level().host.block_entity(level, AT).unwrap();
+                    let view = s.level_view();
+                    dispatch_block_entity_save_additional(
+                        &view, kind, entity, AT, level, &mut data,
+                    );
+                    assert!(data.contains_key(&MARKER.into()));
+                    assert_eq!(data.get(&"Charge".into()), Some(&Tag::Int(7)));
+                    assert!(!javas(&s, &data));
+                });
+            },
+        );
+    }
+
     #[test]
     fn saved_fields_never_share_a_key_with_what_clients_are_sent() {
         let synced: std::collections::HashSet<&str> = SUBSYSTEMS

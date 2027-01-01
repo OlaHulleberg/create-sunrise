@@ -1777,6 +1777,7 @@ pub(super) mod tests {
         for x in 10..=26 {
             world.railway.set_track(at([x, 64, 0]), TrackShape::Xo);
         }
+        s.place(TARGET.station, "create:track_station");
         let station = at(TARGET.station);
         world.railway.add_station(station);
         world.railway.set_target(
