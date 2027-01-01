@@ -18,7 +18,7 @@ either in a schedule and change it on the schedule's screen.
 | `InstructionFn` | `fn(&StartContext<'_>, &Compound) -> Start` | `ScheduleInstruction.start` |
 | `Start` | `Next`, `Retry`, `Travel(filter)` or `TravelTo(stations)` | What `start` does to the `ScheduleRuntime`, and the `DiscoveredPath` it returns |
 | `StartContext` | `train_id`, `key`, `entry`, `station`, `stations`, `day_time`, `on_the_way` | The `ScheduleRuntime` and `Level` given to `start` |
-| `ConditionContext::blocks(id)`, `items()`, `fluids()` | What the train's carriages carry: `CarriedBlock { carriage, local, state, data }`, stacks and fluids | `Train.carriages`, `Contraption.getBlocks`, `Carriage.storage` |
+| `ConditionContext` and `StartContext`: `blocks(id)`, `items()`, `fluids()` | What the train's carriages carry: `CarriedBlock { carriage, local, state, data }`, stacks and fluids | `Train.carriages`, `Contraption.getBlocks`, `Carriage.storage` |
 | `register_editor(kind, id, editor)` | Lets the schedule's screen add and change the part | `IScheduleInput` |
 | `Editor`, `Input` | The part's inputs, first `Data`, icon and summary | `initConfigurationWidgets`, `getSummary` |
 | `RegisterError` | `InvalidId`, `ReservedNamespace` or, for an editor, `InvalidInputs` | |
@@ -103,6 +103,29 @@ be due yet, and the answer is then left unused. When it is due, `Retry` lets it 
 `Next`, but then the entry is done, as in Create, and its conditions are not waited for; the entry after it
 may be asked on the same trip. After a `Retry` or a failed search the 40 ticks count from the arrival, as in
 Create: the conditions are looked at after them.
+
+### By what the train carries
+
+From the release after `6.0.11-0.2.15`, `ctx.blocks(id)`, `ctx.items()` and `ctx.fluids()` read what the train's
+carriages carry, as they do for a [condition](#the-context): to the charger by the energy left in a mod's own
+accumulators, for example, where a Java instruction reads `runtime.train.carriages`.
+
+```rust
+/// To the charger while the train's cells hold less than `Need`, else on to the next entry.
+fn charge(ctx: &StartContext<'_>, data: &Compound) -> Start {
+    let int = |c: &Compound, key: &str| match c.get(&key.into()) {
+        Some(Tag::Int(n)) => i64::from(*n),
+        _ => 0,
+    };
+    let cells = ctx.blocks("example:cell");
+    let energy: i64 = cells.iter().filter_map(|b| b.data.as_ref()).map(|d| int(d, "Energy")).sum();
+    if energy < int(data, "Need") {
+        Start::Travel("Charger*".into())
+    } else {
+        Start::Next
+    }
+}
+```
 
 ### Arrival times
 

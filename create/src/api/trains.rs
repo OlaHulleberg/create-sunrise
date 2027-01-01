@@ -1365,7 +1365,7 @@ pub mod schedule {
     /// What a [`Cargo`] lends the server to.
     pub(crate) type Lent<'f> = &'f mut dyn FnMut(&mut dyn crate::platform::ServerHost);
 
-    /// The carriages of the train a condition is asked about.
+    /// The carriages of the train a condition or an instruction is asked about.
     #[derive(Clone, Copy)]
     pub(crate) struct Cargo<'a> {
         /// Lends the server to what it is given.
@@ -1375,7 +1375,7 @@ pub mod schedule {
     }
 
     impl Cargo<'_> {
-        /// What `read` reads through the server, with the world the condition doesn't see.
+        /// What `read` reads through the server, with the world the callback doesn't see.
         pub fn read<T: Default>(
             &self,
             read: impl FnOnce(&mut dyn crate::platform::ServerHost) -> T,
@@ -1390,7 +1390,8 @@ pub mod schedule {
         }
     }
 
-    /// A block one of the train's carriages carries ([`ConditionContext::blocks`]).
+    /// A block one of the train's carriages carries ([`ConditionContext::blocks`],
+    /// [`StartContext::blocks`]).
     #[derive(Clone, Debug, PartialEq)]
     #[non_exhaustive]
     pub struct CarriedBlock {
@@ -1474,8 +1475,8 @@ pub mod schedule {
     };
 
     /// What a registered [`InstructionFn`] is told of the train that comes to it (the
-    /// `ScheduleRuntime` and `Level` given to `ScheduleInstruction.start`). A copy, as
-    /// [`ConditionContext`] is.
+    /// `ScheduleRuntime` and `Level` given to `ScheduleInstruction.start`). Copies, as in
+    /// [`ConditionContext`], and what its methods read of the cargo is copied too.
     #[non_exhaustive]
     pub struct StartContext<'a> {
         /// The train's live id, as [`Train::id`] (reassigned on reload).
@@ -1495,6 +1496,26 @@ pub mod schedule {
         /// (`Train.updateNavigationTarget`), as it does every 100 blocks and at cross signals.
         /// It may turn out not to be due yet: the answer is then left unused.
         pub on_the_way: bool,
+        pub(crate) cargo: Cargo<'a>,
+    }
+
+    impl StartContext<'_> {
+        /// The blocks named `block` the train's carriages carry, as [`ConditionContext::blocks`]
+        /// gives them.
+        pub fn blocks(&self, block: &str) -> Vec<CarriedBlock> {
+            crate::glue::trains::carried_blocks(self.cargo, self.train_id, block)
+        }
+
+        /// Every stack in the carriages' storage, as [`ConditionContext::items`] gives them.
+        pub fn items(&self) -> Vec<crate::platform::ItemStack> {
+            crate::glue::trains::carried_stacks(self.cargo, self.train_id)
+        }
+
+        /// The fluid in each of the carriages' tanks that isn't empty, as
+        /// [`ConditionContext::fluids`] gives them.
+        pub fn fluids(&self) -> Vec<crate::platform::FluidStack> {
+            crate::glue::trains::carried_fluids(self.cargo, self.train_id)
+        }
     }
 
     /// What a registered instruction does (`ScheduleInstruction.start`).

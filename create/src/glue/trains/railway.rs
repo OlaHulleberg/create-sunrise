@@ -1432,18 +1432,21 @@ struct Wanted {
 
 /// Asks the mod whose instruction `part` is what it does now.
 fn ask_start(
+    lv: &mut ServerLevel<'_>,
     want: &Wanted,
     part: &create_engine::schedule::Part,
     stations: &[crate::api::trains::Station],
     day_time: i64,
 ) -> Option<create_engine::schedule::Start> {
-    use crate::api::trains::schedule::{Start, StartContext, instruction_fn};
+    use crate::api::trains::schedule::{Cargo, Lent, Start, StartContext, instruction_fn};
     use create_engine::schedule::Start as Does;
     let callback = instruction_fn(&part.id)?;
     let station = want
         .station
         .and_then(|s| crate::api::trains::station(s, &want.station_name));
     let data = super::saved::compound_from_bytes(&part.data);
+    let server = RefCell::new(&mut *lv.host);
+    let host = |f: Lent<'_>| f(&mut **server.borrow_mut());
     let ctx = StartContext {
         train_id: want.id,
         key: want.key,
@@ -1452,10 +1455,14 @@ fn ask_start(
         stations,
         day_time,
         on_the_way: want.on_the_way,
+        cargo: Cargo {
+            host: &host,
+            cars: want.cars,
+        },
     };
-    // Asked while the railway is held, as conditions are.
+    // Asked with the railway hidden, as conditions are.
     let ask = || Role::Instruction.call(&*part.id, "start", || callback(&ctx, &data));
-    Some(match with_world(|_| ask()).flatten()? {
+    Some(match crate::glue::world::hidden(ask)? {
         Start::Next => Does::Next,
         Start::Retry => Does::Retry,
         Start::Travel(filter) => Does::Named(filter),
@@ -1692,7 +1699,7 @@ fn probe_schedules(
         if let Some(create_engine::schedule::Instruction::Addon(part)) = &want.start {
             let stations =
                 stations.get_or_init(|| crate::api::trains::stations().unwrap_or_default());
-            p.start = ask_start(&want, part, stations, day_time);
+            p.start = ask_start(lv, &want, part, stations, day_time);
         } else if let Some(instruction) = &want.start {
             // The stations whose postboxes (`GlobalPackagePort`) take the packages aboard, or
             // hold packages to fetch; the first package aboard decides what a delivery with none
@@ -2922,15 +2929,17 @@ mod tests {
         );
     }
 
-    /// A condition reads what its train's carriages carry, front to back: a mod's blocks by name with
-    /// what their block entities hold, the stacks and the fluids, and nothing of another train.
+    /// A condition and an instruction read what their train's carriages carry, front to back: a
+    /// mod's blocks by name with what their block entities hold, the stacks and the fluids, and
+    /// nothing of another train.
     #[test]
-    fn a_registered_schedule_condition_looks_into_its_train_s_carriages() {
+    fn registered_schedule_parts_look_into_their_train_s_carriages() {
         use super::super::railway_data::tests::straight;
         use super::super::test_server::{TestServer, isolated_assembly};
         use super::probe_schedules;
         use crate::api::trains::schedule::{
-            CarriedBlock, ConditionContext, Wait, register_condition,
+            CarriedBlock, ConditionContext, Start, StartContext, Wait, register_condition,
+            register_instruction,
         };
         use crate::glue::contraptions::actors;
         use crate::glue::world::{with_test_world, with_world};
@@ -2939,30 +2948,39 @@ mod tests {
             TransactionContext, TransactionError,
         };
         use create_engine::network::Place;
-        use create_engine::schedule::{Condition, Entry, Part, Schedule, State};
+        use create_engine::schedule::{Condition, Entry, Instruction, Part, Schedule, State};
         use std::cell::RefCell;
         type Seen = (Vec<CarriedBlock>, usize, Vec<(String, u32)>, Vec<u32>);
         thread_local! {
             static SEEN: RefCell<Vec<Seen>> = const { RefCell::new(Vec::new()) };
         }
+        macro_rules! look {
+            ($ctx:expr) => {{
+                use crate::glue::names::Named as _;
+                let items = $ctx.items();
+                let named = |s: &crate::platform::ItemStack| {
+                    $ctx.cargo.read(|host| (s.item().name(&*host), s.count()))
+                };
+                let fluids = $ctx.fluids().iter().map(|f| f.amount).collect();
+                let missing = $ctx.blocks("test:missing").len();
+                assert!(crate::glue::world::is_busy());
+                SEEN.with_borrow_mut(|s| {
+                    s.push((
+                        $ctx.blocks("test:cell"),
+                        missing,
+                        items.iter().map(named).collect(),
+                        fluids,
+                    ));
+                });
+            }};
+        }
         fn look(ctx: &ConditionContext<'_>, _: &Compound) -> Wait {
-            use crate::glue::names::Named as _;
-            let items = ctx.items();
-            let named = |s: &crate::platform::ItemStack| {
-                ctx.cargo.read(|host| (s.item().name(&*host), s.count()))
-            };
-            let fluids = ctx.fluids().iter().map(|f| f.amount).collect();
-            let missing = ctx.blocks("test:missing").len();
-            assert!(crate::glue::world::is_busy());
-            SEEN.with_borrow_mut(|s| {
-                s.push((
-                    ctx.blocks("test:cell"),
-                    missing,
-                    items.iter().map(named).collect(),
-                    fluids,
-                ));
-            });
+            look!(ctx);
             Wait::Pending
+        }
+        fn go(ctx: &StartContext<'_>, _: &Compound) -> Start {
+            look!(ctx);
+            Start::Retry
         }
         /// Another mod's items, which it finds through Create.
         struct Linked(ItemResource);
@@ -3008,9 +3026,10 @@ mod tests {
             static LINKED: RefCell<Option<ItemResource>> = const { RefCell::new(None) };
         }
         isolated_assembly(
-            "glue::trains::railway::tests::a_registered_schedule_condition_looks_into_its_train_s_carriages",
+            "glue::trains::railway::tests::registered_schedule_parts_look_into_their_train_s_carriages",
             || {
                 register_condition("look_test:look", look).unwrap();
+                register_instruction("look_test:go", false, go).unwrap();
                 let states = [
                     ("test:cell[lit=false]", 0),
                     ("test:cell[lit=true]", 1),
@@ -3050,7 +3069,16 @@ mod tests {
                         t.train.at_station = Some(station);
                         let look = Condition::Addon(Part::new("look_test:look", Vec::new()));
                         t.schedule = Some(Schedule {
-                            entries: vec![Entry::station("Alpha", vec![vec![look]])],
+                            entries: vec![
+                                Entry::station("Alpha", vec![vec![look]]),
+                                Entry {
+                                    instruction: Instruction::Addon(Part::new(
+                                        "look_test:go",
+                                        Vec::new(),
+                                    )),
+                                    conditions: Vec::new(),
+                                },
+                            ],
                             ..Schedule::default()
                         });
                         t.runtime.state = State::PostTransit;
@@ -3074,32 +3102,45 @@ mod tests {
                     };
                     actors::set_carried_tank(key(id, 1), tank(750));
                     actors::set_carried_tank(key(id + 1, 0), tank(250));
-                    assert_eq!(probe_schedules(&mut s.level(), 0).len(), 1);
-                    let (cells, missing, items, fluids) = SEEN.take().pop().unwrap();
-                    let cell = |carriage, local, state, data| CarriedBlock {
-                        carriage,
-                        local,
-                        state,
-                        data,
+                    let linked = ItemResource::of(&s.stack("minecraft:coal", 1));
+                    let mut ask = |start: bool| {
+                        with_world(|w| {
+                            let r = &mut w.railway.trains[0].runtime;
+                            (r.current, r.state) = match start {
+                                true => (1, State::PreTransit),
+                                false => (0, State::PostTransit),
+                            };
+                        });
+                        assert_eq!(probe_schedules(&mut s.level(), 0).len(), 1);
+                        SEEN.take().pop().unwrap()
                     };
-                    assert_eq!(
-                        cells,
-                        [
-                            cell(0, [0, 2, 0], lit, Some(energy)),
-                            cell(1, [1, 1, 0], dark, None),
-                        ]
-                    );
-                    assert_eq!(missing, 0);
-                    assert_eq!(items, [("minecraft:coal".to_owned(), 3)]);
-                    assert_eq!(fluids, [750], "its own, not another train's");
+                    for start in [false, true] {
+                        let (cells, missing, items, fluids) = ask(start);
+                        let cell = |carriage, local, state, data| CarriedBlock {
+                            carriage,
+                            local,
+                            state,
+                            data,
+                        };
+                        assert_eq!(
+                            cells,
+                            [
+                                cell(0, [0, 2, 0], lit, Some(energy.clone())),
+                                cell(1, [1, 1, 0], dark, None),
+                            ]
+                        );
+                        assert_eq!(missing, 0);
+                        assert_eq!(items, [("minecraft:coal".to_owned(), 3)]);
+                        assert_eq!(fluids, [750], "its own, not another train's");
+                    }
                     // Items a mod keeps itself are asked for with Create's world free to it, though
                     // the condition doesn't see the railway.
-                    LINKED.set(Some(ItemResource::of(&s.stack("minecraft:coal", 1))));
+                    LINKED.set(Some(linked));
                     actors::set_carried_items(key(id, 0), "test:other");
-                    assert_eq!(probe_schedules(&mut s.level(), 0).len(), 1);
-                    let (_, _, items, _) = SEEN.take().pop().unwrap();
                     let coal = |n| ("minecraft:coal".to_owned(), n);
-                    assert_eq!(items, [coal(5), coal(5), coal(3)]);
+                    for start in [false, true] {
+                        assert_eq!(ask(start).2, [coal(5), coal(5), coal(3)]);
+                    }
                     assert!(!crate::glue::world::is_busy());
                 });
             },
