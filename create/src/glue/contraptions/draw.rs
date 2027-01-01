@@ -17,7 +17,7 @@ use crate::platform::{
     BlockEntityDrawContext, BlockEntityOnLoadEvent, BlockEntityPart,
     BlockEntityRenderBoundingBoxEvent, BlockEntityViewDistanceEvent, BlockKey, BlockPart,
     BlockState, ClientHost, Compound, Hand, Host, HostBlockStates, LevelRef, Registrar,
-    RegistrationContext, StateConstraint, Tag, WorldRenderView,
+    RegistrationContext, SceneBlockEntity, StateConstraint, Tag, WorldRenderView,
 };
 use create_engine::Block;
 use create_engine::bearing::Turn;
@@ -29,6 +29,7 @@ use create_engine::elevator::{ColumnKey, Elevator, Seen};
 use create_engine::kinetics::{Axis, Dir};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering};
 
 /// The key in the anchor's block entity data under which its structure is.
@@ -1538,7 +1539,7 @@ fn draws_nothing(b: &Drawn) -> bool {
 }
 
 /// The block entity data of a block drawn by its mod alone ([`Drawn::own_alone`]), under its own
-/// type as [`draw_block_entity`] finds its renderer by (a Create block's rides without); none
+/// type as [`scene_entity`] finds its renderer by (a Create block's rides without); none
 /// where its movement renderer leaves the block entity's out.
 fn own_entity(host: &dyn Host, b: &Drawn) -> Option<Compound> {
     use crate::glue::names::Named as _;
@@ -1700,18 +1701,16 @@ struct Turning {
     phase: f32,
 }
 
-/// A block entity another mod is drawing on a structure: the structure's turn, its place in it, and
-/// whether a part of it is turned ([`carried_spin`]) and the pose it had is to come back.
-#[derive(Clone, Copy)]
+/// A block entity another mod is drawing on a structure, and whether a part of it is turned
+/// ([`carried_spin`]) and the pose it had is to come back.
 struct Carried {
-    under: Option<Turning>,
-    at: [i32; 3],
+    under: Under,
     turned: bool,
 }
 
 thread_local! {
     static TURNING: Cell<Option<Turning>> = const { Cell::new(None) };
-    static CARRIED: Cell<Option<Carried>> = const { Cell::new(None) };
+    static CARRIED: RefCell<Option<Carried>> = const { RefCell::new(None) };
 }
 
 impl Turning {
@@ -1737,7 +1736,7 @@ impl Carried {
         if std::mem::take(&mut self.turned) {
             draw.pop();
         }
-        match self.under {
+        match self.under.turning {
             Some(turning) => turning.spin(draw),
             None => draw.still(),
         }
@@ -1746,13 +1745,20 @@ impl Carried {
 
 /// Whether a structure is having another mod's block entity drawn.
 pub(crate) fn carries() -> bool {
-    CARRIED.get().is_some()
+    CARRIED.with_borrow(Option::is_some)
 }
 
 /// The place in its structure of the block entity being drawn, if one carries it (`BlockEntity
 /// .getBlockPos` in `ClientContraption.readBlockEntity`): the game tells its renderer the anchor's.
 pub(crate) fn carried_at() -> Option<[i32; 3]> {
-    CARRIED.get().map(|carried| carried.at)
+    CARRIED.with_borrow(|carried| Some(carried.as_ref()?.under.at))
+}
+
+/// The block entity being drawn, if a structure carries it, with the state and the data it rides
+/// with (`ClientContraption.readBlockEntity`): the level has the anchor's at the position the game
+/// tells its renderer.
+pub(crate) fn carried_entity() -> Option<Arc<SceneBlockEntity>> {
+    CARRIED.with_borrow(|carried| Some(carried.as_ref()?.under.entity.clone()))
 }
 
 /// What the block entity being drawn draws next is turned to `phase` about `axis` through its
@@ -1763,7 +1769,7 @@ pub(crate) fn carried_spin(
     axis: [f32; 3],
     phase: f32,
 ) -> bool {
-    let Some(mut carried) = CARRIED.get() else {
+    let Some(mut carried) = CARRIED.take() else {
         return false;
     };
     carried.settle(draw);
@@ -1776,7 +1782,7 @@ pub(crate) fn carried_spin(
 
 /// Ends [`carried_spin`]: what is drawn next rides with the structure again. Whether one carries it.
 pub(crate) fn carried_still(draw: &mut dyn BlockEntityDrawContext) -> bool {
-    let Some(mut carried) = CARRIED.get() else {
+    let Some(mut carried) = CARRIED.take() else {
         return false;
     };
     carried.settle(draw);
@@ -1784,28 +1790,41 @@ pub(crate) fn carried_still(draw: &mut dyn BlockEntityDrawContext) -> bool {
     true
 }
 
-/// [`draw_block_entity`] on a structure. The game lends the other mod's renderer this very draw,
+/// Has the block entity of `state` drawn on a structure ([`scene_entity`]). The game lends the other mod's renderer this very draw,
 /// whose `spin` and `still` end the structure's own turn: it goes on after.
 fn carry(draw: &mut dyn BlockEntityDrawContext, at: [f32; 3], state: BlockState, nbt: &Compound) {
-    let under = Under(TURNING.get(), at.map(|v| v.round() as i32));
-    under.play(draw, |draw| draw_block_entity(draw, state, nbt));
-    match under.0 {
+    let Some(entity) = scene_entity(state, nbt) else {
+        return;
+    };
+    let turning = TURNING.get();
+    let under = Under {
+        turning,
+        at: at.map(|v| v.round() as i32),
+        entity: Arc::new(entity),
+    };
+    under.clone().play(draw, |draw| {
+        let _ = draw.block_entity(&under.entity);
+    });
+    match turning {
         Some(turning) => turning.spin(draw),
         None => draw.still(),
     }
 }
 
-/// The structure's turn a block entity another mod draws is under, and its place in the structure.
-/// A recording keeps them, as the game has the block entity drawn only when the recording is played.
-#[derive(Clone, Copy)]
-pub(super) struct Under(Option<Turning>, [i32; 3]);
+/// A block entity another mod draws on a structure: the structure's turn it is under, its place in
+/// the structure and itself. A recording keeps them, as the game has the block entity drawn only
+/// when the recording is played.
+#[derive(Clone)]
+pub(super) struct Under {
+    turning: Option<Turning>,
+    at: [i32; 3],
+    entity: Arc<SceneBlockEntity>,
+}
 
 impl Under {
     /// That of the one a structure is having drawn, if it is.
     pub(super) fn now() -> Option<Under> {
-        CARRIED
-            .get()
-            .map(|carried| Under(carried.under, carried.at))
+        CARRIED.with_borrow(|carried| Some(carried.as_ref()?.under.clone()))
     }
 
     /// Has `call` draw it as one that rides, and takes off a part's turn it leaves.
@@ -1822,12 +1841,11 @@ impl Under {
         }
         let _done = Done;
         CARRIED.set(Some(Carried {
-            under: self.0,
-            at: self.1,
+            under: self,
             turned: false,
         }));
         call(draw);
-        if CARRIED.get().is_some_and(|carried| carried.turned) {
+        if CARRIED.take().is_some_and(|carried| carried.turned) {
             draw.pop();
         }
     }
@@ -1836,19 +1854,16 @@ impl Under {
 /// A carried block entity that is not Create's, drawn by the game's own renderer for its type
 /// from what the structure sent (`SceneBlockEntity`; a chest, a sign's text, a banner's
 /// patterns, another mod's machine).
-fn draw_block_entity(draw: &mut dyn BlockEntityDrawContext, state: BlockState, nbt: &Compound) {
+fn scene_entity(state: BlockState, nbt: &Compound) -> Option<SceneBlockEntity> {
     let Some(Tag::String(id)) = nbt.get(&"id".into()) else {
-        return;
+        return None;
     };
-    let Ok(id) = crate::platform::Identifier::parse(&id.to_string_lossy()) else {
-        return;
-    };
+    let id = crate::platform::Identifier::parse(&id.to_string_lossy()).ok()?;
     let fields = crate::platform::item::containers::ModBlockEntityFields {
         nbt: nbt.clone(),
         ..Default::default()
     };
-    let entity = crate::platform::SceneBlockEntity::new(id, state, fields);
-    let _ = draw.block_entity(&entity);
+    Some(SceneBlockEntity::new(id, state, fields))
 }
 
 /// Whether the block entity draws all of `b`: a sliding door (`Contraption.capture` hides its
@@ -4416,6 +4431,15 @@ mod carried_draw_tests {
         }
     }
 
+    fn rider(state: BlockState, nbt: Compound) -> Arc<SceneBlockEntity> {
+        let id = crate::platform::Identifier::parse("test:kind").unwrap();
+        let fields = crate::platform::item::containers::ModBlockEntityFields {
+            nbt,
+            ..Default::default()
+        };
+        Arc::new(SceneBlockEntity::new(id, state, fields))
+    }
+
     const DOOR: states::tests::Props = &[
         ("facing", &["north", "south", "west", "east"]),
         ("half", &["upper", "lower"]),
@@ -4760,8 +4784,11 @@ mod carried_draw_tests {
 
                     let mut r = Recorder::new(&s, 0, 0, 0.0);
                     CARRIED.set(Some(Carried {
-                        under: Some(turning),
-                        at: [0; 3],
+                        under: Under {
+                            turning: Some(turning),
+                            at: [0; 3],
+                            entity: rider(s.state("test:spinner"), Compound::new()),
+                        },
                         turned: false,
                     }));
                     let y = crate::api::kinetics::Axis::Y;
@@ -5628,9 +5655,14 @@ mod carried_draw_tests {
                     assert_eq!(draws(OWN), 1, "its block entity's renderer alone");
                     let spun = |at: [i32; 3]| {
                         let mut r = Recorder::new(&s, 0, 0, 0.0);
-                        Under(None, at).play(&mut r, |draw| {
+                        let under = Under {
+                            turning: None,
+                            at,
+                            entity: rider(s.state(OWN), Compound::new()),
+                        };
+                        under.play(&mut r, |draw| {
                             ck::spin(draw, [7, 70, 7], Axis::Y, Cog::Small, 32.0);
-                            assert_eq!(Under::now().unwrap().1, at, "a recording's");
+                            assert_eq!(Under::now().unwrap().at, at, "a recording's");
                         });
                         r.finish().lines()
                     };
@@ -5710,12 +5742,100 @@ mod carried_draw_tests {
                     let state = s.state("test:slab");
                     let mut first = Recorder::new(&s, 0, 0, 0.0);
                     carry(&mut first, [0.0; 3], state, &nbt);
-                    draw_block_entity(&mut first, state, &nbt);
+                    first
+                        .block_entity(&scene_entity(state, &nbt).unwrap())
+                        .unwrap();
                     assert!(!carries());
                     let mut again = Recorder::new(&s, 0, 0, 0.0);
                     first.finish().replay(&mut again);
                     assert!(!carries());
                     assert_eq!(again.finish().riders(), [true, false]);
+                });
+            },
+        );
+    }
+
+    /// A renderer is told the position of its structure's anchor, whose block entity holds the whole
+    /// structure: the speed it asks for is its own block's.
+    #[test]
+    fn a_riding_part_reads_its_own_speed_not_the_anchor_s() {
+        use crate::api::kinetics::{Axis, KineticPart, SpeedLevel, client as ck, register_part};
+        use crate::glue::kinetics::{OVER, SPEEDS, THEORY};
+        use crate::platform::__private::{block_entity_type_key, resolve_block_entity_types};
+        isolated_assembly(
+            "glue::contraptions::draw::carried_draw_tests::a_riding_part_reads_its_own_speed_not_the_anchor_s",
+            || {
+                const AT: [i32; 3] = [7, 70, 7];
+                let extra = [
+                    ("test:shaft", 0),
+                    ("create:shaft[axis=x,waterlogged=false]", 0),
+                ];
+                let (mut s, world) = TestServer::with_extra_states(&[], &extra, |r| {
+                    crate::glue::kinetics::register_kinetics(r);
+                    for block in ["create:shaft", "test:shaft"] {
+                        r.block_key(block);
+                    }
+                    let kind = r
+                        .block_entity_type("test:kind")
+                        .blocks(&["test:shaft"])
+                        .build();
+                    register_part(r, "test:shaft", &kind, |query| {
+                        let needs = match query.data.contains_key(&"Fast".into()) {
+                            true => SpeedLevel::Fast,
+                            false => SpeedLevel::None,
+                        };
+                        Some(KineticPart::shaft(Axis::X).with_minimum_speed(needs))
+                    })
+                    .unwrap();
+                });
+                resolve_block_entity_types(["test:kind"], |_| Some(())).unwrap();
+                with_test_world(world, || {
+                    let sent = |speed: f32, over: bool| {
+                        Compound::from([
+                            (
+                                SPEEDS.into(),
+                                Tag::List(vec![Tag::Float(speed.to_bits()); 2]),
+                            ),
+                            (THEORY.into(), Tag::Float(speed.to_bits())),
+                            (OVER.into(), Tag::Byte(over.into())),
+                        ])
+                    };
+                    let kind = block_entity_type_key("test:kind").unwrap();
+                    s.with_entity(
+                        AT,
+                        "create:shaft[axis=x,waterlogged=false]",
+                        kind,
+                        sent(64.0, false),
+                    );
+                    let level = s.level().level;
+                    let read = || {
+                        let east = crate::platform::Direction::East;
+                        (
+                            ck::speed(&s, level, AT),
+                            ck::face_speed(&s, level, AT, east),
+                            ck::theoretical_speed(&s, level, AT),
+                            ck::overstressed(&s, level, AT),
+                            ck::speed_requirement_fulfilled(&s, level, AT),
+                        )
+                    };
+                    let whole = |v: f32, over, enough| {
+                        (Some(v), Some(v), Some(v), Some(over), Some(enough))
+                    };
+                    assert_eq!(read(), whole(64.0, false, true), "the anchor");
+                    crate::glue::sources::stress::flash_for_test(AT);
+                    assert!(ck::flash_color(AT).is_some());
+                    let mut own = sent(16.0, false);
+                    own.insert("Fast".into(), Tag::Byte(1));
+                    let under = Under {
+                        turning: None,
+                        at: [1, 0, 0],
+                        entity: rider(s.state("test:shaft"), own),
+                    };
+                    under.play(&mut Recorder::new(&s, 0, 0, 0.0), |_| {
+                        assert_eq!(read(), whole(16.0, false, false), "the rider");
+                        assert_eq!(ck::flash_color(AT), None, "the anchor's network");
+                    });
+                    assert_eq!(read(), whole(64.0, false, true), "the anchor again");
                 });
             },
         );
@@ -5744,8 +5864,11 @@ mod carried_draw_tests {
                         riding: None,
                     };
                     CARRIED.set(Some(Carried {
-                        under: None,
-                        at: [0; 3],
+                        under: Under {
+                            turning: None,
+                            at: [0; 3],
+                            entity: rider(event.state, nbt.clone()),
+                        },
                         turned: false,
                     }));
                     SHOWN.with_borrow_mut(|_| {

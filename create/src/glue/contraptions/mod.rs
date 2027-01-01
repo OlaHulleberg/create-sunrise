@@ -63,7 +63,7 @@
 //! a belt moves whole, `moveBelt`), filter slots' items, a chute's stack, an arm at rest,
 //! copycats' materials, placards' items, brackets. The game's and other mods' block entities
 //! (a chest, a sign's text, a banner's patterns, another mod's machine) are drawn by their own
-//! renderers (`draw::draw_block_entity`). Blocks whose movement draws them
+//! renderers (`draw::scene_entity`). Blocks whose movement draws them
 //! (`disableBlockEntityRendering`:
 //! deployers, whose held item Create does not draw riding either, drills, saws, harvesters,
 //! rollers, interfaces, burners) are left to it. A part a riding block entity turns stands at its

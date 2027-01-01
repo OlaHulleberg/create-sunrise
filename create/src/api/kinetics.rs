@@ -674,20 +674,25 @@ pub fn synced_keys(data: &Compound) -> Compound {
 
 /// Reads from the block entity's data on a client, as Create's own renderers and goggles do, and
 /// drawing in step with Create's parts. They answer for Create's blocks and for blocks registered
-/// with [`register_part`].
+/// with [`register_part`]. Called from a renderer while a moving structure carries its block, the
+/// readers answer for that block as it rides, whatever position they are given: the game tells the
+/// renderer the position of the structure's anchor.
 pub mod client {
     use super::{Axis, Cog, dir, engine_axis};
     use crate::glue::kinetics::{axis_vector, client_speeds, source_face, theory_of};
-    use crate::platform::{BlockEntityDrawContext, ClientHost, Compound, Direction, LevelRef};
+    use crate::platform::{
+        BlockEntityDrawContext, BlockState, ClientHost, Compound, Direction, LevelRef,
+    };
     use create_engine::Block;
     use create_engine::kinetics::Part;
     use create_engine::parts::{Settings, StateInfo, parts};
+    use std::borrow::Cow;
 
     /// `KineticBlockEntity.getSpeed` on a client: the speed in RPM the block at `pos` was last
     /// sent, 0 while the game's tick rate is frozen. `None` for a position without a kinetic
     /// block, or one whose block entity has sent nothing yet.
     pub fn speed(host: &dyn ClientHost, level: LevelRef, pos: [i32; 3]) -> Option<f32> {
-        synced(host, level, pos).map(|(_, _, data)| client_speeds(host, &data)[0])
+        synced(host, level, pos, |block| client_speeds(host, block.data)[0])
     }
 
     /// The server's [`face_speed`](super::face_speed) on a client: [`speed`] with the block's
@@ -700,8 +705,15 @@ pub mod client {
         pos: [i32; 3],
         face: Direction,
     ) -> Option<f32> {
-        let (block, part, data) = synced(host, level, pos)?;
-        on_face(block, part, &data, client_speeds(host, &data), dir(face))
+        synced(host, level, pos, |b| {
+            on_face(
+                b.block,
+                b.part,
+                b.data,
+                client_speeds(host, b.data),
+                dir(face),
+            )
+        })?
     }
 
     /// `speeds` (`[entity, sequencer output]`) on `face` of `block` (`None` for another mod's
@@ -730,7 +742,7 @@ pub mod client {
     /// `KineticBlockEntity.getTheoreticalSpeed` on a client, as the goggles show it. `None` as
     /// for [`speed`].
     pub fn theoretical_speed(host: &dyn ClientHost, level: LevelRef, pos: [i32; 3]) -> Option<f32> {
-        synced(host, level, pos).map(|(_, _, data)| theory_of(&data).0)
+        synced(host, level, pos, |block| theory_of(block.data).0)
     }
 
     /// The server's [`speed_requirement_fulfilled`](super::speed_requirement_fulfilled) on a
@@ -741,17 +753,19 @@ pub mod client {
         level: LevelRef,
         pos: [i32; 3],
     ) -> Option<bool> {
-        let (block, _, data) = synced(host, level, pos)?;
-        let turning = client_speeds(host, &data)[0];
-        let rules = crate::glue::config::told();
-        let needed = crate::glue::addon_parts::minimum_speed(host, level, pos, block, &rules);
-        Some(turning.abs() >= needed.unwrap_or(0.0))
+        synced(host, level, pos, |b| {
+            let turning = client_speeds(host, b.data)[0];
+            let rules = crate::glue::config::told();
+            let part = || crate::glue::addon_parts::part_of(host, b.state, b.data);
+            let needed = crate::glue::addon_parts::minimum_speed_of(b.block, &rules, part);
+            turning.abs() >= needed.unwrap_or(0.0)
+        })
     }
 
     /// `KineticBlockEntity.isOverStressed` on a client, as the goggles show it. `None` as for
     /// [`speed`].
     pub fn overstressed(host: &dyn ClientHost, level: LevelRef, pos: [i32; 3]) -> Option<bool> {
-        synced(host, level, pos).map(|(_, _, data)| theory_of(&data).1)
+        synced(host, level, pos, |block| theory_of(block.data).1)
     }
 
     /// `KineticBlockEntityVisual.rotationOffset`: the angle in degrees a part about `axis` at
@@ -816,40 +830,77 @@ pub mod client {
     /// after the network of the block at `pos` turns overstressed (red) or recovers (green),
     /// the colour Create tints its turning parts with, fading back to white. `None` while it
     /// isn't flashing. Create puffs the smoke or cloud itself. A block that tints its parts
-    /// with it draws them again each frame while it is `Some`, rather than keeping the draw.
+    /// with it draws them again each frame while it is `Some`, rather than keeping the draw. `None`
+    /// for a block a moving structure carries, which is in no network.
     pub fn flash_color(pos: [i32; 3]) -> Option<u32> {
+        if crate::glue::contraptions::draw::carries() {
+            return None;
+        }
         crate::glue::sources::stress::flash_color(pos)
     }
 
-    /// The part at `pos` and what its block entity last sent, if the block there is one of
-    /// Create's kinetic blocks or a registered one whose part function gives a part for its
-    /// state and that data.
-    fn synced(
+    /// A kinetic block, and what its block entity last sent.
+    struct Synced<'a> {
+        state: BlockState,
+        /// Create's, `None` for a registered one.
+        block: Option<Block>,
+        part: Part,
+        data: &'a Compound,
+    }
+
+    /// `read` of the block at `pos`, or of the one drawn now if a structure carries it, if it is
+    /// one of Create's kinetic blocks or a registered one whose part function gives a part for its
+    /// state and its data.
+    fn synced<R>(
         host: &dyn ClientHost,
         level: LevelRef,
         pos: [i32; 3],
-    ) -> Option<(Option<Block>, Part, Compound)> {
+        read: impl FnOnce(Synced<'_>) -> R,
+    ) -> Option<R> {
+        if let Some(rider) = crate::glue::contraptions::draw::carried_entity() {
+            return synced_of(
+                host,
+                rider.state,
+                || Some(Cow::Borrowed(&rider.fields.nbt)),
+                read,
+            );
+        }
         let state = level.block_state(host, pos)?;
-        let data = || host.block_entity(level, pos)?.data(host);
-        match crate::glue::client_state(host, state) {
+        let data = || Some(Cow::Owned(host.block_entity(level, pos)?.data(host)?));
+        synced_of(host, state, data, read)
+    }
+
+    fn synced_of<'a, R>(
+        host: &dyn ClientHost,
+        state: BlockState,
+        data: impl FnOnce() -> Option<Cow<'a, Compound>>,
+        read: impl FnOnce(Synced<'_>) -> R,
+    ) -> Option<R> {
+        let (block, part, data) = match crate::glue::client_state(host, state) {
             Some((block, info)) => {
                 let (part, data) = kinetic_data(block, &info, data)?;
-                Some((Some(block), part, data))
+                (Some(block), part, data)
             }
             None => {
                 let data = data()?;
                 let part = crate::glue::addon_parts::client_part_of(host, state, &data)?;
-                Some((None, part, data))
+                (None, part, data)
             }
-        }
+        };
+        Some(read(Synced {
+            state,
+            block,
+            part,
+            data: &data,
+        }))
     }
 
     /// The part of a state of `block` and `data()`, `None` for a state without a kinetic part.
-    pub(super) fn kinetic_data(
+    pub(super) fn kinetic_data<D>(
         block: Block,
         info: &StateInfo,
-        data: impl FnOnce() -> Option<Compound>,
-    ) -> Option<(Part, Compound)> {
+        data: impl FnOnce() -> Option<D>,
+    ) -> Option<(Part, D)> {
         let part = parts(block, info, &Settings::default())?;
         Some((part, data()?))
     }
@@ -1899,7 +1950,7 @@ mod tests {
     fn a_client_reads_nothing_off_a_kinetic_block_or_before_its_data() {
         let shaft = state(&[("axis", "x")]);
         assert_eq!(
-            client::kinetic_data(Block::Shaft, &shaft, || None),
+            client::kinetic_data(Block::Shaft, &shaft, || None::<Compound>),
             None,
             "nothing sent yet"
         );

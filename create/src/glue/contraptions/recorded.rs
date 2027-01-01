@@ -234,7 +234,7 @@ impl Recording {
                     (entity, None) => {
                         let _ = draw.block_entity(entity);
                     }
-                    (entity, Some(under)) => under.play(draw, |draw| {
+                    (entity, Some(under)) => under.clone().play(draw, |draw| {
                         let _ = draw.block_entity(entity);
                     }),
                 },
