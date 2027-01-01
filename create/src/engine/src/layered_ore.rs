@@ -298,7 +298,11 @@ mod tests {
     impl Random for Lcg {
         fn next_int(&mut self, bound: i32) -> i32 {
             assert!(bound > 0);
-            (self.bits(31) % bound as u64) as i32
+            let (bits, bound) = (self.bits(31), bound as u64);
+            if bound.is_power_of_two() {
+                return ((bound * bits) >> 31) as i32;
+            }
+            (bits % bound) as i32
         }
         fn next_float(&mut self) -> f32 {
             self.bits(24) as f32 / (1 << 24) as f32
@@ -390,6 +394,28 @@ mod tests {
         // The whole ball has 17,077 blocks; the layers' edges take from half to all of it.
         let mean = amounts.iter().sum::<usize>() / amounts.len();
         assert!((6_000..12_000).contains(&mean), "{mean}");
+    }
+
+    /// What `LayeredOreFeature.place` lays with Java's own `Random`, `Mth` and `SimplexNoise`: how
+    /// much of each stone, and which way the scoria lies. (With other seeds a block or two at an
+    /// edge can differ by rounding.)
+    #[test]
+    fn a_deposit_is_the_one_java_lays() {
+        let java = [
+            (1, [4692, 2854, 1472, 399], [-658, 3977, 41]),
+            (2, [3170, 4262, 1871, 460], [1089, -3945, -1397]),
+        ];
+        let origin = [100, 40, -7];
+        for (seed, stones, lies) in java {
+            let rock = rock(origin, 1000, seed ^ 0x5_DEEC_E66D, &scoria());
+            let of = |c: char| rock.set.values().filter(|b| **b == c).count();
+            assert_eq!(['s', 't', 'a', 'd'].map(of), stones, "seed {seed}");
+            let mut sum = [0; 3];
+            for (pos, _) in rock.set.iter().filter(|(_, b)| **b == 's') {
+                sum = std::array::from_fn(|i| sum[i] + pos[i] - origin[i]);
+            }
+            assert_eq!(sum, lies, "seed {seed}");
+        }
     }
 
     #[test]

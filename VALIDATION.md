@@ -33,7 +33,7 @@ in creative, playing in survival with 20 health and no effects. Particles are th
 | The first bucket into a tank (creative, as in Create) | nothing | a splash |
 
 The warnings at every start: the one on a missing renderer, for seats and for what stands under a moving structure, is gone. The one on the tag
-`c:teleporting_not_supported`, which named entities the port has no such kinds of, so that the game dropped all of it, is now one line that says the port's file
+`c:teleporting_not_supported`, whose entities of Create's the game takes into no tag, so that it dropped all of it (`API_GAPS.md`), is now one line that says the port's file
 replaces Create's. Two stay. `c:tea` is read once before the port's tea exists: a temporary log line showed it with `create:flowing_tea` and `create:tea`
 as the server's data was loaded and 100 ticks later. The line on the jar's `worldgen/configured_feature` is about Create's own files in the older game's form; the
 port's have the new one.
@@ -41,7 +41,12 @@ port's have the new one.
 Held by tests only: the chain heard as a frogport hangs a package on it, a bucket's pitch by how full the tank is, which falls of a package are heard. A package dropped 9 blocks onto smooth stone
 landed with one thud and the stone's own sound, and one dropped 2 blocks with none, by a temporary log line in both modes. Experience nuggets were used in both modes; their new sound wasn't recorded.
 
-Not played: these pulses on a structure that lands, the sounds by ear, other mods' ores beside Create's.
+Played again in review: 300 deposits for each dimension against Create's own maths run on the game's noise, the same amounts of each stone; 1,296 chunks of the Overworld
+and 1,623 of the Nether compared block by block with main, only natural ground replaced; 1,024 chunks made in the same time as on main, three times each; `disableWorldGen` in new chunks of
+both dimensions; a world of main opened and continued. Pulses on a platform that lands went off, and 240 on as the world was closed were off after it was opened (240 on main). New
+chunks have zinc in other spots than main for the same seed, as much of it. 50 crushing wheels, 100 nozzles and 200 falling packages cost what they do on main.
+
+Not played: the sounds by ear, comparators, an item hatch through a reload, other mods' ores beside Create's.
 
 ## Four finds for addons (branch `fix/addon-finds-1`, #1629, #1543, #1369, #1266), in game on Dev `814d486`
 
