@@ -114,7 +114,7 @@ pub(super) fn read_file(host: &dyn ServerHost, file: &str) -> Option<io::Result<
 }
 
 /// The most a file of Create for Java's may hold.
-const MOST_OF_JAVAS: usize = 1 << 26;
+const MOST_OF_JAVAS: usize = 1 << 27;
 
 /// What Create for Java saved for the world as `name` (`SavedData`): in the world's `data`, or in
 /// the overworld's folder of a world this game made.
@@ -138,10 +138,23 @@ fn javas(host: &dyn ServerHost, name: &str) -> Option<PathBuf> {
         .find(|file| file.is_file())
 }
 
+const RAILWAY: &str = "create_tracks";
+
+/// Whether the world has a railway file of Create for Java.
+pub(super) fn has_javas_railway(host: &dyn ServerHost) -> bool {
+    javas(host, RAILWAY).is_some()
+}
+
+/// What a file of Java's holds, unpacked, and the railway in it.
+type Read = (Vec<u8>, Railway);
+
 /// The railway of Create for Java the world has a file of, and that file.
-pub(super) fn javas_railway(host: &dyn ServerHost) -> Option<(PathBuf, io::Result<Railway>)> {
-    let file = javas(host, "create_tracks")?;
-    let railway = unpacked(&file).and_then(|raw| java_railway::read(&raw).map_err(invalid));
+pub(super) fn javas_railway(host: &dyn ServerHost) -> Option<(PathBuf, io::Result<Read>)> {
+    let file = javas(host, RAILWAY)?;
+    let railway = unpacked(&file).and_then(|raw| {
+        let railway = java_railway::read(&raw).map_err(invalid)?;
+        Ok((raw, railway))
+    });
     Some((file, railway))
 }
 

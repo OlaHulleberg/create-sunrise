@@ -3,6 +3,7 @@
 
 use super::geometry::{distance, length, sub, unit};
 use super::railway::Railway;
+use super::train::Train;
 use crate::bezier::Vec3;
 
 /// What a player did themselves of `went`, the move their client told of: a client pushes its player out
@@ -64,6 +65,54 @@ fn intersect_sphere(origin: Vec3, d: Vec3, centre: Vec3, radius: f64) -> Option<
     }
     let t = -along + delta.sqrt();
     Some(std::array::from_fn(|i| origin[i] + d[i] * t))
+}
+
+/// From one of a train's wheels to the next, in a level.
+type Stretch = (usize, Vec3, Vec3);
+
+fn stretches(train: &Train, g: &crate::graph::Graph) -> Vec<Stretch> {
+    let wheels = if train.bound {
+        train.points.len()
+    } else {
+        train.placed.len()
+    };
+    let wheels: Vec<_> = (0..wheels).map(|i| train.wheel(g, i)).collect();
+    let to_next = |(i, a): (usize, &super::train::Wheel)| {
+        let b = wheels.get(i + 1).filter(|b| b.dim == a.dim).unwrap_or(a);
+        (a.dim, a.at, b.at)
+    };
+    wheels.iter().enumerate().map(to_next).collect()
+}
+
+/// The square of the least distance between two stretches.
+fn apart_squared([a, a2]: [Vec3; 2], [b, b2]: [Vec3; 2]) -> f64 {
+    let dot = |u: Vec3, v: Vec3| u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+    let (u, v, w) = (sub(a2, a), sub(b2, b), sub(a, b));
+    let (uu, uv, vv, uw, vw) = (dot(u, u), dot(u, v), dot(v, v), dot(u, w), dot(v, w));
+    let across = uu * vv - uv * uv;
+    let at = |s: f64, t: f64| {
+        let d: Vec3 = std::array::from_fn(|i| w[i] + u[i] * s - v[i] * t);
+        dot(d, d)
+    };
+    let share = |a: f64, b: f64| {
+        if b > 0.0 {
+            (a / b).clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    };
+    let mut least = f64::MAX;
+    if across > 1.0e-9 {
+        let (s, t) = ((uv * vw - vv * uw) / across, (uu * vw - uv * uw) / across);
+        if (0.0..=1.0).contains(&s) && (0.0..=1.0).contains(&t) {
+            least = at(s, t);
+        }
+    }
+    for s in [0.0, 1.0] {
+        least = least.min(at(s, share(vw + uv * s, vv)));
+        least = least.min(at(share(uv * s - uw, uu), s));
+    }
+    least
 }
 
 /// `Train.findCollidingTrain`'s test of one stretch of another train (`start2` to `end2`)
@@ -146,6 +195,24 @@ impl Railway {
         None
     }
 
+    /// Whether another train stands within `near` blocks of where `train` would, or one under way
+    /// within `moving`: a train that only now comes onto the track is put nowhere near one.
+    pub fn another_near(&self, train: &Train, near: f64, moving: f64) -> bool {
+        let g = &self.net.graph;
+        let own = stretches(train, g);
+        self.trains.iter().any(|t| {
+            let near = match t.train.running_speed() {
+                0.0 => near,
+                _ => moving,
+            };
+            let theirs = stretches(&t.train, g);
+            let meets = |a: &Stretch, b: &Stretch| {
+                a.0 == b.0 && apart_squared([a.1, a.2], [b.1, b.2]) < near * near
+            };
+            own.iter().any(|a| theirs.iter().any(|b| meets(a, b)))
+        })
+    }
+
     /// `Train.collideWithOtherTrains` for each moving train on the track: the stretch of its
     /// carriage at the front of its run (its leading wheel to its trailing one, or the other
     /// way running backwards) against every other train's carriages and the gaps between them;
@@ -226,6 +293,38 @@ mod tests {
         // The entity's own motion and the difference are in it: (0, .5, 0) + (0, .5, 2) + (0, -.5, .5).
         let moving = super::run_over_motion([0.0, 0.5, 0.0], [0.0, 0.0, 0.5], 0.5);
         assert_eq!(moving, [0.0, 0.5, 2.5]);
+    }
+
+    #[test]
+    fn stretches_are_as_far_apart_as_their_nearest_points() {
+        let apart = |a, b| super::apart_squared(a, b).sqrt();
+        let line = [[0.0; 3], [10.0, 0.0, 0.0]];
+        let over = [[5.0, 3.0, -5.0], [5.0, 3.0, 5.0]];
+        assert_eq!(apart(line, over), 3.0);
+        assert_eq!(apart(line, [[4.0, 0.0, 2.0], [20.0, 0.0, 2.0]]), 2.0);
+        assert_eq!(apart(line, [[13.0, 0.0, 4.0], [20.0, 0.0, 4.0]]), 5.0);
+        assert_eq!(apart(line, [[-3.0, 4.0, 0.0]; 2]), 5.0);
+        assert_eq!(apart([[1.0; 3]; 2], [[1.0; 3]; 2]), 0.0);
+    }
+
+    #[test]
+    fn a_train_that_comes_is_kept_off_others_and_far_from_moving_ones() {
+        let mut r = straight(60);
+        r.ensure([(0, &Curves::default())].into_iter());
+        let i = assemble(&mut r, &[[40, 64, 0], [33, 64, 0]], [1.0, 0.0, 0.0]);
+        let on = |r: &crate::trains::Railway, x: i32| {
+            let at = Place {
+                dim: 0,
+                pos: [x, 64, 0],
+            };
+            Train::on_bogeys(&r.net, &[at], [1.0, 0.0, 0.0]).unwrap()
+        };
+        for (x, near) in [(36, true), (41, true), (44, false), (28, false)] {
+            assert_eq!(r.another_near(&on(&r, x), 0.75, 32.0), near, "{x}");
+        }
+        r.trains[i].train.speed = 0.2;
+        assert!(r.another_near(&on(&r, 28), 0.75, 32.0));
+        assert!(!r.another_near(&on(&r, 4), 0.75, 20.0));
     }
 
     #[test]

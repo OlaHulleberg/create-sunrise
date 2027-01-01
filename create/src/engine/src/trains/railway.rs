@@ -48,6 +48,8 @@ pub struct Railway {
     pub awaited: HashMap<Place, AwaitedStation>,
     /// The parts of Create for Java's railway file that were read, by name.
     pub javas_read: BTreeSet<String>,
+    /// The trains of that file that came already, by id; none where this world has no such file.
+    pub javas_trains: Option<BTreeSet<u128>>,
     pub signals: HashMap<Place, SignalBlock>,
     /// What each station, signal and track observer picked with its item
     /// (`TrackTargetingBehaviour`), as its block entity keeps it; one with none binds to the
@@ -119,6 +121,8 @@ pub struct Railway {
     pub(super) passed: HashMap<Place, super::points::Passed>,
     pub(super) observers_active: bool,
     pub(super) dirty: bool,
+    /// How often the graph was built.
+    pub builds: u64,
     pub(super) signals_dirty: bool,
     /// The stations whose train was present as of `present_changes` last asked.
     pub(super) present_seen: std::collections::HashSet<Place>,
@@ -417,6 +421,7 @@ impl Railway {
         self.net.bind_points(&self.tracks, &points, &self.targets);
         self.hold_points();
         self.dirty = false;
+        self.builds += 1;
         self.signals_dirty = true;
         for (dim, c) in curves {
             if self.curves_seen.len() <= dim {
