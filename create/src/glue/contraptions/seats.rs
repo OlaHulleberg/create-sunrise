@@ -59,7 +59,24 @@ thread_local! {
 
 pub struct Seats;
 
+/// Draws nothing (`SeatEntity.Render`).
+pub struct Unseen;
+
+impl crate::platform::EntityRenderer for Unseen {
+    fn submit(
+        &self,
+        _entity: &crate::platform::EntityRenderState,
+        _draw: &mut dyn crate::platform::BlockEntityDrawContext,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+}
+
 impl Subsystem for Seats {
+    fn entity_renderers(&self, renderers: &mut dyn crate::platform::EntityRenderers) {
+        renderers.register(ENTITY_TYPE.to_owned(), std::sync::Arc::new(Unseen));
+    }
+
     fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
         if let Err(e) = r.declare_general_entity(
             "seat",

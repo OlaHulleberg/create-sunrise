@@ -9,6 +9,40 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## What machines do each tick, and the warnings at startup (branch `fix/machine-ticks-1`, #906, #851), in game on Dev `814d486`
+
+Main (`aa621811`) and the branch by the same scripts, in a single player world and on a dedicated server with a joined client, with the same results in both; building
+in creative, playing in survival with 20 health and no effects. Particles are the client's own count of each kind, the most at once.
+
+| | Main | Branch |
+| --- | --- | --- |
+| Create's stones in 144 new chunks, Overworld (single player, with a new seed each time; server, with one seed) | 0, 0 | 24,360 blocks of five stones; 9,515 of two |
+| The same in the Nether | 0, 0 | 14,518 and 23,376 scoria and scorchia |
+| Zinc ore in the same Overworld chunks | 8,476 and 10,346 | 10,159 and 10,295 |
+| The Nether's new chunks with `disableWorldGen` on (server) | not run | none of the stones |
+| A placard, a desk bell and an item hatch on, the world closed and opened again | all three stay on; the placard takes no click any more | all three go off, the placard works |
+| A placard given its item | no particles | 10 red dust |
+| A peculiar bell hung over soul fire | turns haunted, no flames | turns haunted, 16 to 24 soul flames, and souls |
+| A haunted bell put down | nothing | souls |
+| Six blocks of experience | nothing | sparkle |
+| Two crushing wheels turning | no crits | crits |
+| A sticker that grabs a block | nothing | 40 crumbs of slime |
+| A slime ball on a chassis | nothing | one speck |
+| A blaze caught with an empty burner | no flames | 40 flames |
+| A nozzle on a fan at 256 rpm, -256 and 32 | no puffs | puffs, fewer at 32 |
+| The first bucket into a tank (creative, as in Create) | nothing | a splash |
+
+The warnings at every start: the one on a missing renderer, for seats and for what stands under a moving structure, is gone. The one on the tag
+`c:teleporting_not_supported`, which named entities the port has no such kinds of, so that the game dropped all of it, is now one line that says the port's file
+replaces Create's. Two stay. `c:tea` is read once before the port's tea exists: a temporary log line showed it with `create:flowing_tea` and `create:tea`
+as the server's data was loaded and 100 ticks later. The line on the jar's `worldgen/configured_feature` is about Create's own files in the older game's form; the
+port's have the new one.
+
+Held by tests only: the chain heard as a frogport hangs a package on it, a bucket's pitch by how full the tank is, which falls of a package are heard. A package dropped 9 blocks onto smooth stone
+landed with one thud and the stone's own sound, and one dropped 2 blocks with none, by a temporary log line in both modes. Experience nuggets were used in both modes; their new sound wasn't recorded.
+
+Not played: these pulses on a structure that lands, the sounds by ear, other mods' ores beside Create's.
+
 ## Four finds for addons (branch `fix/addon-finds-1`, #1629, #1543, #1369, #1266), in game on Dev `814d486`
 
 Main and the branch by the same scripts with the same probe addon, in a single player world and on a dedicated server with a joined client; building in creative,

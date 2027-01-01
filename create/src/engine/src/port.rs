@@ -163,6 +163,12 @@ impl<P> Port<P> {
         self.progress
     }
 
+    /// Whether the tongue reaches the chain with its package this tick (`FrogportBlockEntity.tick`
+    /// on a client: a deposit's progress passes 0.2): the chain is heard.
+    pub fn rattles(&self) -> bool {
+        self.animating && self.deposit && (self.progress - 0.2).abs() < 0.05
+    }
+
     /// One tick of the animation (`FrogportBlockEntity.tick`, the server's part).
     pub fn tick(&mut self) -> PortStep<P> {
         if !self.animating {
@@ -724,13 +730,18 @@ mod tests {
         let mut p = Port::<u32>::new(true);
         p.start(parcel("a"), true);
         let mut sent_at = None;
+        let mut heard = Vec::new();
         for t in 1..=10 {
             match p.tick() {
                 PortStep::Send(_) => sent_at = Some(t),
                 PortStep::Done => assert_eq!(t, 10),
                 _ => {}
             }
+            if p.rattles() {
+                heard.push(t);
+            }
         }
+        assert_eq!(heard, [2], "the chain is heard once");
         // 0.1 a tick: past 0.5 on the sixth.
         assert_eq!(sent_at, Some(6));
         assert!(!p.is_animating());

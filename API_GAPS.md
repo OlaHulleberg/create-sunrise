@@ -561,6 +561,12 @@ API, and remove it once the API has it and the port uses it.
 
 ## Blocks and world
 
+- **A list in a feature's settings**: `register_feature_type` takes numbers, texts and flags (`DatapackFieldKind`), and Create's
+  `layer_patterns` is a list of lists of blocks and tags. The port's own features carry it as JSON in a text, so its striated stones
+  are laid as Create's are, but a data pack's `create:layered_ore` feature written for Create for Java isn't read
+  ([`LayeredOreConfiguration.java`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/infrastructure/worldgen/LayeredOreConfiguration.java)).
+  Not asked yet.
+
 - **Looking into the source in `inventory_move_item`**: while a hopper asks, `BlockEntityRef::item_slot` of the container it
   takes from answers `Unavailable`, and the event names only the item's id, not its components. The port reads stacks of
   Create for Java as a hopper takes them, so it holds the first such move back and reads the container at the level's next
@@ -638,6 +644,9 @@ API, and remove it once the API has it and the port uses it.
   there until it is next saved. Create returns no block entity for it
   ([`BlazeBurnerBlock.java:114`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/processing/burner/BlazeBurnerBlock.java#L114)),
   so the command answers that it is not a block entity. sunrise-org/sunrise#8322.
+- **Moving structures in entity type tags**: Create's `c:teleporting_not_supported` names its four contraption entities. The port's
+  structures are of no such kinds, so its copy of the tag marks them as optional and holds none: another mod that asks the tag
+  before it teleports something isn't told. Not asked yet.
 - **Tags of recipe serializers**: `registry_tag("minecraft:recipe_serializer", ..)` answers `Unavailable`, on Dev `814d486`.
   `create:automation_ignore` is such a tag, so the port reads the data packs' tag files itself (`resource_stack`) and
   tells clients (`glue/processing/automation.rs`). To ask for: that registry among those `registry_tag` serves, on both

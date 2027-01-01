@@ -343,60 +343,21 @@ fn convert_enchantment_loot(doc: &mut Value) {
     }
 }
 
-/// Create's configured features of its own feature types (`create:layered_ore`, the striated
-/// stone layers): Horizon has no such feature, so they, the placed features using them and the
-/// biome modifiers adding only those are left out. Their ids, as `create:<name>`.
-fn unplaced_features(files: &BTreeMap<String, Vec<u8>>) -> Vec<String> {
-    files
-        .iter()
-        .filter_map(|(path, bytes)| {
-            let name = path
-                .strip_prefix("data/create/worldgen/configured_feature/")?
-                .strip_suffix(".json")?;
-            let doc: Value = serde_json::from_slice(bytes).ok()?;
-            let kind = doc["type"].as_str()?;
-            (!kind.starts_with("minecraft:")).then(|| format!("create:{name}"))
-        })
-        .collect()
-}
-
-/// A worldgen or biome modifier file as Horizon reads it, or false to leave it out: configured
-/// and placed features of `unplaced` and modifiers adding only those go.
-fn convert_worldgen(path: &str, doc: &mut Value, unplaced: &[String]) -> bool {
-    let unplaced = |id: &str| unplaced.iter().any(|u| u == id);
-    let name = path
-        .rsplit('/')
-        .next()
-        .and_then(|n| n.strip_suffix(".json"))
-        .map(|n| format!("create:{n}"))
-        .unwrap_or_default();
-    if path.contains("/configured_feature/") {
-        if unplaced(&name) {
-            return false;
-        }
-        // 26.3 keeps a feature's configuration beside its type, not under `config`, and writes
-        // block states as `{"id", "properties"}` (a bare id without properties).
-        if let Some(Value::Object(config)) = doc.as_object_mut().and_then(|o| o.remove("config"))
-            && let Some(o) = doc.as_object_mut()
-        {
-            o.extend(config);
-        }
-        convert_states(doc);
-        return true;
-    }
-    if path.contains("/placed_feature/") {
-        if doc["feature"].as_str().is_some_and(unplaced) {
-            return false;
-        }
-        return true;
-    }
-    // A biome modifier: its placed features are named as the configured ones are.
-    let features: Vec<&str> = match &doc["features"] {
-        Value::String(s) => vec![s.as_str()],
-        Value::Array(a) => a.iter().filter_map(Value::as_str).collect(),
-        _ => Vec::new(),
+/// A configured feature as 26.3 reads it. Its configuration is beside its type, not under
+/// `config`, and its block states are `{"id", "properties"}`, or a bare id without properties. A
+/// mod's feature takes no lists, so `create:layered_ore` (`glue::layered_ore`) has its patterns
+/// as JSON in a text.
+fn convert_feature(doc: &mut Value) {
+    convert_states(doc);
+    let Some(o) = doc.as_object_mut() else {
+        return;
     };
-    !features.iter().all(|f| unplaced(f))
+    if let Some(Value::Object(config)) = o.remove("config") {
+        o.extend(config);
+    }
+    if let Some(patterns) = o.get_mut("layer_patterns") {
+        *patterns = Value::String(patterns.to_string());
+    }
 }
 
 /// 1.21.1's block states (`{"Name", "Properties"}`) as 26.3's codec reads them, everywhere inside.
@@ -416,6 +377,21 @@ fn convert_states(v: &mut Value) {
         _ => {}
     }
 }
+
+const TELEPORTING: &str = "data/c/tags/entity_type/teleporting_not_supported.json";
+
+/// Create's moving structures in `c:teleporting_not_supported`, each only if it is there: the game
+/// takes no mod's entity into an entity tag, and one it can't find leaves the whole tag empty,
+/// what other mods put in it too.
+fn not_teleported(files: &BTreeMap<String, Vec<u8>>) -> Option<Value> {
+    let doc: Value = serde_json::from_slice(files.get(TELEPORTING)?).ok()?;
+    let names = doc["values"].as_array()?.iter();
+    let values: Vec<Value> = names
+        .map(|id| json!({ "id": id, "required": false }))
+        .collect();
+    Some(json!({ "replace": true, "values": values }))
+}
+
 /// The data 26.3 reads, outside loadable Create data that needs an omission overlay.
 fn kept(path: &str) -> bool {
     path.ends_with(".json")
@@ -502,6 +478,8 @@ fn left_out(path: &str, bytes: &[u8]) -> Option<Value> {
     if !path.starts_with("data/create/")
         || path.contains("/tags/")
         || path.starts_with("data/create/damage_type/")
+        // The game no longer reads the folder (`worldgen/feature` has them).
+        || path.starts_with("data/create/worldgen/configured_feature/")
     {
         return None;
     }
@@ -509,15 +487,6 @@ fn left_out(path: &str, bytes: &[u8]) -> Option<Value> {
         let doc: Value = serde_json::from_slice(bytes).ok()?;
         let keys: Vec<&String> = doc["values"].as_object()?.keys().collect();
         return Some(json!({ "remove": keys }));
-    }
-    // World generation reads every layer's placed features and biome modifiers, load conditions
-    // or not, so the jar's modifiers still add these to biomes: a placed feature that runs no
-    // times stands in for each.
-    if path.starts_with("data/create/worldgen/placed_feature/") {
-        return Some(json!({
-            "feature": "minecraft:ore_dirt",
-            "placement": [{ "type": "minecraft:count", "count": 0 }]
-        }));
     }
     Some(json!({ "neoforge:conditions": [
         { "type": "neoforge:mod_loaded", "modid": NO_MOD }
@@ -676,7 +645,6 @@ fn owned(path: &str) -> bool {
 }
 
 fn data_overlays(files: &BTreeMap<String, Vec<u8>>) -> Result<BTreeMap<String, Vec<u8>>, String> {
-    let unplaced = unplaced_features(files);
     let mut out = BTreeMap::new();
     for (path, bytes) in files {
         if !owned(path) || !kept(path) || path.contains("/tags/") {
@@ -688,12 +656,8 @@ fn data_overlays(files: &BTreeMap<String, Vec<u8>>) -> Result<BTreeMap<String, V
                 continue;
             };
             doc = converted;
-        } else if path.starts_with("data/create/worldgen/")
-            || path.starts_with("data/create/neoforge/biome_modifier/")
-        {
-            if !convert_worldgen(path, &mut doc, &unplaced) {
-                continue;
-            }
+        } else if path.starts_with("data/create/worldgen/configured_feature/") {
+            convert_feature(&mut doc);
         } else if path.starts_with("data/create/loot_table/") {
             convert_loot(&mut doc).map_err(|e| format!("{path}: {e}"))?;
             let block = path
@@ -720,6 +684,9 @@ fn data_overlays(files: &BTreeMap<String, Vec<u8>>) -> Result<BTreeMap<String, V
         {
             out.insert(path.clone(), crate::pretty(&doc));
         }
+    }
+    if let Some(doc) = not_teleported(files) {
+        out.insert(TELEPORTING.into(), crate::pretty(&doc));
     }
     for blocks in [false, true] {
         for (path, doc) in c_tag_files(files, blocks) {
@@ -906,12 +873,8 @@ mod tests {
             recipe["neoforge:conditions"][0],
             json!({ "type": "neoforge:mod_loaded", "modid": NO_MOD })
         );
-        let placed = left_out(
-            "data/create/worldgen/placed_feature/striated_ores_overworld.json",
-            b"{}",
-        )
-        .unwrap();
-        assert_eq!(placed["placement"][0]["count"], 0);
+        let old = "data/create/worldgen/configured_feature/zinc_ore.json";
+        assert!(left_out(old, b"{}").is_none());
         let map = left_out(
             "data/create/data_maps/item/fuels.json",
             br#"{"values": {"create:a": 1, "create:b": 2}}"#,
@@ -1308,57 +1271,58 @@ mod tests {
     }
 
     #[test]
-    fn zinc_ore_is_carried_and_layered_ores_are_left_out() {
-        let unplaced = vec!["create:striated_ores_overworld".to_string()];
-        let mut placed = json!({"feature": "create:zinc_ore", "placement": [
-            {"type": "minecraft:count", "count": 8}, {"type": "create:config_filter"}]});
-        assert!(convert_worldgen(
-            "data/create/worldgen/placed_feature/zinc_ore.json",
-            &mut placed,
-            &unplaced
-        ));
-        assert_eq!(placed["placement"][1]["type"], "create:config_filter");
-        let mut layered = json!({"feature": "create:striated_ores_overworld", "placement": []});
-        assert!(!convert_worldgen(
-            "data/create/worldgen/placed_feature/striated_ores_overworld.json",
-            &mut layered,
-            &unplaced
-        ));
-        let mut configured = json!({"type": "create:layered_ore"});
-        assert!(!convert_worldgen(
-            "data/create/worldgen/configured_feature/striated_ores_overworld.json",
-            &mut configured,
-            &unplaced
-        ));
-        let mut modifier =
-            json!({"type": "neoforge:add_features", "features": "create:striated_ores_overworld"});
-        assert!(!convert_worldgen(
-            "data/create/neoforge/biome_modifier/striated_ores_overworld.json",
-            &mut modifier,
-            &unplaced
-        ));
-        let mut ore = json!({"type": "minecraft:ore", "config": {"size": 12, "targets": [
-            {"state": {"Name": "create:zinc_ore"}, "target": {"predicate_type": "minecraft:tag_match",
-            "tag": "minecraft:stone_ore_replaceables"}},
-            {"state": {"Name": "create:x", "Properties": {"axis": "y"}}, "target": {}}]}});
-        assert!(convert_worldgen(
-            "data/create/worldgen/configured_feature/zinc_ore.json",
-            &mut ore,
-            &unplaced
-        ));
-        assert_eq!(ore["size"], 12);
-        assert!(ore.get("config").is_none());
-        assert_eq!(ore["targets"][0]["state"], "create:zinc_ore");
+    fn a_structure_the_game_lacks_leaves_the_teleporting_tag_whole() {
+        let tag = br#"{"values": ["create:contraption", "create:carriage_contraption"]}"#;
+        let files = BTreeMap::from([(TELEPORTING.to_owned(), tag.to_vec())]);
+        let out = data_overlays(&files).unwrap();
+        let tag: Value = serde_json::from_slice(&out[TELEPORTING]).unwrap();
+        assert_eq!(tag["replace"], true);
+        let names = tag["values"].as_array().unwrap();
+        assert!(names.len() == 2 && names.iter().all(|v| v["required"] == false));
+        assert_eq!(names[0]["id"], "create:contraption");
+    }
+
+    #[test]
+    fn configured_features_are_written_as_the_game_reads_them() {
+        let target = json!({"state": {"Name": "create:x", "Properties": {"axis": "y"}},
+            "target": {"predicate_type": "minecraft:tag_match", "tag": "minecraft:a"}});
+        let layer = json!({"targets": [[target]], "min_size": 1, "max_size": 2, "weight": 3});
+        let path = "data/create/worldgen/configured_feature/";
+        let files = BTreeMap::from([
+            (
+                format!("{path}zinc_ore.json"),
+                json!({"type": "minecraft:ore", "config": {"size": 12, "targets": [
+                    {"state": {"Name": "create:zinc_ore"}}]}})
+                .to_string()
+                .into_bytes(),
+            ),
+            (
+                format!("{path}striated.json"),
+                json!({"type": "create:layered_ore", "config": {"size": 32,
+                    "layer_patterns": [[layer]]}})
+                .to_string()
+                .into_bytes(),
+            ),
+        ]);
+        let out = data_overlays(&files).unwrap();
+        assert!(out.keys().all(|p| !p.contains("configured_feature")));
+        let read = |name: &str| -> Value {
+            let path = format!("data/create/worldgen/feature/{name}.json");
+            serde_json::from_slice(&out[&path]).unwrap()
+        };
+        let zinc = read("zinc_ore");
+        assert_eq!(zinc["size"], 12);
+        assert!(zinc.get("config").is_none());
+        assert_eq!(zinc["targets"][0]["state"], "create:zinc_ore");
+        let striated = read("striated");
+        assert_eq!(striated["size"], 32);
+        let patterns: Value =
+            serde_json::from_str(striated["layer_patterns"].as_str().unwrap()).unwrap();
+        assert_eq!(patterns[0][0]["weight"], 3);
         assert_eq!(
-            ore["targets"][1]["state"],
+            patterns[0][0]["targets"][0][0]["state"],
             json!({"id": "create:x", "properties": {"axis": "y"}})
         );
-        let mut zinc = json!({"type": "neoforge:add_features", "features": "create:zinc_ore"});
-        assert!(convert_worldgen(
-            "data/create/neoforge/biome_modifier/zinc_ore.json",
-            &mut zinc,
-            &unplaced
-        ));
     }
 }
 

@@ -3,7 +3,8 @@
 
 use super::{held, set_held, sneaking};
 use crate::platform::{
-    Compound, HostSide, InteractionResult, ItemPart, ServerHost, Tag, UseItemEvent,
+    ClientHost, Compound, HostSide, InteractionResult, ItemPart, ServerHost, SoundPlay,
+    SoundSource, Tag, UseItemEvent,
 };
 
 pub(super) struct Nugget;
@@ -11,11 +12,28 @@ pub(super) struct Nugget;
 #[crate::platform::sunrise_part]
 impl ItemPart for Nugget {
     fn use_item(&self, host: HostSide, event: &mut UseItemEvent<'_>) -> Option<InteractionResult> {
-        if let HostSide::Server(host) = host {
-            throw(host, event);
+        match host {
+            HostSide::Server(host) => {
+                throw(host, event);
+            }
+            HostSide::Client(host) => crack(host),
         }
         Some(InteractionResult::Success)
     }
+}
+
+/// The player who uses them hears amethyst break, and nobody else.
+fn crack(host: &mut dyn ClientHost) {
+    let Some(at) = host
+        .local_player()
+        .and_then(|p| p.entity().position(&*host))
+    else {
+        return;
+    };
+    let middle = at.map(|v| v.floor() + 0.5);
+    let sound = "minecraft:block.amethyst_block.break";
+    let play = SoundPlay::at(sound, SoundSource::Players, middle).with_volume(0.5);
+    host.play_local_sound(&play, 0);
 }
 
 fn throw(host: &mut dyn ServerHost, event: &UseItemEvent<'_>) -> Option<()> {

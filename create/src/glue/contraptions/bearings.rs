@@ -113,6 +113,14 @@ fn chassis_held(host: &dyn crate::platform::Host, held: Option<&str>) -> Held {
     }
 }
 
+/// A speck of slime where a slime ball was pressed on (`addParticle(ITEM_SLIME, ..)`).
+fn slime(host: &mut dyn ClientHost, click: &BlockClick<'_>) {
+    if let Some(&key) = ITEM_SLIME.get() {
+        let options = crate::platform::ParticleOptions::simple(key);
+        host.add_particle(&options, click.hit.point, [0.0; 3]);
+    }
+}
+
 /// `AbstractChassisBlock.useItemOn` on the client: the click is taken where the server would
 /// change the chassis.
 fn predict_chassis(
@@ -124,7 +132,7 @@ fn predict_chassis(
     let (name, props) = super::state_name_props(&*host, event.state)?;
     let level = host.level(host.dimension())?;
     let held = click.stack.map(|s| s.item().name(&*host));
-    glued_props(
+    let glued = glued_props(
         player.may_build(&*host) == Some(true),
         &name,
         props,
@@ -137,8 +145,11 @@ fn predict_chassis(
             let state = level.block_state(&*host, add(click.pos, f))?;
             super::state_name_props(&*host, state)
         },
-    )
-    .map(|(_, _)| InteractionResult::Success)
+    );
+    glued.map(|_| {
+        slime(host, click);
+        InteractionResult::Success
+    })
 }
 
 fn use_chassis(
@@ -391,14 +402,8 @@ fn predict_piston(
     if answer == create_engine::piston::Click::Pass {
         return None;
     }
-    if answer == create_engine::piston::Click::MakeSticky
-        && let Some(&key) = ITEM_SLIME.get()
-    {
-        host.add_particle(
-            &crate::platform::ParticleOptions::simple(key),
-            click.hit.point,
-            [0.0; 3],
-        );
+    if answer == create_engine::piston::Click::MakeSticky {
+        slime(host, click);
     }
     Some(InteractionResult::Success)
 }

@@ -1,8 +1,6 @@
 {
-  "neoforge:conditions": [
-    {
-      "type": "neoforge:mod_loaded",
-      "modid": "create_horizon_left_out"
-    }
-  ]
+  "type": "neoforge:add_features",
+  "biomes": "#minecraft:is_nether",
+  "features": "create:striated_ores_nether",
+  "step": "underground_ores"
 }

@@ -50,14 +50,19 @@ thread_local! {
 
 /// The turning fans and their currents (`AirCurrent`, which Create keeps on both sides in its
 /// block entity) of each column of the level that has any, as their clients push their own
-/// players and draw the air flow (`super::air`): the column, then its fans.
+/// players and draw the air flow (`super::air`): the column, then its fans. One whose air a
+/// nozzle takes is told as well, as the clients draw the nozzle's puffs.
 fn currents(dim: usize) -> Currents {
     let mut columns: BTreeMap<[i32; 2], Vec<fan::Seen>> = BTreeMap::new();
     with_world(|w| {
         for (&pos, f) in &w.dims[dim].fans {
             if f.speed != 0.0
-                && f.current.max > 0.0
                 && let Some(facing) = f.facing
+                && (f.current.max > 0.0
+                    || w.dims[dim]
+                        .nozzles
+                        .get(&nozzle::in_front(pos, facing))
+                        .is_some_and(|n| n.facing == facing))
             {
                 let here = columns.entry(nearby::column(pos)).or_default();
                 here.push(fan::Seen {

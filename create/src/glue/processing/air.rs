@@ -17,6 +17,7 @@ use crate::platform::{
 };
 use create_engine::fan::{self, Kind, Seen};
 use create_engine::processing::Rng;
+use create_engine::{Block, machine_fx, nozzle};
 use std::cell::RefCell;
 use std::sync::{Mutex, OnceLock};
 
@@ -27,7 +28,7 @@ pub(super) const CHANNEL: &str = "create:air";
 pub(super) const AIR_FLOW: &str = "create:air_flow";
 
 /// The particle types the current spawns.
-pub(super) struct Keys {
+pub(in crate::glue) struct Keys {
     pub flame: ParticleKey,
     pub block: ParticleKey,
     pub soul_fire_flame: ParticleKey,
@@ -40,7 +41,7 @@ pub(super) struct Keys {
     pub dust: ParticleKey,
 }
 
-pub(super) static KEYS: OnceLock<Keys> = OnceLock::new();
+pub(in crate::glue) static KEYS: OnceLock<Keys> = OnceLock::new();
 pub(super) static AIR_FLOW_TYPE: OnceLock<crate::platform::ParticleType<()>> = OnceLock::new();
 
 pub(super) fn register(r: &mut dyn Registrar) {
@@ -287,6 +288,7 @@ pub(super) fn tick(host: &mut dyn ClientHost) {
     };
     let density = config::client().fan_particle_density;
     for f in &fans {
+        nozzle_puff(host, f, keys.poof);
         if f.current.max <= 0.0 || random() >= density {
             continue;
         }
@@ -303,6 +305,25 @@ pub(super) fn tick(host: &mut dyn ClientHost) {
         if !host.add_particle(&options, at, [0.0; 3]) {
             shared(|s| s.spawned.retain(|(p, _)| *p != at));
         }
+    }
+}
+
+/// The puffs of the nozzle in front of `fan`, if there is one (`NozzleBlockEntity.tick`).
+fn nozzle_puff(host: &mut dyn ClientHost, fan: &Seen, poof: ParticleKey) {
+    let pos = nozzle::in_front(fan.pos, fan.facing);
+    let seen = host
+        .level(host.dimension())
+        .and_then(|level| level.block_state(&*host, pos))
+        .and_then(|state| crate::glue::client_state(&*host, state));
+    if !seen.is_some_and(|(b, i)| b == Block::Nozzle && i.facing == Some(fan.facing)) {
+        return;
+    }
+    let rules = config::told();
+    let range = fan::reach(None, fan.speed, &rules);
+    let pushing = fan::pushing(fan.speed, fan.facing);
+    let distance = rules.fan_push_distance;
+    if let Some(s) = machine_fx::nozzle(pos, range, pushing, distance, &mut random) {
+        host.add_particle(&ParticleOptions::simple(poof), s.at, s.motion);
     }
 }
 

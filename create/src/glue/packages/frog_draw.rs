@@ -146,6 +146,7 @@ pub(super) fn sync(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     let now = lv.game_time();
     let host: &dyn crate::platform::Host = &*lv.host;
+    let mut rattling = Vec::new();
     let shown: Vec<([i32; 3], Shown)> = with(dim, |pk| {
         pk.ports
             .iter()
@@ -177,6 +178,7 @@ pub(super) fn sync(lv: &mut ServerLevel<'_>) {
                         t.connection,
                     ))
                 });
+                rattling.extend(target.filter(|_| p.rattles()));
                 (
                     *pos,
                     Shown {
@@ -211,6 +213,13 @@ pub(super) fn sync(lv: &mut ServerLevel<'_>) {
             k.remove(&(dim, p));
         }
     });
+    for at in rattling {
+        let chain = "minecraft:block.chain.step";
+        let blocks = crate::platform::SoundSource::Blocks;
+        let _ = lv
+            .level
+            .play_sound(&mut *lv.host, chain, at, blocks, 0.25, 1.2, None);
+    }
     for (pos, s) in shown {
         let before = SENT.with_borrow(|m| m.get(&(dim, pos)).cloned());
         if before.as_ref() == Some(&s) {

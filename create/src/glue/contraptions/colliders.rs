@@ -392,6 +392,8 @@ impl Subsystem for Colliders {
         for kind in [STATIONARY, GANTRY] {
             renderers.register(kind.to_owned(), Arc::new(super::stand_in::Renderer));
         }
+        let footing = super::footing::FOOTING.to_owned();
+        renderers.register(footing, Arc::new(super::seats::Unseen));
     }
 
     fn client_tick(&self, host: &mut dyn ClientHost) {

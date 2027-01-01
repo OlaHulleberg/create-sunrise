@@ -795,6 +795,7 @@ fn travel(
     let me = pe::body_box(at, size);
     let under = packages_under(host, level, e, &me, wanted);
     let clipped = pe::collide(&me, wanted, &under);
+    let fallen = e.fall_distance(&*host).unwrap_or(0.0);
     let made = e
         .move_by(host, clipped, crate::platform::MoveCause::SelfMovement)
         .unwrap_or([0.0; 3]);
@@ -811,6 +812,14 @@ fn travel(
         motion[1] = 0.0;
     }
     let at = e.position(&*host).unwrap_or(at);
+    let wet = e.is_in_water(&*host) == Some(true);
+    if fell && !wet && pe::travel::hard(fallen - made[1]) {
+        thud(host, level, e, block_pos([at[0], at[1] - 0.2, at[2]]));
+    }
+    // `Entity.checkFallDamage` and `updateInWaterStateAndDoFluidPushing`.
+    if (fell || wet) && fallen - made[1] > 0.0 {
+        let _ = e.reset_fall_distance(host);
+    }
     let ground = e.on_ground(&*host) == Some(true);
     // `getBlockPosBelowThatAffectsMyMovement`.
     let below = block_pos([at[0], at[1] - 0.500_001, at[2]]);
@@ -831,6 +840,24 @@ fn travel(
     let _ = e.set_delta_movement(host, next);
     // `getOnPosLegacy`: the block a fifth below its feet.
     fell.then(|| block_pos([at[0], at[1] - 0.2, at[2]]))
+}
+
+/// `LivingEntity.causeFallDamage`, which hurts no package: its own sound (`getFallSounds`) and
+/// that of the block `on` it came down on. Slime takes a fall without a sound.
+fn thud(host: &mut dyn ServerHost, level: crate::platform::LevelRef, e: EntityRef, on: [i32; 3]) {
+    let ground = level.block_state(&*host, on);
+    let named = ground.and_then(|s| host.block_state_string(s));
+    if named.as_deref() == Some("minecraft:slime_block") {
+        return;
+    }
+    e.play_sound(host, "minecraft:block.chiseled_bookshelf.fall", 1.0, 1.0);
+    if let Some(sound) = ground
+        .filter(|_| !named.is_some_and(|n| n.ends_with("air")))
+        .and_then(|s| crate::platform::HostBlockStates::block_states(&*host).sound(s))
+    {
+        let (volume, pitch) = (sound.volume * 0.5, sound.pitch * 0.75);
+        e.play_sound(host, sound.fall.as_str(), volume, pitch);
+    }
 }
 
 /// `LivingEntity.pushEntities` from both sides: the package nudges what it meets

@@ -250,6 +250,11 @@ pub mod travel {
         std::array::from_fn(|i| if blocked[i] { 0.0 } else { motion[i] })
     }
 
+    /// `LivingEntity.calculateFallDamage` is more than none: a fall of `distance` blocks is heard.
+    pub fn hard(distance: f64) -> bool {
+        (distance - 3.0).ceil() > 0.0
+    }
+
     /// `verticalCollisionBelow`: it came down on something.
     pub fn landed(wanted: [f64; 3], made: [f64; 3]) -> bool {
         wanted[1] < 0.0 && blocked(wanted, made)[1]
@@ -537,6 +542,11 @@ impl MissTime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fall_of_more_than_three_blocks_is_heard() {
+        assert!(!travel::hard(3.0) && travel::hard(3.1));
+    }
 
     #[test]
     fn centring_takes_ten_calls_from_a_full_timer() {
