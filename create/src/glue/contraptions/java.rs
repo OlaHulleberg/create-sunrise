@@ -5,7 +5,7 @@ use super::actors;
 use super::{addon, cart_log};
 use crate::glue::entity_data::MARKER;
 use crate::glue::items::filters;
-use crate::glue::{SUBSYSTEMS, config, fluids, processing, schematics, states};
+use crate::glue::{SUBSYSTEMS, config, fluids, logistics, processing, schematics, states};
 use crate::platform::{BlockState, Compound, Host, ItemStack, Tag};
 use create_engine::actors::Carried;
 use create_engine::java_contents::SPILL;
@@ -275,6 +275,7 @@ impl Read<'_> {
         if !engine.is_empty() {
             held.insert("engine".into(), Tag::Compound(engine));
         }
+        own.extend(logistics::slots_shown(self.host, block, &own));
         held.insert("own".into(), Tag::Compound(own));
         held.insert("block".into(), Tag::String(block.name().into()));
         if dye::is_toolbox(block) {
@@ -377,6 +378,7 @@ mod tests {
     const FURNACE: &str = "minecraft:furnace[facing=north,lit=false]";
     const CONTROLS: &str = "create:contraption_controls[facing=north,open=false,waterlogged=false]";
     const EJECTOR: &str = "create:weighted_ejector[facing=north,powered=false]";
+    const DISPENSER: &str = "minecraft:dispenser[facing=up,triggered=false]";
     const GONE: &str = "made:gone";
 
     fn text(s: &str) -> Tag {
@@ -433,11 +435,17 @@ mod tests {
         isolated_assembly(&format!("glue::contraptions::java::tests::{test}"), || {
             let names = [
                 VAULT, THEIRS, TOOLBOX, DEPLOYER, TANK, CHEST, FURNACE, CONTROLS, EJECTOR,
+                DISPENSER,
             ];
             let extra: Vec<_> = names.into_iter().map(|n| (n, 0)).collect();
             let items = ["minecraft:gold_ingot", "create:mechanical_drill"];
             let (mut s, world) = TestServer::with_extra_states_and_items(&extra, &items, |r| {
-                let _ = ["minecraft:chest", "minecraft:furnace"].map(|b| r.block_key(b));
+                let blocks = [
+                    "minecraft:chest",
+                    "minecraft:furnace",
+                    "minecraft:dispenser",
+                ];
+                let _ = blocks.map(|b| r.block_key(b));
                 states::add_alias(r, "mymod:vault", Block::ItemVault).unwrap();
                 kinetics::register_kinetics(r);
             });
@@ -648,6 +656,72 @@ mod tests {
     }
 
     #[test]
+    fn what_has_no_slot_here_is_left_over() {
+        in_world("what_has_no_slot_here_is_left_over", |s| {
+            let (vault, chest, gone, dispenser, hand) =
+                ([1, 0, 0], [2, 0, 0], [3, 0, 0], [4, 0, 0], [5, 0, 0]);
+            let slots: Vec<_> = (0..21).map(|slot| slot.to_string()).collect();
+            let full = slots.iter().map(|slot| (slot.as_str(), 1));
+            let full = full.map(|(slot, n)| (slot, stack("minecraft:diamond", n)));
+            let of = |at, kind, items| {
+                let size = ("size", Tag::Int(2000));
+                let value = Tag::compound([size, ("items", Tag::compound(items))]);
+                let storage = Tag::compound([("type", text(kind)), ("value", value)]);
+                Tag::compound([("pos", ints(&at)), ("storage", storage)])
+            };
+            let inner = Tag::List(vec![in_slot(0, "minecraft:diamond", 3)]);
+            let inner = Tag::compound([("Inventory", Tag::compound([("Items", inner)]))]);
+            let held = Tag::compound([
+                ("HeldItem", stack("minecraft:diamond", 1)),
+                ("Filter", stack("minecraft:gold_ingot", 1)),
+            ]);
+            let coming = Tag::compound([("Item", stack("minecraft:diamond", 5))]);
+            let depot = Tag::compound([("Incoming", Tag::List(vec![coming]))]);
+            let tag = structure(
+                vec![
+                    block(vault, VAULT, Some(Tag::Compound(Compound::new()))),
+                    block(chest, CHEST, None),
+                    block(gone, GONE, Some(inner)),
+                    block(dispenser, DISPENSER, None),
+                    block(hand, DEPLOYER, Some(held)),
+                    block([6, 0, 0], EJECTOR, Some(depot)),
+                ],
+                vec![(
+                    "items",
+                    Tag::List(vec![
+                        of(vault, "create:vault", full.collect()),
+                        of(
+                            chest,
+                            "create:chest",
+                            vec![("1500", stack("minecraft:diamond", 7))],
+                        ),
+                        of(
+                            dispenser,
+                            "create:dispenser",
+                            vec![("2", stack("minecraft:diamond", 4))],
+                        ),
+                    ]),
+                )],
+            );
+            let read = from_java(s, &tag, false).unwrap();
+            let left: Vec<_> = read.left.iter().map(ItemStack::count).collect();
+            assert_eq!(left, [1, 7, 3, 5]);
+            let stored = |at| entry(&read.saved, cart_log::STORAGE, at).unwrap();
+            assert_eq!(count(&stored(vault), "Items", "minecraft:diamond"), 20);
+            let internal = stored(dispenser).get(&"Internal".into()).cloned();
+            assert_eq!(internal, Some(Tag::Byte(1)));
+            let held = within(&entry(&read.saved, cart_log::HELD, hand).unwrap(), "held");
+            let mut marked = held.clone();
+            super::super::lost_hands::mark(&mut marked);
+            assert_eq!(marked, held);
+            let own = within(&held, "own");
+            assert_eq!(own.get(&MARKER.into()), Some(&Tag::Byte(1)));
+            let shown = own.get(&logistics::FILTER_SHOWN.into());
+            assert_eq!(shown, Some(&text("minecraft:gold_ingot")));
+        });
+    }
+
+    #[test]
     fn a_structure_that_can_t_be_read_says_why() {
         in_world("a_structure_that_can_t_be_read_says_why", |s| {
             let refused = |blocks| from_java(s, &structure(blocks, vec![]), false).err();
@@ -660,7 +734,7 @@ mod tests {
                     .contains("none")
             );
             let most = config::rules().max_blocks_moved;
-            let many = (0..=most).map(|x| block([x, 0, 0], "minecraft:stone", None));
+            let many = (0..=most + 1).map(|x| block([x, 0, 0], "minecraft:stone", None));
             assert!(refused(many.collect()).unwrap().contains("maxBlocksMoved"));
         });
     }

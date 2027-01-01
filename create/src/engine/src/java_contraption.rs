@@ -311,7 +311,8 @@ fn blocks(tag: &Nbt, most: usize) -> Result<BTreeMap<At, Part>, Refused> {
         },
         _ => return Err(Refused::Broken),
     };
-    if list.len() > most {
+    // `MountedContraption.assemble` adds the cart's anchor to those that were counted.
+    if list.len() > most.saturating_add(1) {
         return Err(Refused::TooMany(list.len()));
     }
     let read = |entry: &Nbt| {
@@ -1016,12 +1017,12 @@ mod tests {
         let full = Nbt::compound([("Items", full)]);
         let tag = with(paletted(&[([0; 3], "minecraft:chest", Some(full))]), vec![]);
         assert_eq!(Contraption::read(&tag, MOST), Err(Refused::TooFull));
-        let many = vec![([0; 3], "minecraft:stone", None); MOST + 1];
-        let tag = with(paletted(&many), vec![]);
-        assert_eq!(
-            Contraption::read(&tag, MOST),
-            Err(Refused::TooMany(MOST + 1))
-        );
+        let many = |n| {
+            let blocks = vec![([0; 3], "minecraft:stone", None); n];
+            Contraption::read(&with(paletted(&blocks), vec![]), MOST)
+        };
+        assert!(many(MOST + 1).is_ok());
+        assert_eq!(many(MOST + 2), Err(Refused::TooMany(MOST + 2)));
     }
 
     #[test]

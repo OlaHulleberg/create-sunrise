@@ -772,6 +772,33 @@ pub(crate) fn saved_filter(block: create_engine::Block, fields: &Compound) -> Op
     })
 }
 
+/// What clients draw in the filter slots of a `block` with the saved fields `own`, as
+/// [`show_slot_filter`], [`show_held_filter`] and [`tunnel::show_tunnel_filters`] write it.
+pub(crate) fn slots_shown(
+    host: &dyn crate::platform::Host,
+    block: create_engine::Block,
+    own: &Compound,
+) -> Vec<(crate::platform::JavaString, Tag)> {
+    use create_engine::Block;
+    let text = |id: String| Tag::String(id.as_str().into());
+    if filter_slot(block) || block == Block::TrackObserver {
+        let (id, max) = filter_shown(host, saved_filter_slot(host, own).0.as_ref());
+        let max = (max > 0).then(|| (FILTER_MAX.into(), Tag::Int(max as i32)));
+        let id = (!id.is_empty()).then(|| (FILTER_SHOWN.into(), text(id)));
+        return id.into_iter().chain(max).collect();
+    }
+    if block != Block::BrassTunnel {
+        return Vec::new();
+    }
+    let sides = saved_sides(host, own);
+    let id = |side: &Dir| {
+        let filter = sides.iter().find(|(s, _)| s == side).map(|(_, f)| f);
+        text(filter_shown(host, filter).0)
+    };
+    let ids = Dir::ALL.iter().map(id).collect();
+    vec![(tunnel::SIDE_FILTERS.into(), Tag::List(ids))]
+}
+
 /// Shows the filter the block at `pos` keeps in its saved `fields` ([`saved_filter`]).
 pub(crate) fn show_saved_filter(
     lv: &mut ServerLevel<'_>,
