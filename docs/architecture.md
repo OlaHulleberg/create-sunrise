@@ -265,7 +265,8 @@ ambience), packages, stock, schematics, decor, copycats, items and equipment, ad
    (`create:traded`), the railway's file the last of all (`traded`). The log is on disk before any of these but the railway's. As
    the world opens, the train gets or loses what the world's side has and it lacks, or the other way around, in one write
    with the log that says so no more. The railway's file itself isn't written at a stop. A postbox that took what waited in the
-   postboxes' file stays in there as it was until its column is on disk. A player counts as they join. What went through a
+   postboxes' file stays in there as it was until its column is on disk. A player counts as they join; the log
+   also has how much of the goods they still held (`held`), so that what they had put down by then isn't given back. What went through a
    train from one of these files to another can be in both after a crash: a train can't have less than nothing.
    A curve is kept in the data of the track that draws it. Taken up from its other end, it goes from there too: that
    column is loaded for it, as Create loads it (`tracks::take_up_both_ends`).
