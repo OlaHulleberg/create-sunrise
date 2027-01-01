@@ -106,6 +106,16 @@ pub const LIGHT_RED: u8 = 1;
 pub const LIGHT_BLINK: u8 = 2;
 
 impl SignalState {
+    /// The constant Create saves as `name` (`NBTHelper.readEnum`: the first for an unknown name).
+    pub fn named(name: &str) -> Self {
+        match name {
+            "YELLOW" => SignalState::Yellow,
+            "GREEN" => SignalState::Green,
+            "INVALID" => SignalState::Invalid,
+            _ => SignalState::Red,
+        }
+    }
+
     /// What `isRedLight` draws: red (`LIGHT_RED`), the short blink of an invalid signal every
     /// two seconds (`LIGHT_BLINK`, drawn by clients on their clock), or dark.
     pub fn light(self) -> u8 {

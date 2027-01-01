@@ -125,7 +125,9 @@ pub(in crate::glue) mod tests {
     use crate::glue::trains::test_server::{TestServer, isolated_assembly};
     use crate::glue::world::{with_test_world, with_world};
     use crate::platform::prelude::*;
-    use crate::platform::{BlockEntityTypeKey, Compound, Registrar, Tag};
+    use crate::platform::{
+        BlockEntityTypeKey, Compound, Hooks, ModEntry, Registrar, RegistrationContext, Tag,
+    };
     use create_engine::Block;
     use create_engine::kinetics::{Axis, Dir, Part};
     use std::sync::OnceLock;
@@ -181,7 +183,12 @@ pub(in crate::glue) mod tests {
     }
 
     pub(in crate::glue) fn register(r: &mut dyn Registrar) {
-        let kind = register_pump(r);
+        crate::glue::kinetics::register_kinetics(r);
+        register_settings(r);
+    }
+
+    fn register_settings(r: &mut dyn Registrar) {
+        let kind = register_alias(r);
         register_scroll_value(r, "mymod:electric_pump", &kind, setting()).unwrap();
         let limit = ScrollValueSpec::new("Limit", 0, 100, 0, 1).with_data_key("Limit");
         register_scroll_value(r, "mymod:electric_pump", &kind, limit).unwrap();
@@ -189,6 +196,10 @@ pub(in crate::glue) mod tests {
 
     fn register_pump(r: &mut dyn Registrar) -> BlockEntityTypeKey {
         crate::glue::kinetics::register_kinetics(r);
+        register_alias(r)
+    }
+
+    fn register_alias(r: &mut dyn Registrar) -> BlockEntityTypeKey {
         let kind = (r.block_entity_type("mymod:electric_pump"))
             .blocks(&["mymod:electric_pump"])
             .build();
@@ -205,6 +216,47 @@ pub(in crate::glue) mod tests {
             (w.speed(0, POS), w.speed(0, BESIDE))
         })
         .unwrap()
+    }
+
+    struct Pumps;
+
+    #[crate::platform::__subscriptions]
+    impl Hooks for Pumps {
+        fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
+            register_settings(r);
+        }
+    }
+
+    /// The game tells the mod of a pump placed: it turns from then.
+    #[test]
+    fn a_pump_turns_once_the_game_tells_of_it() {
+        isolated_assembly(
+            "glue::own_speed::tests::a_pump_turns_once_the_game_tells_of_it",
+            || {
+                let addon = ModEntry::new("mymod", Box::new(Pumps));
+                let states: &'static _ = states().leak();
+                let (mut s, world) = TestServer::with_create_and_addon(states, &[], Some(addon));
+                with_test_world(world, || {
+                    let level = s.level_as(0, "minecraft:overworld").level;
+                    crate::glue::world::note_level(level, 0);
+                    s.entity_block(PUMP, *KIND.get().unwrap());
+                    place(&mut s, POS, PUMP);
+                    let [pump, air] = [PUMP, "minecraft:air"].map(|b| s.state(b));
+                    with_world(|w| w.set_own_speed(0, POS, 0.0));
+                    assert_eq!(speeds().0, Some(0.0));
+                    let [x, y, z] = POS;
+                    crate::platform::dispatch_block_changed(
+                        &s.level_view(),
+                        crate::platform::LevelDimension::Overworld,
+                        crate::platform::BlockPos::new(x, y, z),
+                        air,
+                        pump,
+                        crate::glue::server::update_all(),
+                    );
+                    assert_eq!(speeds().0, Some(32.0));
+                });
+            },
+        );
     }
 
     /// An electric pump turns at what its data says, off while powered, and neither turns the

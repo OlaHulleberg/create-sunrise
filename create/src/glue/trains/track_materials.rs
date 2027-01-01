@@ -1508,6 +1508,42 @@ mod tests {
         );
     }
 
+    /// Issue #1571: many curves taken up in one tick drop all they cost, but few items apart.
+    #[test]
+    fn many_curves_at_once_drop_whole_stacks() {
+        material_world(
+            "glue::trains::track_materials::tests::many_curves_at_once_drop_whole_stacks",
+            |s| {
+                let many = 200;
+                with_world(|w| {
+                    let c = &mut w.dims[0].track_curves;
+                    for i in 0..many {
+                        let along = |mut p: [i32; 3]| {
+                            p[1] += i;
+                            p
+                        };
+                        let mut next = curve(STOCK_MATERIAL, true);
+                        (next.from, next.to) = (along(next.from), along(next.to));
+                        next.starts = next.starts.map(|p| [p[0], p[1] + f64::from(i), p[2]]);
+                        c.add(next.clone());
+                        c.remove_at(next.from);
+                    }
+                });
+                tracks::drop_curves(&mut s.level());
+                let each = (curve(STOCK_MATERIAL, true).curve().segments as u32).div_ceil(2);
+                let of = |id: &str| -> u32 {
+                    let drops = s.dropped.iter().zip(&s.dropped_items);
+                    drops.filter(|(_, (_, i))| i == id).map(|(d, _)| d.1).sum()
+                };
+                assert_eq!(of("create:track"), each * many as u32);
+                assert_eq!(of("create:metal_girder"), 2 * each * many as u32);
+                let apart = s.dropped.iter().filter(|d| d.1 == 1).count();
+                assert!((900..=1024).contains(&apart), "{apart} apart");
+                assert!(s.dropped.len() < 1024 + 2 * many as usize);
+            },
+        );
+    }
+
     #[test]
     fn refunds_and_drops_follow_the_curve_material_and_fall_back_to_stock() {
         material_world(

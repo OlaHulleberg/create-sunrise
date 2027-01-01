@@ -6,11 +6,11 @@
 //! model joined to its neighbours', its shafts and cogs, a belt, a pipe's arms, a copycat's
 //! material), recorded once for each placement and resource load. What was recorded is drawn under
 //! `SchematicTransformation`: models as instances, joined, swapped and cut-out faces through
-//! `pipelines::faces`, each with the world's light at its block and without the faces that a
-//! solid block of the schematic hides. Items, fluids, text and other block entities' renderers
+//! `pipelines::faces`, all in full light (`SchematicLevel.getBrightness`) and without the faces that
+//! a solid block of the schematic hides. Items, fluids, text and other block entities' renderers
 //! have no draw in the world (`API_GAPS.md`).
 
-use super::sheets::Sheets;
+use super::sheets::{Sheets, sheet_frame};
 use super::transform::Placing;
 use crate::glue::contraptions::draw::{GHOST, Lighting, draw_blocks, drawn_blocks, forget_carried};
 use crate::glue::contraptions::recorded::{Face4, Piece, Recorder, Recording, Swapped, What};
@@ -25,6 +25,7 @@ use crate::platform::{
 };
 use create_engine::Block;
 use create_engine::belt::CASING_SPRITE;
+use create_engine::joined::Frame;
 use create_engine::schematic::{self as sch, Mirror, Rotation, Structure};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -35,10 +36,6 @@ struct Copy {
     of: [i32; 3],
     pose: Pose,
     hidden: u8,
-    /// Its block's own light, `0..=15`.
-    emission: u8,
-    /// Where in [`Looks::lit`] its light is.
-    lit: u32,
 }
 
 /// How a face looks, but for its place and its sprite.
@@ -47,11 +44,10 @@ struct FaceLook {
     shaded: bool,
     /// The way it looks in the schematic.
     normal: [f32; 3],
-    /// Where in [`Looks::lit`] its light is, [`UNLIT`] for one that shines.
-    lit: u32,
 }
 
-const UNLIT: u32 = u32::MAX;
+/// [`LightCoords::FULL_BRIGHT`] as the faces' shader reads it.
+const FULL_LIGHT: u8 = 0xFF;
 
 /// All faces of one sprite.
 struct Sheaf {
@@ -72,10 +68,8 @@ enum Kept {
 struct Looks {
     models: Vec<(ModelRef, u32, Vec<Copy>)>,
     faces: Vec<Sheaf>,
-    /// The blocks that light is asked for, each with its own light.
-    lit: Vec<([i32; 3], u8)>,
-    /// The light at each of them, and the turn, that the faces are coloured for.
-    coloured: (Vec<LightCoords>, [[f32; 3]; 3]),
+    /// The turn that the faces are shaded for.
+    shaded: Option<[[f32; 3]; 3]>,
 }
 
 /// A block of a schematic where its variant has it.
@@ -94,13 +88,9 @@ struct Variant {
     standing: Option<Standing>,
 }
 
-/// How long a ghost that stays put is drawn with the light it was given, in ticks.
-const LIGHT_LASTS: i64 = 10;
-
 /// Where a variant stands, kept while it stays there.
 struct Standing {
     frame: Pose,
-    since: i64,
     models: Vec<(ModelRef, Vec<ModelInstance>)>,
 }
 
@@ -142,10 +132,10 @@ impl Sheaf {
         }
     }
 
-    fn colour(&mut self, host: &dyn ClientHost, lights: &[LightCoords], turn: &[[f32; 3]; 3]) {
+    fn colour(&mut self, host: &dyn ClientHost, turn: &[[f32; 3]; 3]) {
         let mut bytes = Vec::with_capacity(self.faces.len() * 4 * FACE_COLOUR);
         for f in &self.faces {
-            bytes.extend([f.colour(lights, turn); 4].iter().flatten());
+            bytes.extend([f.colour(turn); 4].iter().flatten());
         }
         match &mut self.kept {
             // Refused by one that is gone, which the draw finds out.
@@ -158,11 +148,7 @@ impl Sheaf {
 impl FaceLook {
     /// Its tint shaded as a block's side is when `turn` turns it, and its light where the shader
     /// reads it.
-    fn colour(&self, lights: &[LightCoords], turn: &[[f32; 3]; 3]) -> [u8; 4] {
-        let light = match lights.get(self.lit as usize) {
-            Some(light) => light.sky << 4 | light.block,
-            None => 0xFF,
-        };
+    fn colour(&self, turn: &[[f32; 3]; 3]) -> [u8; 4] {
         let shade = if self.shaded {
             let n = turn.map(|row| (0..3).map(|i| row[i] * self.normal[i]).sum());
             shade(n)
@@ -170,35 +156,23 @@ impl FaceLook {
             1.0
         };
         let [r, g, b] = self.tint.map(|c| (f32::from(c) * shade).round() as u8);
-        [r, g, b, light]
+        [r, g, b, FULL_LIGHT]
     }
 }
 
 impl Standing {
-    fn new(
-        host: &dyn ClientHost,
-        looks: &mut Looks,
-        frame: Pose,
-        since: i64,
-        before: Option<Standing>,
-    ) -> Self {
-        // `SchematicLevel.getBrightness`: a ghost asks the world for no light.
-        let lights = vec![LightCoords::FULL_BRIGHT; looks.lit.len()];
-        let coloured = (lights, normal_turn(&frame));
-        if looks.coloured != coloured {
+    fn new(host: &dyn ClientHost, looks: &mut Looks, frame: Pose) -> Self {
+        let turn = normal_turn(&frame);
+        if looks.shaded != Some(turn) {
             for sheaf in &mut looks.faces {
-                sheaf.colour(host, &coloured.0, &coloured.1);
+                sheaf.colour(host, &turn);
             }
-            looks.coloured = coloured;
-        } else if let Some(before) = before
-            && before.frame == frame
-        {
-            return Standing { since, ..before };
+            looks.shaded = Some(turn);
         }
         let models = looks.models.iter().map(|(model, tint, copies)| {
             let copies = copies.iter().map(|c| {
                 let (at, turned) = frame.then(&c.pose).parts();
-                let light = looks.coloured.0[c.lit as usize];
+                let light = LightCoords::FULL_BRIGHT;
                 ModelInstance::new(at, turned, *tint, light, Overlay::NONE)
                     .with_hidden_faces(c.hidden)
             });
@@ -206,13 +180,8 @@ impl Standing {
         });
         Standing {
             frame,
-            since,
             models: models.collect(),
         }
-    }
-
-    fn holds(&self, frame: Pose, now: i64) -> bool {
-        self.frame == frame && (self.since..self.since + LIGHT_LASTS).contains(&now)
     }
 }
 
@@ -305,25 +274,23 @@ impl Variant {
     }
 
     fn looks(&self, host: &dyn ClientHost, view: &WorldRenderView<'_>) -> Looks {
-        let facts = host.block_states();
-        let states: HashMap<[i32; 3], (BlockState, u8, bool)> = self
+        let states: HashMap<[i32; 3], (BlockState, bool)> = self
             .blocks
             .iter()
             .map(|b| {
-                let emission = facts.light_emission(b.state).unwrap_or(0).min(15);
                 let track = crate::glue::client_state(host, b.state)
                     .is_some_and(|(block, _)| block == Block::Track);
-                (b.at, (b.state, emission, track))
+                (b.at, (b.state, track))
             })
             .collect();
         let mut out = Sorted::new(host, &self.solid, view.camera.position);
         for piece in self.recorded(host, view).pieces() {
-            let Some(&(state, emission, track)) = states.get(&piece.of) else {
+            let Some(&(state, track)) = states.get(&piece.of) else {
                 continue;
             };
             match piece.what {
                 What::Block(part) if track && part != state => out.curve(part, piece.pose),
-                _ => out.add(piece, state, emission),
+                _ => out.add(piece, state),
             }
         }
         out.finish()
@@ -342,7 +309,15 @@ enum Look {
 struct Quad {
     face: Face4,
     shaded: bool,
-    emission: u8,
+}
+
+/// All faces of one sprite, as they are found.
+struct Bundle {
+    sprite: String,
+    /// Where in the file it is drawn from its first frame is, if it is an animated sheet.
+    frame: Option<Frame>,
+    vertices: Vec<u8>,
+    faces: Vec<FaceLook>,
 }
 
 /// Sorts what was recorded by model and sprite.
@@ -354,11 +329,9 @@ struct Sorted<'a> {
     /// Where tints are asked for: a ghost moves, and has no biome of its own.
     eye: [i32; 3],
     models: HashMap<(ModelRef, u32), usize>,
-    /// The vertices and the looks of each sprite's faces.
-    faces: Vec<(String, Vec<u8>, Vec<FaceLook>)>,
+    faces: Vec<Bundle>,
     sprites: HashMap<String, usize>,
     quads: HashMap<BlockState, Rc<[Quad]>>,
-    lit: HashMap<([i32; 3], u8), u32>,
 }
 
 impl<'a> Sorted<'a> {
@@ -373,19 +346,16 @@ impl<'a> Sorted<'a> {
             faces: Vec::new(),
             sprites: HashMap::new(),
             quads: HashMap::new(),
-            lit: HashMap::new(),
         }
     }
 
-    fn add(&mut self, piece: Piece, state: BlockState, emission: u8) {
+    fn add(&mut self, piece: Piece, state: BlockState) {
         let Piece { of, pose, what } = piece;
         let place = Pose::at(of.map(f64::from));
         let mut copy = Copy {
             of,
             pose,
             hidden: 0,
-            emission,
-            lit: self.lit(of, emission),
         };
         match what {
             What::Block(drawn) => {
@@ -423,26 +393,16 @@ impl<'a> Sorted<'a> {
         }
     }
 
-    /// A piece of a track's curve, lit where it lies. They are many: all go by their faces, which
-    /// are kept on the graphics card.
+    /// A piece of a track's curve. They are many: all go by their faces, which are kept on the
+    /// graphics card.
     fn curve(&mut self, part: BlockState, pose: Pose) {
         let of = pose.parts().0.map(|v| v.floor() as i32);
         let copy = Copy {
             of,
             pose,
             hidden: 0,
-            emission: 0,
-            lit: self.lit(of, 0),
         };
         self.faces(part, pose, None, &copy);
-    }
-
-    fn lit(&mut self, of: [i32; 3], emission: u8) -> u32 {
-        let all = &mut self.looks.lit;
-        *self.lit.entry((of, emission)).or_insert_with(|| {
-            all.push((of, emission));
-            all.len() as u32 - 1
-        })
     }
 
     fn copy(&mut self, model: ModelRef, tint: u32, copy: Copy) {
@@ -495,7 +455,6 @@ impl<'a> Sorted<'a> {
                 unlit: false,
             },
             shaded: q.shade,
-            emission: q.light_emission,
         }
     }
 
@@ -510,13 +469,7 @@ impl<'a> Sorted<'a> {
     ) -> bool {
         let quads = self.quads(state);
         for q in quads.iter() {
-            let emission = copy.emission.max(q.emission);
-            let copy = Copy {
-                pose,
-                emission,
-                lit: self.lit(copy.of, emission),
-                ..*copy
-            };
+            let copy = Copy { pose, ..*copy };
             match swapped.filter(|s| s.source == q.face.sprite) {
                 Some(s) => {
                     let face = Face4 {
@@ -542,27 +495,35 @@ impl<'a> Sorted<'a> {
         let at = match self.sprites.get(&f.sprite) {
             Some(at) => *at,
             None => {
-                self.faces.push((f.sprite.clone(), Vec::new(), Vec::new()));
+                self.faces.push(Bundle {
+                    sprite: f.sprite.clone(),
+                    frame: sheet_frame(self.host, &f.sprite),
+                    vertices: Vec::new(),
+                    faces: Vec::new(),
+                });
                 (self.sprites).insert(f.sprite.clone(), self.faces.len() - 1);
                 self.faces.len() - 1
             }
         };
-        let (_, vertices, faces) = &mut self.faces[at];
-        put_face(vertices, f, &corners);
+        let bundle = &mut self.faces[at];
+        let uv = bundle
+            .frame
+            .map_or(f.uv, |frame| f.uv.map(|uv| frame.at(uv)));
+        put_face(&mut bundle.vertices, uv, &corners);
         let [_, r, g, b] = f.tint.to_be_bytes();
-        faces.push(FaceLook {
+        bundle.faces.push(FaceLook {
             tint: [r, g, b],
             shaded: shaded && !f.unlit,
             normal: normal(&corners),
-            lit: if f.unlit { UNLIT } else { copy.lit },
         });
     }
 
     fn finish(self) -> Looks {
         let host = self.host;
         let faces = self.faces.into_iter();
+        let sheaf = |b: Bundle| Sheaf::new(host, b.sprite, b.vertices, b.faces);
         Looks {
-            faces: faces.map(|(s, v, f)| Sheaf::new(host, s, v, f)).collect(),
+            faces: faces.map(sheaf).collect(),
             ..self.looks
         }
     }
@@ -625,10 +586,8 @@ impl Preview {
 
         let (origin, linear) = placing.block_transform(pt);
         let frame = Pose::of(origin, linear);
-        let now = event.view.game_time;
-        if !matches!(&variant.standing, Some(s) if s.holds(frame, now)) {
-            let before = variant.standing.take();
-            variant.standing = Some(Standing::new(host, looks, frame, now, before));
+        if !matches!(&variant.standing, Some(s) if s.frame == frame) {
+            variant.standing = Some(Standing::new(host, looks, frame));
         }
         let Some(standing) = &variant.standing else {
             return;
@@ -716,9 +675,9 @@ fn normal(corners: &[[f64; 3]; 4]) -> [f32; 3] {
     cross(side(a, b), side(b, c))
 }
 
-/// Appends `f`'s four vertices, its corners in the schematic being `corners`.
-fn put_face(out: &mut Vec<u8>, f: &Face4, corners: &[[f64; 3]; 4]) {
-    for (corner, uv) in corners.iter().zip(f.uv) {
+/// Appends a face's four vertices, its corners in the schematic being `corners`.
+fn put_face(out: &mut Vec<u8>, uv: [[f32; 2]; 4], corners: &[[f64; 3]; 4]) {
+    for (corner, uv) in corners.iter().zip(uv) {
         out.extend(corner.iter().flat_map(|v| (*v as f32).to_le_bytes()));
         out.extend(uv.iter().flat_map(|v| v.to_le_bytes()));
     }
@@ -866,20 +825,17 @@ mod tests {
             tint: [255; 3],
             shaded: true,
             normal: normal(&east),
-            lit: 0,
         };
-        let lights = [LightCoords::new(3, 12).unwrap()];
         let stands = Pose::at([10.0, 64.0, -20.0]);
-        let colour = |f: &FaceLook, frame: Pose| f.colour(&lights, &normal_turn(&frame));
-        assert_eq!(colour(&face, stands), [153, 153, 153, 0xC3]);
+        let colour = |f: &FaceLook, frame: Pose| f.colour(&normal_turn(&frame));
+        assert_eq!(colour(&face, stands), [153, 153, 153, 255]);
         // It looks north when the ghost is turned, however thin a flip makes it.
         let turned = stands.rotate([0.0, 1.0, 0.0], 90.0, [0.0; 3]);
-        assert_eq!(colour(&face, turned), [204, 204, 204, 0xC3]);
+        assert_eq!(colour(&face, turned), [204, 204, 204, 255]);
         let thin = turned.scale([0.25, 1.0, 1.0]);
-        assert_eq!(colour(&face, thin), [204, 204, 204, 0xC3]);
+        assert_eq!(colour(&face, thin), [204, 204, 204, 255]);
         let shines = FaceLook {
             shaded: false,
-            lit: UNLIT,
             ..face
         };
         assert_eq!(colour(&shines, turned), [255; 4]);
@@ -927,12 +883,30 @@ mod tests {
             || {
                 let (s, world) = TestServer::with_create(&[], &[]);
                 crate::glue::world::with_test_world(world, || {
-                    let mut looks = Looks {
-                        lit: vec![([0; 3], 0), ([1, 0, 0], 7)],
-                        ..Looks::default()
+                    let model = crate::platform::__private::built::model_ref(1, 0);
+                    let copy = |at: [f64; 3]| Copy {
+                        of: [0; 3],
+                        pose: Pose::at(at),
+                        hidden: 0,
                     };
-                    let _ = Standing::new(&s, &mut looks, Pose::at([0.0, 64.0, 0.0]), 0, None);
-                    assert_eq!(looks.coloured.0, [LightCoords::FULL_BRIGHT; 2]);
+                    let face = FaceLook {
+                        tint: [255; 3],
+                        shaded: true,
+                        normal: [0.0, -1.0, 0.0],
+                    };
+                    let sprite = "minecraft:block/stone".to_owned();
+                    let mut looks = Looks {
+                        models: vec![(model, 0xFF_FFFF, vec![copy([0.0; 3]), copy([1.0; 3])])],
+                        faces: vec![Sheaf::new(&s, sprite, vec![0; 4 * FACE_VERTEX], vec![face])],
+                        shaded: None,
+                    };
+                    let stands = Standing::new(&s, &mut looks, Pose::at([0.0, 64.0, 0.0]));
+                    let lights: Vec<_> = stands.models[0].1.iter().map(|m| m.light).collect();
+                    assert_eq!(lights, [LightCoords::FULL_BRIGHT; 2]);
+                    let Kept::Loose(_, colours) = &looks.faces[0].kept else {
+                        panic!("the test's client has no graphics card");
+                    };
+                    assert_eq!(*colours, [128, 128, 128, 255].repeat(4));
                 });
             },
         );

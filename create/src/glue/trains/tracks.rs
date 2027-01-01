@@ -984,6 +984,11 @@ fn pay_item(
     items::debit(&mut *lv.host, player, plan)
 }
 
+/// The most items that curves taken up in one tick drop each on its own, as Create drops all: the
+/// game takes four times as long for twice as many in a tick, a minute for 1,000 curves, at which
+/// its watchdog stops the server (`API_GAPS.md`). The curves past it drop whole stacks.
+const MOST_LOOSE: u32 = 1024;
+
 /// `BezierConnection.spawnItems` for curves taken up with their track: a track at every other
 /// sleeper segment but the last, and two metal girders beside it on a girder curve.
 pub(super) fn drop_curves(lv: &mut ServerLevel<'_>) -> bool {
@@ -1001,9 +1006,17 @@ pub(super) fn drop_curves(lv: &mut ServerLevel<'_>) -> bool {
     for s in taken {
         take_up_both_ends(lv, &s);
     }
+    let mut left = MOST_LOOSE;
     for s in dropped {
         take_up_both_ends(lv, &s);
-        spawn_curve_items(lv, &s);
+        let pieces = curve_cost_of(&s).iter().map(|(_, n)| n).sum();
+        match left.checked_sub(pieces) {
+            Some(rest) => {
+                left = rest;
+                spawn_curve_items(lv, &s);
+            }
+            None => spawn_curve_stacks(lv, &s),
+        }
     }
     any
 }
@@ -1058,12 +1071,28 @@ fn take_up_both_ends(lv: &mut ServerLevel<'_>, s: &Saved) {
     });
 }
 
+fn blocks_drop(lv: &ServerLevel<'_>) -> bool {
+    let drops = lv.level.game_rule(&*lv.host, "minecraft:block_drops");
+    !matches!(drops, Ok(Some(crate::platform::GameRuleValue::Bool(false))))
+}
+
+/// The items of [`spawn_curve_items`] in whole stacks at the middle of the curve.
+fn spawn_curve_stacks(lv: &mut ServerLevel<'_>, s: &Saved) {
+    if !blocks_drop(lv) {
+        return;
+    }
+    let p = s.curve().position(0.5);
+    for stack in curve_stacks(&*lv.host, s) {
+        let y = p[1] + f64::from(3.0f32 / 16.0);
+        let _ = (lv.level).spawn_item(&mut *lv.host, p[0], y, p[2], stack, 10);
+    }
+}
+
 /// `BezierConnection.spawnItems` of one curve, unless the level's blocks drop nothing. The
 /// track drops are of the curve's material item: Create's track for stock and for an unknown or
 /// inactive material.
 pub(super) fn spawn_curve_items(lv: &mut ServerLevel<'_>, s: &Saved) {
-    let drops = lv.level.game_rule(&*lv.host, "minecraft:block_drops");
-    if matches!(drops, Ok(Some(crate::platform::GameRuleValue::Bool(false)))) {
+    if !blocks_drop(lv) {
         return;
     }
     let curve = s.curve();
@@ -1098,22 +1127,30 @@ pub(super) fn give_curve_items(
     player: crate::platform::PlayerRef,
     s: &Saved,
 ) {
+    for stack in curve_stacks(&*lv.host, s) {
+        items::give_back(&mut *lv.host, player, stack);
+    }
+}
+
+/// What a curve gives back: a track for every two segments, rounded up, and two girders for each
+/// on a girder curve.
+fn curve_cost_of(s: &Saved) -> [(String, u32); 2] {
     let tracks = (s.curve().segments as u32).div_ceil(2);
     let girders = if s.girder { tracks * 2 } else { 0 };
-    let mut refund = |id: &str, mut left: u32| {
-        while left > 0 {
-            let n = left.min(64);
-            left -= n;
-            if let Some(stack) = crate::glue::packages::body::new_stack(&*lv.host, id, n) {
-                items::give_back(&mut *lv.host, player, stack);
-            }
+    let track = super::track_materials::item_id_for_material(&s.material);
+    [(track, tracks), ("create:metal_girder".to_owned(), girders)]
+}
+
+/// [`curve_cost_of`] in stacks of 64 at most.
+fn curve_stacks(host: &dyn Host, s: &Saved) -> Vec<crate::platform::ItemStack> {
+    let mut out = Vec::new();
+    for (id, count) in curve_cost_of(s) {
+        for from in (0..count).step_by(64) {
+            let n = (count - from).min(64);
+            out.extend(crate::glue::packages::body::new_stack(host, &id, n));
         }
-    };
-    refund(
-        &super::track_materials::item_id_for_material(&s.material),
-        tracks,
-    );
-    refund("create:metal_girder", girders);
+    }
+    out
 }
 
 /// The key in the track stack's custom data marking its pick (`TRACK_CONNECTING_FROM`).

@@ -25,6 +25,7 @@ use create_engine::printed::{self, Turn};
 use create_engine::schematic::{Mirror, Nbt, Packed, PaletteState, Rotation};
 use create_engine::schematicannon::{Held, Like};
 use create_engine::tank::{Bottle, Fluid};
+use create_engine::trains::SignalState;
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -721,6 +722,9 @@ pub(super) fn shown(
     {
         own.insert(tracks::CURVES.into(), curves);
     }
+    if block == Block::TrackSignal {
+        show_light(&mut own);
+    }
     if matches!(block, Block::CopycatPanel | Block::CopycatStep) {
         let material = match own.get(&COPYCAT_MATERIAL.into()) {
             Some(Tag::String(text)) => text.to_string_lossy().to_string(),
@@ -729,6 +733,24 @@ pub(super) fn shown(
         own.extend(copycat::shown_material(host, level, &material));
     }
     own
+}
+
+/// A signal's light as it was saved, by Create for Java as the name of its state. A ghost is drawn
+/// once and kept: an invalid signal, which blinks, stays dark.
+fn show_light(own: &mut Compound) {
+    let red = match (own.get(&"State".into()), own.get(&tracks::LIGHT.into())) {
+        (Some(Tag::String(name)), _) => {
+            SignalState::named(&name.to_string_lossy()) == SignalState::Red
+        }
+        (_, Some(Tag::Byte(light))) => *light as u8 == create_engine::trains::LIGHT_RED,
+        _ => return,
+    };
+    let light = if red {
+        create_engine::trains::LIGHT_RED
+    } else {
+        create_engine::trains::LIGHT_DARK
+    };
+    own.insert(tracks::LIGHT.into(), Tag::Byte(light as i8));
 }
 
 fn adopt_material(
@@ -1525,6 +1547,38 @@ mod tests {
         Block::MechanicalRoller,
         Block::TrackObserver,
     ];
+
+    /// Issue #1658: a ghost's signal has the light it was saved with, by Create for Java too.
+    #[test]
+    fn a_ghost_s_signal_has_its_saved_light() {
+        use create_engine::trains::{LIGHT_BLINK, LIGHT_DARK, LIGHT_RED};
+        let shown = |key: &str, saved: Tag| {
+            let mut own = Compound::from([(key.into(), saved)]);
+            show_light(&mut own);
+            own.get(&tracks::LIGHT.into()).cloned()
+        };
+        let light = |light: u8| Some(Tag::Byte(light as i8));
+        for (state, is) in [
+            ("RED", LIGHT_RED),
+            ("YELLOW", LIGHT_DARK),
+            ("GREEN", LIGHT_DARK),
+            ("INVALID", LIGHT_DARK),
+        ] {
+            assert_eq!(
+                shown("State", Tag::String(state.into())),
+                light(is),
+                "{state}"
+            );
+        }
+        for (own, is) in [
+            (LIGHT_RED, LIGHT_RED),
+            (LIGHT_BLINK, LIGHT_DARK),
+            (LIGHT_DARK, LIGHT_DARK),
+        ] {
+            assert_eq!(shown(tracks::LIGHT, Tag::Byte(own as i8)), light(is));
+        }
+        assert_eq!(shown("Other", Tag::Byte(1)), None);
+    }
 
     #[test]
     fn every_filtered_block_prints_its_filter() {

@@ -176,9 +176,72 @@ pub fn vault_at(at: Dir3, axis: Axis, same: impl Fn(Dir3) -> bool) -> Option<Dir
         .then_some(least)
 }
 
+/// The part of an image that one frame of an animated texture is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Frame {
+    scale: [f32; 2],
+    offset: [f32; 2],
+}
+
+impl Frame {
+    /// Width and height as the first 24 bytes of a PNG file say them.
+    pub fn png_size(head: &[u8; 24]) -> Option<[u32; 2]> {
+        let number = |at: usize| u32::from_be_bytes(std::array::from_fn(|i| head[at + i]));
+        (head.starts_with(b"\x89PNG\r\n\x1a\n") && &head[12..16] == b"IHDR")
+            .then(|| [number(16), number(20)])
+    }
+
+    /// Frame `index` of an `image` cut into frames of `size` row by row
+    /// (`AnimationMetadataSection.calculateFrameSize`: what isn't given is the image's, and squares
+    /// if neither is). None if the image has no such frame.
+    pub fn of(image: [u32; 2], size: [Option<u32>; 2], index: u32) -> Option<Self> {
+        let size = match size {
+            [None, None] => [image[0].min(image[1]); 2],
+            [w, h] => [w.unwrap_or(image[0]), h.unwrap_or(image[1])],
+        };
+        let [across, down] = [0, 1].map(|i| image[i].checked_div(size[i]).unwrap_or(0));
+        let at = [index.checked_rem(across)?, index / across];
+        (at[1] < down).then(|| {
+            let part = |n: u32, i: usize| (f64::from(n) / f64::from(image[i])) as f32;
+            Frame {
+                scale: [0, 1].map(|i| part(size[i], i)),
+                offset: [0, 1].map(|i| part(at[i] * size[i], i)),
+            }
+        })
+    }
+
+    /// Where in the image `uv` of the frame is.
+    pub fn at(&self, uv: [f32; 2]) -> [f32; 2] {
+        [0, 1].map(|i| uv[i] * self.scale[i] + self.offset[i])
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `AnimationMetadataSection.calculateFrameSize` and a texture's frames row by row.
+    #[test]
+    fn a_frame_is_its_part_of_the_image() {
+        let of = |image, size, index| {
+            Frame::of(image, size, index).map(|f| [f.at([0.0; 2]), f.at([1.0; 2])])
+        };
+        let all = Some([[0.0, 0.0], [1.0, 1.0]]);
+        assert_eq!(of([128, 128], [None; 2], 0), all);
+        assert_eq!(of([128, 256], [None; 2], 1), Some([[0.0, 0.5], [1.0, 1.0]]));
+        let wide = [Some(64), Some(64)];
+        assert_eq!(of([128, 128], wide, 1), Some([[0.5, 0.0], [1.0, 0.5]]));
+        assert_eq!(of([128, 128], wide, 2), Some([[0.0, 0.5], [0.5, 1.0]]));
+        assert_eq!(of([128, 128], wide, 4), None);
+        for nothing in [[0, 0], [16, 0]] {
+            assert_eq!(of(nothing, [None; 2], 0), None);
+        }
+        assert_eq!(of([16, 16], [Some(0), Some(32)], 0), None);
+        let mut head = *b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x80\0\0\x01\0";
+        assert_eq!(Frame::png_size(&head), Some([128, 256]));
+        head[0] = 0;
+        assert_eq!(Frame::png_size(&head), None);
+    }
 
     const ALL: [&str; 4] = ["up", "right", "down", "left"];
 

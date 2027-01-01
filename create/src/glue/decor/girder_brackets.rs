@@ -225,13 +225,22 @@ mod tests {
         const ENCASED: &str = "create:metal_girder_encased_shaft[axis=x,bottom=false,top=false]";
         const PLACARD: &str = "create:placard[face=wall,facing=east]";
         const SOLID: &str = "minecraft:stone";
+        const HALF: &str = "create:brass_casing";
         isolated_assembly(
             "glue::decor::girder_brackets::tests::a_riding_girder_has_its_brackets_from_the_blocks_with_it",
             || {
-                let extra = [(GIRDER, 0), (ENCASED, 0), (PLACARD, 0), (SOLID, 0)];
+                let extra = [
+                    (GIRDER, 0),
+                    (ENCASED, 0),
+                    (PLACARD, 0),
+                    (SOLID, 0),
+                    (HALF, 0),
+                ];
                 let (mut s, world) = TestServer::with_create(&extra, &[]);
                 let hollow = [SHAFT_X, PLACARD].map(|name| s.state(name));
                 s.hollow.extend(hollow);
+                let half = s.state(HALF);
+                s.outlines.insert(half, [0.5, 0.0, 0.0, 1.0, 1.0, 1.0]);
                 crate::glue::world::with_test_world(world, || {
                     let bracket = |facing: &str| {
                         let text = format!(
@@ -255,6 +264,9 @@ mod tests {
                     assert_eq!(sides(ENCASED, &all), [Dir::North, Dir::South]);
                     assert_eq!(sides(SOLID, &all), []);
                     assert_eq!(sides(GIRDER, &[]), []);
+                    // The face toward the girder counts.
+                    let half = MODELS.map(|(d, _)| (d, HALF, None));
+                    assert_eq!(sides(GIRDER, &half), [Dir::West]);
                     let to = |d, entity| sides(GIRDER, &[(d, SHAFT_X, entity)]);
                     assert_eq!(to(Dir::East, None), []);
                     assert_eq!(to(Dir::East, Some(&east)), [Dir::East]);

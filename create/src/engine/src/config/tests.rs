@@ -321,6 +321,100 @@ fn a_table_written_with_dots_gets_no_line_of_its_own() {
     assert!(out.contains("[kinetics.stats]\n"), "{out}");
 }
 
+/// TOML lets no table in braces have a line of its own either.
+#[test]
+fn a_table_in_braces_is_read_and_written_into() {
+    let set = |text: &str, c: Change, to: &str| {
+        let c = [c];
+        let new = Server::read(text).0.changed(&c).unwrap();
+        assert_eq!(new.write_into(text, &c), to);
+        assert_eq!(Server::read(to), (new, vec![]), "{to}");
+    };
+    let belt = || change("kinetics", "maxBeltLength", Datum::Int(9));
+    let damage = || change("kinetics", "crushingDamage", Datum::Int(5));
+    let fast = || change("kinetics.stats", "fastSpeed", Datum::Float(90.0));
+    let (s, trouble) = Server::read("kinetics = { maxBeltLength = 7, stats.mediumSpeed = 31.0 }");
+    assert_eq!((s.max_belt_length, s.medium_speed), (7, 31.0));
+    assert_eq!(trouble, []);
+    let text = "kinetics = { maxBeltLength = 7 } # mine\n\n[recipes]\n";
+    set(text, belt(), &text.replace('7', "9"));
+    set(
+        text,
+        damage(),
+        &text.replace("7 }", "7, crushingDamage = 5 }"),
+    );
+    set(
+        text,
+        fast(),
+        &text.replace("7 }", "7, stats.fastSpeed = 90.0 }"),
+    );
+    let text = "[kinetics]\nstats = {} # } mine\nmaxBeltLength = 7";
+    set(text, fast(), &text.replace("{}", "{ fastSpeed = 90.0 }"));
+    let under = Server::read(text).0.changed(&[damage()]).unwrap();
+    let under = under.write_into(text, &[damage()]);
+    assert!(under.ends_with("7\n\t#.\n\t#Damage dealt by active Crushing Wheels.\n\t#Default: 4\n\t#Range: > 0\n\tcrushingDamage = 5"), "{under}");
+    // The innermost one; over several lines, as later versions of TOML have them.
+    let text = "kinetics = {\n  contraptions = { movableObsidian = \"MOVABLE\" }, # }\n  stats = { \
+                mediumSpeed = 31.0, },\n}\n[recipes]\n";
+    set(
+        text,
+        fast(),
+        &text.replace("31.0,", "31.0, fastSpeed = 90.0,"),
+    );
+    set(
+        text,
+        damage(),
+        &text.replace("31.0, }", "31.0, }, crushingDamage = 5"),
+    );
+    // What no setting of Create's is stands in no one's way.
+    for mine in ["1979-05-27", "0b1", "\"\\u00e9 }\""] {
+        let text = format!("kinetics = {{ mine = {mine}, maxBeltLength = 7 }}\n");
+        let new = Server::read(&text).0.changed(&[damage()]).unwrap();
+        let written = new.write_into(&text, &[damage()]);
+        assert_eq!(written, text.replace("7 }", "7, crushingDamage = 5 }"));
+        assert_eq!((new.max_belt_length, Server::read(&written).0), (7, new));
+    }
+    // Where one value belongs, they go as a whole.
+    let text = "[kinetics]\nmaxBeltLength = { a = 1 }\n";
+    set(text, belt(), "[kinetics]\nmaxBeltLength = 9\n");
+    for bad in [
+        "{ maxBeltLength 7 }",
+        "{ maxBeltLength = 7",
+        "{ maxBeltLength = 7 } 8",
+    ] {
+        let (s, trouble) = Server::read(&format!("kinetics = {bad}\n"));
+        assert_eq!((s, trouble.len()), (Server::default(), 1), "{bad}");
+    }
+    let deep = "a = {".repeat(100_000);
+    assert_eq!(Server::read(&deep).0, Server::default());
+}
+
+/// `\"` ends no text, and one or two quotes may stand right before the last three.
+#[test]
+fn a_text_over_several_lines_ends_where_toml_ends_it() {
+    let belt = change("kinetics", "maxBeltLength", Datum::Int(9));
+    for mine in [
+        "\"\"\"\nsay \\\"\"\"\n[recipes]\n\"\"\"",
+        "\"\"\"\n\\\\\"\"\"",
+        "\"\"\"\nsay \"so\"\"\"\"\"",
+        "'''\n\\''''",
+        "[ \"\"\"\n] \\\"\"\"\"\"\", 1,\n]",
+    ] {
+        let text = format!("[kinetics]\nmine = {mine}\n[logistics]\n");
+        let new = Server::read(&text)
+            .0
+            .changed(std::slice::from_ref(&belt))
+            .unwrap();
+        let written = new.write_into(&text, std::slice::from_ref(&belt));
+        assert!(
+            written.starts_with(&format!("[kinetics]\nmine = {mine}\n\t#.")),
+            "{written}"
+        );
+        assert!(written.ends_with("\tmaxBeltLength = 9\n[logistics]\n"));
+        assert_eq!(Server::read(&written).0, new, "{written}");
+    }
+}
+
 #[test]
 fn every_setting_is_written_into_the_file_it_is_read_from() {
     let mut server = Server::default();

@@ -478,10 +478,12 @@ fn light_near(lv: &ServerLevel<'_>, p: [i32; 3], own: bool) -> u32 {
     c(sky) | c(block) << 8
 }
 
-/// `resolveFlagAngle`: the nearest way to the axis of the track times the step.
+/// `resolveFlagAngle`: the nearest way to the last axis of the track times the step, north or south
+/// along a diagonal (`Direction.getNearest`).
 fn flag_way(shape: TrackShape, step: f64) -> [i32; 2] {
-    let [x, _, z] = shape.axes()[0].map(|v| v * step);
-    if x.abs() >= z.abs() {
+    let axis = shape.axes().last().copied().unwrap_or_default();
+    let [x, _, z] = axis.map(|v| v * step);
+    if x.abs() > z.abs() {
         [x.signum() as i32, 0]
     } else {
         [0, z.signum() as i32]
@@ -888,6 +890,26 @@ mod tests {
                 });
             },
         );
+    }
+
+    /// Issue #1658, `resolveFlagAngle`: a crossing's flag goes by the last of its directions, a
+    /// diagonal's north or south.
+    #[test]
+    fn a_flag_goes_by_the_last_way_of_its_track() {
+        for (shape, way) in [
+            (TrackShape::Zo, [0, 1]),
+            (TrackShape::Xo, [1, 0]),
+            (TrackShape::CrO, [1, 0]),
+            (TrackShape::Pd, [0, 1]),
+            (TrackShape::Nd, [0, 1]),
+            (TrackShape::CrD, [0, 1]),
+            (TrackShape::CrPdx, [0, 1]),
+            (TrackShape::CrNdx, [0, 1]),
+            (TrackShape::Ae, [1, 0]),
+        ] {
+            assert_eq!(flag_way(shape, 1.0), way, "{shape:?}");
+            assert_eq!(flag_way(shape, -1.0), way.map(|v: i32| -v), "{shape:?}");
+        }
     }
 
     #[test]

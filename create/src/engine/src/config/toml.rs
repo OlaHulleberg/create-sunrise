@@ -36,7 +36,26 @@ struct Placed {
     value: Datum,
     /// The value itself, without the comment behind it.
     at: std::ops::Range<usize>,
+    /// What is in it, if it is a table in braces.
+    inside: Option<Inside>,
 }
+
+/// The values in a table in braces, and it and the tables in it, each behind those it stands in.
+#[derive(Default)]
+struct Inside {
+    values: Vec<Placed>,
+    tables: Vec<Braces>,
+}
+
+struct Braces {
+    section: String,
+    /// Behind its last value, or its opening brace when it has none.
+    end: usize,
+    empty: bool,
+}
+
+/// How deep tables in braces may stand in each other: a client sends such text too.
+const MOST_BRACES: usize = 8;
 
 /// What a line of a file is.
 enum Line {
@@ -84,16 +103,19 @@ fn lines(text: &str) -> impl Iterator<Item = (std::ops::Range<usize>, Line)> + '
                 Some(len) => (Datum::Other, len),
                 None => datum(rest)?,
             };
-            let name = path.pop()?;
             if !table.is_empty() {
                 path.insert(0, table.clone());
             }
+            let mut inside = Inside::default();
+            let whole = braces(text, at, &path.join("."), table, &mut inside, MOST_BRACES);
+            let name = path.pop()?;
             Some(Placed {
                 under: table.clone(),
                 section: path.join("."),
                 name,
                 value,
                 at: at..at + len,
+                inside: (whole == Some(at + len)).then_some(inside),
             })
         });
         if let Some(v) = &read {
@@ -107,23 +129,30 @@ fn lines(text: &str) -> impl Iterator<Item = (std::ops::Range<usize>, Line)> + '
 
 /// Each value of `text` with its table and name, in order; the number of a line that can't be read, from 1.
 pub fn read(text: &str) -> Vec<Result<(String, String, Datum), usize>> {
-    let read = lines(text).enumerate().filter_map(|(i, (_, line))| {
-        Some(match line {
-            Line::Nothing | Line::Table(_) => return None,
-            Line::Value(v) => Ok((v.section, v.name, v.value)),
-            Line::Lost | Line::Unreadable => Err(i + 1),
-        })
+    let read = lines(text).enumerate().flat_map(|(i, (_, line))| {
+        let one = |v: Placed| Ok((v.section, v.name, v.value));
+        match line {
+            Line::Nothing | Line::Table(_) => Vec::new(),
+            Line::Value(Placed {
+                inside: Some(inside),
+                ..
+            }) => inside.values.into_iter().map(one).collect(),
+            Line::Value(v) => vec![one(v)],
+            Line::Lost | Line::Unreadable => vec![Err(i + 1)],
+        }
     });
     read.collect()
 }
 
 /// `text` with `e`'s value for the setting, and nothing else changed: in the line that has it (the last one, which is the
 /// one that counts), else in a line of its own at the end of its table, else in a table of its own at the end. A table that
-/// keys with dots have made can't have a line of its own as well: the setting goes behind them, with dots too.
+/// keys with dots have made can't have a line of its own as well: the setting goes behind them, with dots too. Nor can one
+/// in braces: the setting goes into them, without its comment.
 pub(super) fn set(text: &str, e: &Entry, default: &Datum) -> String {
     let mut there = None;
     let mut table = None;
     let mut dotted = None;
+    let mut braces: Option<Braces> = None;
     let mut open = false;
     let of_it = |table: &str| {
         let inner = table.strip_prefix(e.section);
@@ -141,8 +170,20 @@ pub(super) fn set(text: &str, e: &Entry, default: &Datum) -> String {
                 if open {
                     table = Some(span.end);
                 }
-                if v.section == e.section && v.name == e.name {
+                let is_it = |v: &Placed| v.section == e.section && v.name == e.name;
+                if is_it(&v) {
                     there = Some(v.at);
+                }
+                let inside = v.inside.unwrap_or_default();
+                if let Some(v) = inside.values.into_iter().rfind(is_it) {
+                    there = Some(v.at);
+                }
+                let around = |b: &Braces| {
+                    let inner = e.section.strip_prefix(&*b.section);
+                    inner.is_some_and(|more| more.is_empty() || more.starts_with('.'))
+                };
+                if let Some(b) = inside.tables.into_iter().rfind(around) {
+                    braces = Some(b);
                 }
                 if of_it(&v.section) && !of_it(&v.under) {
                     let path = e.section[v.under.len()..].trim_start_matches('.');
@@ -157,6 +198,18 @@ pub(super) fn set(text: &str, e: &Entry, default: &Datum) -> String {
     let mut out = text.to_owned();
     if let Some(at) = there {
         out.replace_range(at, &e.value.to_string());
+        return out;
+    }
+    if let Some(b) = braces {
+        let path = e.section[b.section.len()..].trim_start_matches('.');
+        let dot = if path.is_empty() { "" } else { "." };
+        let new = format!("{path}{dot}{} = {}", e.name, e.value);
+        let new = if b.empty {
+            format!(" {new} ")
+        } else {
+            format!(", {new}")
+        };
+        out.insert_str(b.end, &new);
         return out;
     }
     let mut new = String::new();
@@ -236,22 +289,118 @@ fn string(s: &str) -> Option<(String, &str)> {
             'n' => '\n',
             't' => '\t',
             c @ ('"' | '\\') => c,
+            'u' | 'U' | 'b' | 'f' | 'r' => '\u{fffd}',
             _ => return None,
         });
     }
     None
 }
 
+/// Reads the table in braces at `at` of `text`, which is table `section`, into `out`: where it ends. None for anything else.
+fn braces(
+    text: &str,
+    at: usize,
+    section: &str,
+    under: &str,
+    out: &mut Inside,
+    depth: usize,
+) -> Option<usize> {
+    let depth = depth.checked_sub(1)?;
+    let behind = |rest: &str| text.len() - rest.len();
+    let mut end = behind(text[at..].strip_prefix('{')?);
+    let mut rest = gap(&text[end..])?;
+    let (me, mut empty) = (out.tables.len(), true);
+    out.tables.push(Braces {
+        section: section.to_owned(),
+        end,
+        empty,
+    });
+    while !rest.starts_with('}') {
+        let (mut path, value) = key(rest)?;
+        let value = value.strip_prefix('=')?.trim_start();
+        path.insert(0, section.to_owned());
+        let from = behind(value);
+        if value.starts_with('{') {
+            end = braces(text, from, &path.join("."), under, out, depth)?;
+        } else {
+            let (value, len) = inner(value)?;
+            end = from + len;
+            out.values.push(Placed {
+                under: under.to_owned(),
+                name: path.pop()?,
+                section: path.join("."),
+                value,
+                at: from..end,
+                inside: None,
+            });
+        }
+        empty = false;
+        rest = gap(&text[end..])?;
+        match rest.strip_prefix(',') {
+            Some(more) => rest = gap(more)?,
+            None if rest.starts_with('}') => {}
+            None => return None,
+        }
+    }
+    (out.tables[me].end, out.tables[me].empty) = (end, empty);
+    Some(behind(rest) + 1)
+}
+
+/// `s` from its next character that is neither space nor comment.
+fn gap(mut s: &str) -> Option<&str> {
+    loop {
+        s = s.trim_start();
+        if !s.starts_with('#') {
+            return Some(s);
+        }
+        s = &s[s.find('\n')?..];
+    }
+}
+
+/// A value in braces but no table, and how long it is.
+fn inner(s: &str) -> Option<(Datum, usize)> {
+    if let Some(len) = long_value(s) {
+        return Some((Datum::Other, len));
+    }
+    if s.starts_with(['"', '\'']) {
+        let (text, rest) = string(s)?;
+        return Some((Datum::Text(text), s.len() - rest.len()));
+    }
+    let word = s.split([',', '}', '#', '\n']).next()?.trim_end();
+    (!word.is_empty()).then(|| (plain(word).unwrap_or(Datum::Other), word.len()))
+}
+
 /// How long the list, table or text over several lines at the start of `s` is, with nothing but a comment behind it.
 /// None for any other value, and for one that doesn't end.
 fn whole_value(s: &str) -> Option<usize> {
+    let at = long_value(s)?;
+    ends(s[at..].lines().next().unwrap_or("")).then_some(at)
+}
+
+/// How long the text in three quotes at the start of `s` is: a quote behind a `\\` is in it, unless the quotes are `'''`,
+/// and so are one or two right before the last three.
+fn long_text(s: &str, quote: &str) -> Option<usize> {
+    let mut at = 3;
+    while !s[at..].starts_with(quote) {
+        let mut chars = s[at..].chars();
+        at += match chars.next()? {
+            '\\' if quote != "'''" => 1 + chars.next()?.len_utf8(),
+            c => c.len_utf8(),
+        };
+    }
+    let more = s[at + 3..].chars().take(2);
+    Some(at + 3 + more.take_while(|c| quote.starts_with(*c)).count())
+}
+
+/// [`whole_value`], whatever is behind it.
+fn long_value(s: &str) -> Option<usize> {
     let mut depth = 0;
     let mut at = 0;
     loop {
         let rest = &s[at..];
         let long = [r#"""""#, "'''"].into_iter().find(|q| rest.starts_with(q));
         at += match (long, rest.chars().next()?) {
-            (Some(quote), _) => 3 + rest[3..].find(quote)? + 3,
+            (Some(quote), _) => long_text(rest, quote)?,
             (_, '"' | '\'') if depth > 0 => {
                 let line = rest.lines().next()?;
                 line.len() - string(line)?.1.len()
@@ -269,7 +418,7 @@ fn whole_value(s: &str) -> Option<usize> {
             _ => return None,
         };
         if depth == 0 {
-            return ends(s[at..].lines().next().unwrap_or("")).then_some(at);
+            return Some(at);
         }
     }
 }
