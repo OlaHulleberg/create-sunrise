@@ -182,7 +182,9 @@ pub(super) fn unpack(tag: &mut Tag) {
         && let Some(Tag::ByteArray(raw)) = c.get(&BYTES.into())
     {
         match Tag::from_network_bytes(raw, Some(u64::MAX)) {
-            Ok((whole, _)) => *tag = whole,
+            Ok((whole @ Tag::Compound(_), _)) => *tag = whole,
+            // Not ours: an item can hold anything under the key.
+            Ok(_) => (),
             Err(e) => log::error!("create: boxes in boxes can't be read: {e}"),
         }
         return;
@@ -312,6 +314,34 @@ pub(super) mod tests {
         // A cart takes an item like that in and gives it out as it was.
         let item = Compound::from([("s".into(), in_item(holding(60), "a test"))]);
         assert!(unpacked(&packed(item.clone(), ATTACHED, "a test")) == item);
+    }
+
+    /// A creative player's item can have any bytes under the key.
+    #[test]
+    fn bytes_that_are_no_compound_stay_as_they_are() {
+        let whole = Tag::Compound(holding(6)).to_network_bytes().unwrap();
+        let deep = [[9, 0, 0, 0, 1].repeat(100_000), vec![0]].concat();
+        let long = vec![10, 9, 0, 1, b'a', 3, 127, 255, 255, 255];
+        let list = vec![9, 0, 127, 255, 255, 255];
+        let array = vec![10, 7, 0, 1, b'a', 127, 255, 255, 255, 0];
+        let hostile = [
+            vec![],
+            vec![0],
+            vec![3, 0, 0, 0, 1],
+            deep,
+            long,
+            list,
+            array,
+        ];
+        for raw in hostile
+            .into_iter()
+            .chain((0..whole.len()).map(|n| whole[..n].to_vec()))
+        {
+            let item = Compound::from([(BYTES.into(), Tag::ByteArray(raw.clone()))]);
+            let data = Compound::from([("item".into(), Tag::Compound(item))]);
+            assert!(unpacked(&data) == data, "{} bytes", raw.len());
+            assert!(out_of_item(&Tag::ByteArray(raw)).is_none());
+        }
     }
 
     #[test]

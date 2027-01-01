@@ -300,6 +300,17 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn what_is_nested_past_the_format_is_read_back() {
+        let world = TempDir::new("create-world");
+        let boxes = Tag::Compound(crate::glue::nested::tests::boxes(126));
+        let inside = (0..20).fold(boxes, |t, _| Tag::List(vec![t]));
+        let data = Compound::from([("a".into(), inside)]);
+        assert!(Tag::Compound(data.clone()).to_network_bytes().is_err());
+        assert!(put(world.path(), "a.nbt", data.clone()));
+        assert!(read(world.path(), "a.nbt").unwrap() == Some(data));
+    }
+
+    #[test]
     fn a_part_of_a_file_is_encoded_as_on_its_own() {
         let deep = |n| (0..n).fold(Tag::Int(7), |t, _| Tag::List(vec![t]));
         for tag in [Tag::Compound(data(3)), deep(1), deep(507)] {

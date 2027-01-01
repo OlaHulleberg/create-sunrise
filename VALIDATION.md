@@ -33,7 +33,10 @@ More than about 110 deep the game itself disconnects a client that is to see the
 trains with them are fine. What no reader could take back (over 512 lists and compounds in one another) is left out, the innermost first, with an error in the log: only unit tests have that, commands
 can't make it. A cart or package saved by main with too deep boxes stays lost: the game leaves the entity out as it loads the chunk, without a line in the log (`API_GAPS.md`).
 
-A structure's blocks are checked as they are set down, as in Create.
+Data that only an operator may give a block isn't set down with a structure; a lectern keeps any book.
+
+Played again in review, single player and server: boxes and packages 1 to 126 deep in carts and on the ground, killed, closed and
+unloaded; 15 kinds of block with data landed as they left; worlds of 0.2.13 and 0.2.14 opened, and one of 0.2.14 back and forth.
 
 Not played: 20 deep in the 16 and the trains, a cart through a portal with such boxes, opening a world of this version with an older one (it wouldn't read the deep boxes).
 

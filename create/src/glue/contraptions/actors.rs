@@ -2809,7 +2809,7 @@ impl HeldRelease<ItemStack> for ServerHeld<'_, '_> {
             && let Some(state) =
                 (entity.position(&*self.0.host)).and_then(|pos| self.0.block_state(pos))
         {
-            match saved_data::process(&*self.0.host, state.block(), &kind, saved) {
+            match saved_data::process_landed(&*self.0.host, state.block(), &kind, saved) {
                 Some(processed) => saved = processed,
                 None => return true,
             }
@@ -11381,20 +11381,39 @@ mod tests {
         const SIGN: &str = "minecraft:oak_sign";
         const CHEST: &str = "minecraft:chest";
         const SPAWNER: &str = "minecraft:spawner";
-        const KINDS: [&str; 4] = [COMMANDS, "minecraft:sign", CHEST, "minecraft:mob_spawner"];
+        const LECTERN: &str = "minecraft:lectern";
+        const KINDS: [&str; 5] = [
+            COMMANDS,
+            "minecraft:sign",
+            CHEST,
+            "minecraft:mob_spawner",
+            LECTERN,
+        ];
         isolated_assembly(
             "glue::contraptions::actors::tests::what_lands_has_only_the_data_create_lets_it_have",
             || {
-                let names = [COMMANDS, SIGN, CHEST, SPAWNER];
+                let names = [COMMANDS, SIGN, CHEST, SPAWNER, LECTERN];
                 let (mut s, world) =
                     TestServer::with_extra_states(&[], &names.map(|n| (n, 0)), |r| {
                         game_kinds(r, &KINDS);
-                        for name in [COMMANDS, SIGN, CHEST, SPAWNER] {
+                        for name in [COMMANDS, SIGN, CHEST, SPAWNER, LECTERN] {
                             r.block_key(name);
                         }
                     });
                 s.tag_block("minecraft:all_signs", SIGN);
-                let saved = Compound::from([("front_item".into(), Tag::Int(1))]);
+                // A page whose text can't be read, which the check takes for one to click.
+                let pages = Tag::compound([("pages", Tag::List(vec![Tag::Int(1)]))]);
+                let book = Tag::compound([(
+                    "components",
+                    Tag::compound([("minecraft:written_book_content", pages)]),
+                )]);
+                let cart =
+                    Tag::compound([("id", Tag::String("minecraft:command_block_minecart".into()))]);
+                let saved = Compound::from([
+                    ("front_item".into(), Tag::Int(1)),
+                    ("Book".into(), book),
+                    ("SpawnData".into(), Tag::compound([("entity", cart)])),
+                ]);
                 with_test_world(world, || {
                     for (i, (name, kind)) in names.into_iter().zip(KINDS).enumerate() {
                         for (z, back) in [Back::Landed, Back::Standing].into_iter().enumerate() {
@@ -11402,7 +11421,8 @@ mod tests {
                             s.game_entity(pos, name, kind, Compound::new());
                             let mut lv = s.level();
                             let entity = lv.host.block_entity(lv.level, pos).unwrap();
-                            let blank = i < 2 && back == Back::Landed;
+                            let blank =
+                                back == Back::Landed && [COMMANDS, SIGN, SPAWNER].contains(&name);
                             assert!(ServerHeld(&mut lv, back).replace_data(entity, &saved));
                             let data = if blank {
                                 Compound::new()
