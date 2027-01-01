@@ -1411,8 +1411,42 @@ fn ported(tag: &Nbt, up: Upgrade<'_>) -> Option<(Nbt, bool)> {
     Some((Nbt::compound(out), false))
 }
 
-/// A stack's components with Create's own where the port keeps them, but for a minecart's structure,
-/// which stays.
+/// Create's components the port may read nothing of: a tool's or a click's passing state, and those
+/// not as Create writes them.
+const PASSING: [&str; 23] = [
+    "belt_first_shaft",
+    "chromatic_compound_collecting_light",
+    "click_to_link_data",
+    "inferred_from_recipe",
+    "package_order_context",
+    "potion_fluid_bottle_type",
+    "sand_paper_jei",
+    "sand_paper_polishing",
+    "schematic_hash",
+    "schematicannon_options",
+    "shaper_swap",
+    "symmetry_wand_simulate",
+    "track_connecting_from",
+    "track_extend_curve",
+    "track_targeting_item_bezier",
+    "track_targeting_item_selected_direction",
+    "track_targeting_item_selected_pos",
+    "linked_controller_items",
+    "package_order_data",
+    "placement_pattern",
+    "shaper_block_used",
+    "shopping_list",
+    "shopping_list_address",
+];
+
+/// Whether component `name`, which [`ours`] doesn't read, is one an addon added under Create's
+/// name.
+fn addons(name: &str) -> bool {
+    !PASSING.contains(&name) && !name.starts_with("clipboard_")
+}
+
+/// A stack's components with Create's own where the port keeps them, but for a minecart's structure
+/// and what an addon keeps under Create's name, which stay.
 fn kept(components: &Map, up: Upgrade<'_>) -> Map {
     let mut kept = Map::new();
     let mut custom = Map::new();
@@ -1425,7 +1459,13 @@ fn kept(components: &Map, up: Upgrade<'_>) -> Map {
             if key == mounted::DATA_KEY {
                 kept.insert(key.clone(), value.clone());
             }
-            custom.extend(ours(name, value, up));
+            match ours(name, value, up) {
+                Some(read) => custom.extend([read]),
+                None if addons(name) => {
+                    kept.insert(key.clone(), value.clone());
+                }
+                None => {}
+            }
         } else if key == CUSTOM {
             if let Nbt::Compound(c) = value {
                 custom.extend(c.clone());
@@ -1564,6 +1604,7 @@ fn ours(name: &str, value: &Nbt, up: Upgrade<'_>) -> Option<(String, Nbt)> {
         }
         "symmetry_wand"
         | "symmetry_wand_enable"
+        | "shaper_block_data"
         | "shaper_brush"
         | "shaper_brush_params"
         | "shaper_tool"
@@ -2483,6 +2524,39 @@ mod tests {
             stack(id, 1),
             vec![("components", Nbt::compound(components))],
         )
+    }
+
+    /// An addon may register components under Create's name: what it keeps there stays, also in a box
+    /// or a shell in a block.
+    #[test]
+    fn what_an_addon_keeps_under_create_s_name_stays_on_a_stack_in_a_box() {
+        let java = made(
+            "create:filter",
+            vec![
+                ("create:filter_items_blacklist", Nbt::Byte(1)),
+                ("create:mymod_charge", Nbt::Int(7)),
+                ("create:schematic_hash", Nbt::Int(1)),
+                ("create:clipboard_mymod", Nbt::Int(1)),
+            ],
+        );
+        let own = Nbt::compound([("create:filter_items_blacklist", Nbt::Byte(1))]);
+        let want = made(
+            "create:filter",
+            vec![("create:mymod_charge", Nbt::Int(7)), (CUSTOM, own)],
+        );
+        let inside = |stack: &Nbt| {
+            let slot = Nbt::compound([("item", stack.clone()), ("slot", Nbt::Int(3))]);
+            made(
+                "minecraft:shulker_box",
+                vec![(HOLDS[0], Nbt::List(vec![slot]))],
+            )
+        };
+        let held = vec![at(0, java.clone()), at(1, inside(&java))];
+        let data = read_as(Block::ItemVault, vec![("Inventory", handler(20, held))]);
+        assert_eq!(
+            items(&data),
+            [slot(0, want.clone()), slot(1, inside(&want))]
+        );
     }
 
     #[test]

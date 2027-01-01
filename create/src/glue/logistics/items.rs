@@ -492,12 +492,13 @@ fn sketch(nbt: &Compound, depth: u8) -> u64 {
     })
 }
 
-/// What the indices of `from` hold of what `test` passes.
+/// What the indices of `from` hold of what `test` passes, its stacks of Create for Java read first.
 pub fn offers(
     host: &mut dyn ServerHost,
     from: &dyn ResourceHandler<ItemResource>,
     test: impl Fn(&mut dyn ServerHost, &ItemResource) -> bool,
 ) -> Vec<Offer> {
+    crate::glue::items::read_in(host, from);
     let size = from.size(host);
     let offer = |i| {
         let r = from.resource(host, i).filter(|r| test(host, r))?;

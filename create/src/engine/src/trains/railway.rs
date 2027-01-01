@@ -10,6 +10,7 @@ use super::observers::ObserverBlock;
 use super::points::EdgePoint;
 use super::signals::{Occupancy, SignalBlock, SignalState};
 use super::train::{Paces, Run, TrainOnTrack};
+use crate::Block;
 use crate::config::Server;
 use crate::network::{Laid, Network, Place, SignalType, dot};
 use crate::schedule::{Inputs, Known, KnownStation, Order, Schedule, station_matches};
@@ -201,40 +202,72 @@ impl Railway {
 
     /// A track, station, signal, track observer or addon edge point at `pos` is gone.
     pub fn remove(&mut self, pos: Place) {
-        let signal = self.signals.remove(&pos).is_some();
-        self.targets.remove(&pos);
-        self.turned.remove(&pos);
-        self.laid.blocks.remove(&pos);
-        self.light_holds.remove(&pos);
-        if signal && self.lights.remove(&pos).is_some() {
-            self.lights_changed.push((pos, None));
-        }
-        let observer = self.observers.remove(&pos).is_some();
-        let point = self.points.remove(&pos).is_some();
-        self.passed.remove(&pos);
-        self.net.set_point_penalty(pos, None);
-        self.assembling.remove(&pos);
-        self.prev_train_names.remove(&pos);
         let moved = self.moved_schedules.remove(&pos).is_some();
         if let Some(s) = self.auto_schedules.remove(&pos).filter(|_| !moved) {
             self.dropped_schedules.push((pos, s));
         }
-        let station = self.stations.remove(&pos);
-        self.awaited.remove(&pos);
-        if let Some(name) = &station {
-            self.removed_stations.push(pos);
-            self.station_gone(pos, name);
-        }
+        let point = self.points.remove(&pos).is_some();
+        self.remove_points(pos, None);
+        self.laid.blocks.remove(&pos);
+        self.passed.remove(&pos);
+        self.net.set_point_penalty(pos, None);
         let bound = self.portals.remove(&pos);
         self.partners_gone.extend(bound);
-        if self.tracks.remove(&pos).is_some()
-            || bound.is_some()
-            || station.is_some()
-            || signal
-            || observer
-            || point
-        {
+        if self.tracks.remove(&pos).is_some() || bound.is_some() || point {
             self.dirty = true;
+        }
+    }
+
+    /// Whether a station, signal or track observer is known at `pos` whose block isn't the one
+    /// that `stands` there.
+    pub fn lacks_block(&self, pos: Place, stands: Option<Block>) -> bool {
+        (stands != Some(Block::TrackStation) && self.stations.contains_key(&pos))
+            || (stands != Some(Block::TrackSignal) && self.signals.contains_key(&pos))
+            || (stands != Some(Block::TrackObserver) && self.observers.contains_key(&pos))
+    }
+
+    /// The file has a station, signal or track observer at `pos` that the world, in which `stands`
+    /// is there, was written without: it goes, and what a station held went with its block.
+    pub fn lose_points(&mut self, pos: Place, stands: Option<Block>) {
+        if stands != Some(Block::TrackStation) {
+            self.schedule_was_moved(pos);
+        }
+        self.remove_points(pos, stands);
+    }
+
+    /// The station, signal and track observer at `pos` go, but the one that `stands`.
+    fn remove_points(&mut self, pos: Place, stands: Option<Block>) {
+        let point = |b| {
+            matches!(
+                b,
+                Block::TrackStation | Block::TrackSignal | Block::TrackObserver
+            )
+        };
+        if !stands.is_some_and(point) && !self.points.contains_key(&pos) {
+            self.targets.remove(&pos);
+            self.turned.remove(&pos);
+        }
+        if stands != Some(Block::TrackSignal) {
+            self.light_holds.remove(&pos);
+            if self.signals.remove(&pos).is_some() {
+                self.dirty = true;
+                if self.lights.remove(&pos).is_some() {
+                    self.lights_changed.push((pos, None));
+                }
+            }
+        }
+        if stands != Some(Block::TrackObserver) && self.observers.remove(&pos).is_some() {
+            self.dirty = true;
+        }
+        if stands != Some(Block::TrackStation) {
+            self.assembling.remove(&pos);
+            self.prev_train_names.remove(&pos);
+            self.awaited.remove(&pos);
+            if let Some(name) = self.stations.remove(&pos) {
+                self.removed_stations.push(pos);
+                self.station_gone(pos, &name);
+                self.dirty = true;
+            }
         }
     }
 

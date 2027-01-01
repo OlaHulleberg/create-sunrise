@@ -46,6 +46,31 @@ far off, blocks turned or replaced mid-swing, and four schematics turned and mir
 
 Not played: real addons, a chosen arm point whose block is turned before the arm is placed.
 
+## Small finds: what is left of a Create for Java world, a broken station, the wand and tanks (branch `fix/small-finds-4`, #1493, #1651, #1638, #1571), in game on Dev `814d486`
+
+Main and the branch played by the same scripts, in single player and on a dedicated server with a joined client, the same results in both: building in
+creative, playing in survival with 20 health and no effects, the worldshaper in creative. "Killed" is the game's process killed. Chests, trains and their
+files were written after Create 6.0.10's source, not saved by Create for Java itself.
+
+| | Main | Branch |
+| --- | --- | --- |
+| A station broken, its column written, killed; a new station put there | has the old train at once | has none until one is assembled or arrives |
+| A station broken and killed before anything was written | there again with its train | the same |
+| A train came with 7 gold it has no slot for; killed at once | the gold is gone | 7, also after a second kill, a save and a kill, and picked up, saved and killed |
+| `java_trains.nbt` cut in half, one train come, one waiting behind a stone; the stone taken away | the waiting train never comes | it comes, the other isn't there twice, also after a save and a kill |
+| 1,000 trains held by one stone: slowest ticks (99th percentile) | 33 to 34 ms in single player, 35 to 63 ms on a server | 12 to 14 ms, 14 to 28 ms |
+| Filters, an attribute filter and a package of Java's in a vanilla chest, taken by a hopper, also under a double chest, and by an andesite and a brass funnel | all arrive, their settings and contents unread | all arrive, read |
+| A tank on 2x2 tanks, a vault on a 2x2 vault, wand of symmetry in the hotbar | 4 placed, 4 used | 1 placed, 1 used; 4 without the wand |
+| A worldshaper picks a creative motor at 48 and a sign, and paints them | the motor without its speed; the sign can't be picked | both with their data |
+
+Played again in review, both modes. Found and mended there: gold that a hopper or a player's chest took was there twice (14 of 7) when the game was killed
+before the next world save, and two stacks of one item at one wheel came back as 13 of 10; then right 16 of 16. 24 stations, 18 signals and 18 observers stayed through
+unloading, half loaded lines, `/clone`, kills and worlds of 0.2.14. An item of Create's takes one tick more at each idle hopper: ten hoppers 85 ticks, main 75; 200 busy ones
+carry as many a minute as on main at the same tick time.
+
+Not played, by tests only: an addon's own `create:` component on a stack in a box, an addon's block that `acts_as` Create's, signals and observers a column lacks,
+what fell beside a train written with its chunk or with a player who leaves.
+
 ## Shulker boxes in shulker boxes, 5 to 126 deep (branch `fix/nested-boxes`, #1663), in game on Dev `814d486`
 
 Main and the branch by the same scripts, in a single player world and on a dedicated server with a joined client; building in creative, playing in survival

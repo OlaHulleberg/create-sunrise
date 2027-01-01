@@ -422,7 +422,7 @@ pub(crate) fn compound_from_bytes(b: &[u8]) -> Compound {
     names::kept(b).unwrap_or_default()
 }
 
-fn key_to_ints(key: u128) -> [i32; 4] {
+pub(super) fn key_to_ints(key: u128) -> [i32; 4] {
     [
         (key >> 96) as i32,
         (key >> 64) as i32,

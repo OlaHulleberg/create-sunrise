@@ -28,7 +28,8 @@ pub(crate) mod gadgets;
 // The filter slots' helpers, for the subsystems whose blocks hold one.
 pub(crate) mod filters;
 mod javas;
-pub(crate) use javas::inventory_changed;
+pub(in crate::glue) use javas::read_in;
+pub(crate) use javas::{hopper_moves, inventory_changed};
 mod legacy;
 mod nugget;
 // The potato cannon: a subsystem of its own (its projectiles' flight and hits).
@@ -37,7 +38,7 @@ pub(crate) mod sandpaper;
 pub(crate) mod sequenced;
 pub(super) mod spinning;
 mod sword;
-mod symmetry;
+pub(in crate::glue) mod symmetry;
 pub(crate) use symmetry::{may_place, obstructed, placing_image};
 mod symmetry_screen;
 pub(crate) mod tooltip;
@@ -633,6 +634,7 @@ impl Subsystem for Items {
     fn level_tick(&self, lv: &mut ServerLevel<'_>) {
         blueprint::level_tick(&mut *lv.host, lv.level);
         symmetry::settle(lv);
+        javas::level_tick(lv);
         if crate::glue::world::running() {
             filters::drop_gone(lv);
             symmetry::level_tick(lv);
@@ -648,6 +650,7 @@ impl Subsystem for Items {
         filters::invalidate_item_groups();
         symmetry::world_closed();
         blueprint::world_closed();
+        javas::world_closed();
     }
 
     fn tags_updated(&self, _cx: &dyn crate::platform::ReloadContext) {
