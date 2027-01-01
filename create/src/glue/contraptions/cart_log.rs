@@ -568,6 +568,9 @@ fn named_in(tag: &Tag, wanted: &[i64], found: &mut BTreeSet<i64>) {
     match tag {
         Tag::Compound(c) => named(c, wanted, found),
         Tag::List(l) => l.iter().for_each(|t| named_in(t, wanted, found)),
+        Tag::ByteArray(raw) => {
+            found.extend(crate::glue::nested::longs(raw, CHANGE).filter(|id| wanted.contains(id)))
+        }
         _ => {}
     }
 }
@@ -870,4 +873,26 @@ fn entry_from_nbt(tag: &Tag) -> Option<()> {
     let cart = uuid_from_nbt(c.get(&CART.into())?)?;
     with(|s| s.log.read(cart, on, places));
     Some(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::glue::nested;
+
+    /// Or a cart picked up before a crash would be there beside its item.
+    #[test]
+    fn an_item_whose_structure_is_kept_as_bytes_is_found() {
+        let mut data = nested::tests::boxes(60);
+        data.insert(CHANGE.into(), Tag::Long(77));
+        let item = nested::in_item(data, "a test");
+        assert!(matches!(item, Tag::ByteArray(_)));
+        let mut found = BTreeSet::new();
+        named(
+            &Compound::from([("item".into(), item)]),
+            &[5, 77],
+            &mut found,
+        );
+        assert_eq!(found, BTreeSet::from([77]));
+    }
 }

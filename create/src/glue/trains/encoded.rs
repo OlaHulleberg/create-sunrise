@@ -163,7 +163,7 @@ mod tests {
         });
     }
 
-    /// What is nested too deep to be read back there leaves the file as it was.
+    /// What is nested too deep to be read back there is kept as bytes.
     #[test]
     fn the_file_can_always_be_read_back() {
         let test = "glue::trains::encoded::tests::the_file_can_always_be_read_back";
@@ -184,7 +184,7 @@ mod tests {
                     written.push(flush(&mut s.level()));
                     assert!(peek(&s).is_some(), "{deep}");
                 }
-                assert!(written[0] && !written[14] && written.is_sorted_by(|a, b| a >= b));
+                assert!(written.iter().all(|w| *w));
             });
         });
     }

@@ -36,6 +36,7 @@ use crate::glue::contraptions::cart_log;
 use crate::glue::contraptions::colliders;
 use crate::glue::contraptions::{bearings::cells_of, found, from_java, gather_with_windmills};
 use crate::glue::names::Named as _;
+use crate::glue::nested;
 use crate::glue::owned::LevelLists as _;
 use crate::platform::{
     AttachmentCodec, AttachmentDescriptor, AttachmentHolder, AttachmentKey, AttachmentQueries,
@@ -92,21 +93,26 @@ fn encode_rider(
     payload: &RiderPayload,
     ctx: &CodecContext,
 ) -> Result<Option<Compound>, crate::platform::AttachmentError> {
-    Ok(Some(match payload {
+    let data = match payload {
         RiderPayload::Saved(saved) => saved.clone(),
         RiderPayload::Live(on) => encode_payload(
             on,
             |id| ctx.block_state_string(super::car_state(id)?),
             |item| ctx.item_key_id(item).map(str::to_owned),
         ),
-    }))
+    };
+    Ok(Some(nested::packed(
+        data,
+        nested::ATTACHED,
+        "a minecart's structure",
+    )))
 }
 
 fn decode_rider(
     saved: &Compound,
     _: &CodecContext,
 ) -> Result<RiderPayload, crate::platform::AttachmentError> {
-    Ok(RiderPayload::Saved(saved.clone()))
+    Ok(RiderPayload::Saved(nested::unpacked(saved)))
 }
 
 #[derive(Clone)]
@@ -160,14 +166,20 @@ fn encode_drops(
             Tag::Compound(row)
         })
         .collect();
-    Ok(Some(Compound::from([("Drops".into(), Tag::List(rows))])))
+    let data = Compound::from([("Drops".into(), Tag::List(rows))]);
+    Ok(Some(nested::packed(
+        data,
+        nested::ATTACHED,
+        "what a minecart's structure let fall",
+    )))
 }
 
 fn decode_drops(
     saved: &Compound,
     _: &CodecContext,
 ) -> Result<Vec<PendingDrop>, crate::platform::AttachmentError> {
-    let Some(Tag::List(rows)) = get(saved, "Drops") else {
+    let saved = nested::unpacked(saved);
+    let Some(Tag::List(rows)) = get(&saved, "Drops") else {
         return Err(crate::platform::AttachmentError::Decode);
     };
     Ok(rows
@@ -242,6 +254,7 @@ fn payload(host: &mut dyn ServerHost, rider: EntityRef) -> Option<Arc<OnCart>> {
     let saved = match keys
         .payload
         .get_existing(host, holder, |v| v.cloned())
+        .inspect_err(|e| log::error!("create: a minecart's structure can't be read: {e:?}"))
         .ok()
         .flatten()?
     {
@@ -3072,10 +3085,7 @@ fn item_contraption(stack: &ItemStack) -> Option<Compound> {
     let components = stack.components()?;
     let custom = components.as_nbt().get(&"minecraft:custom_data".into())?;
     match custom {
-        Tag::Compound(c) => match c.get(&mounted::DATA_KEY.into()) {
-            Some(Tag::Compound(d)) => Some(d.clone()),
-            _ => None,
-        },
+        Tag::Compound(c) => nested::out_of_item(c.get(&mounted::DATA_KEY.into())?),
         _ => None,
     }
 }
@@ -3360,7 +3370,8 @@ fn packed(host: &dyn Host, item: &str, on: &OnCart, name: Option<Text>) -> Optio
     // Picked up, its bearings let go of what they held (`stopRiding` as the entity is discarded).
     data.remove(&CABINS.into());
     let mut stack = item_stack(host, item, 1)?;
-    let entry = (mounted::DATA_KEY, Some(Tag::Compound(data)));
+    let data = nested::in_item(data, "a minecart's structure");
+    let entry = (mounted::DATA_KEY, Some(data));
     crate::glue::items::set_custom(&mut stack, &[entry]);
     stack.set_custom_name(host, name.as_ref()).ok()?;
     Some(stack)
@@ -7019,6 +7030,31 @@ mod tests {
         let reopened = decode_drops(&saved, &ctx).unwrap();
         assert_eq!(reopened, vec![gold]);
         assert!(unjoined_drops(&reopened, |_| true).is_empty());
+    }
+
+    /// The game leaves out what is nested deeper, of what is attached to an entity, as it reads it.
+    #[test]
+    fn a_cart_s_structure_and_its_drops_are_saved_with_boxes_in_boxes() {
+        use crate::glue::nested::tests::{boxes, is_shallow};
+        let ctx = CodecContext::empty();
+        for n in [1, 6, 60, 126] {
+            let held = Tag::List(vec![Tag::Compound(boxes(n))]);
+            let data = Compound::from([("Storage".into(), held)]);
+            let saved = encode_rider(&RiderPayload::Saved(data.clone()), &ctx);
+            let saved = saved.unwrap().unwrap();
+            assert!(is_shallow(&saved), "{n}");
+            let Ok(RiderPayload::Saved(back)) = decode_rider(&saved, &ctx) else {
+                panic!("{n}");
+            };
+            assert!(back == data, "{n}");
+            let drops = vec![PendingDrop {
+                pos: [3, 72, -3],
+                stack: boxes(n),
+            }];
+            let saved = encode_drops(&drops, &ctx).unwrap().unwrap();
+            assert!(is_shallow(&saved), "{n}");
+            assert!(decode_drops(&saved, &ctx).unwrap() == drops, "{n}");
+        }
     }
 
     #[test]

@@ -66,14 +66,10 @@ impl Access {
             return Some(parsed);
         }
         let kind = registered(&parsed)?;
-        // Vanilla 26.3 EntityTypes.OP_ONLY_CUSTOM_DATA. For other namespaces the SDK lacks
-        // the type's custom-data permission (sunrise-org/sunrise#6234).
+        // For other namespaces the SDK lacks the type's custom-data permission
+        // (sunrise-org/sunrise#6234).
         if self == Self::Ordinary
-            && (kind.namespace() != "minecraft"
-                || matches!(
-                    kind.path(),
-                    "falling_block" | "command_block_minecart" | "spawner_minecart"
-                ))
+            && (kind.namespace() != "minecraft" || takes_operators_data(&kind))
         {
             return None;
         }
@@ -81,6 +77,31 @@ impl Access {
         // `EntityType.create`, which the template's entities are made with, reads none.
         nbt.remove(&"Passengers".into());
         Some(kind)
+    }
+}
+
+/// Whether only an operator may say what an entity of type `kind` holds
+/// (`EntityTypes.OP_ONLY_CUSTOM_DATA`): it may run commands, or set down a block that does.
+fn takes_operators_data(kind: &Identifier) -> bool {
+    kind.namespace() == "minecraft"
+        && matches!(
+            kind.path(),
+            "falling_block" | "command_block_minecart" | "spawner_minecart"
+        )
+}
+
+/// Whether `tag` has the data of such an entity somewhere.
+fn holds_operators_entity(tag: &Tag) -> bool {
+    match tag {
+        Tag::List(l) => l.iter().any(holds_operators_entity),
+        Tag::Compound(c) => {
+            let id = match c.get(&"id".into()) {
+                Some(Tag::String(id)) => Identifier::parse(&id.to_string_lossy()).ok(),
+                _ => None,
+            };
+            id.is_some_and(|id| takes_operators_data(&id)) || c.values().any(holds_operators_entity)
+        }
+        _ => false,
     }
 }
 
@@ -111,12 +132,49 @@ pub(super) fn prepare_block(
     } else {
         copycat::schematic_safe_data(block, data)?
     };
+    process(host, block, kind, data)
+}
+
+/// `NBTProcessors.process`: what a `block` set down with the saved `data` of its block entity of
+/// type `kind` loads of it; None for nothing.
+fn process(host: &dyn Host, block: BlockKey, kind: &str, data: Compound) -> Option<Compound> {
     let sign = block_in_tag(host.tags(), block, "minecraft:all_signs") == Some(true);
     process_block(kind, sign, data, |tag| match host.text_from_nbt(tag) {
         Ok(Some(text)) => has_click(&text),
         Ok(None) => false,
         Err(_) => true,
     })
+}
+
+/// [`process`] for a block a structure sets down. Create keeps [`does_operators_work`] too. A
+/// lectern keeps any book: the check takes the stack for the book's pages and finds none.
+pub(in crate::glue) fn process_landed(
+    host: &dyn Host,
+    block: BlockKey,
+    kind: &str,
+    data: Compound,
+) -> Option<Compound> {
+    if kind == "minecraft:lectern" {
+        return Some(data);
+    }
+    if does_operators_work(kind, &data) {
+        return None;
+    }
+    process(host, block, kind, data)
+}
+
+/// Whether a block entity of type `kind` with `data` places structures, or spawns what
+/// [`takes_operators_data`]. Create keeps both.
+fn does_operators_work(kind: &str, data: &Compound) -> bool {
+    match kind {
+        "minecraft:mob_spawner" => data.values().any(holds_operators_entity),
+        // No structure takes one of these up, so only data somebody made has one.
+        "minecraft:structure_block"
+        | "minecraft:jigsaw"
+        | "minecraft:test_block"
+        | "minecraft:test_instance_block" => true,
+        _ => false,
+    }
 }
 
 /// The `keys` ([`addon_keys`]) of an addon's block named `name` in its block entity's `data`.
@@ -2001,6 +2059,34 @@ mod tests {
         ] {
             let written = book("written_book_content", page);
             assert!(process_block("minecraft:lectern", false, written, |t| t == &click).is_none());
+        }
+    }
+
+    #[test]
+    fn what_places_structures_or_spawns_operators_entities_does_not_land() {
+        let does = |kind: &str, data: &Compound| does_operators_work(kind, data);
+        for kind in [
+            "structure_block",
+            "jigsaw",
+            "test_block",
+            "test_instance_block",
+        ] {
+            assert!(does(&format!("minecraft:{kind}"), &Compound::new()));
+        }
+        let of = |id: &str| Tag::compound([("id", Tag::String(id.into()))]);
+        let riding = |id| Tag::compound([("Passengers", Tag::List(vec![of(id)]))]);
+        let spawns = |entity: Tag| {
+            let data = Compound::from([("SpawnData".into(), Tag::compound([("entity", entity)]))]);
+            assert!(!does("minecraft:chest", &data));
+            does("minecraft:mob_spawner", &data)
+        };
+        assert!(!spawns(of("minecraft:pig")) && !spawns(riding("minecraft:pig")));
+        for id in [
+            "minecraft:falling_block",
+            "command_block_minecart",
+            "spawner_minecart",
+        ] {
+            assert!(spawns(of(id)) && spawns(riding(id)), "{id}");
         }
     }
 
