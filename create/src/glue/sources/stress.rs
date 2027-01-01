@@ -142,6 +142,12 @@ impl BlockEntityPart for Effects {
     }
 }
 
+/// The block at `pos` has just turned overstressed.
+#[cfg(test)]
+pub(crate) fn flash_for_test(pos: [i32; 3]) {
+    CLIENT.with_borrow_mut(|c| c.flash.insert(pos, 1.0));
+}
+
 /// `KineticBlockEntityRenderer.kineticRotationTransform`'s colour for the block at `pos`: white
 /// mixed toward red (overstressed) or spring green (recovered) by the fading effect.
 pub fn flash_color(pos: [i32; 3]) -> Option<u32> {
