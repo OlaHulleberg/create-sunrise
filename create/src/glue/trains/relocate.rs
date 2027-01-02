@@ -697,7 +697,7 @@ mod tests {
                     assert!(picking(player));
                     assert_eq!(front(), before);
                 };
-                // No such segment, no such curve, and one too far to be seen.
+                // No such segment, no such curve, and one too far from the player.
                 gone(s, on_curve(900));
                 gone(s, on_curve(-9));
                 gone(
@@ -707,13 +707,12 @@ mod tests {
                         ..on_curve(7)
                     },
                 );
-                gone(
-                    s,
-                    Target {
-                        track: [4, 200, 0],
-                        ..on_curve(7)
-                    },
-                );
+                let away = [100.0, 65.0, 0.5];
+                s.standing = vec![(PLAYER, away)];
+                wrenched(s, player, id, away);
+                gone(s, on_curve(7));
+                s.standing = vec![(PLAYER, [6.5, 65.0, 2.5])];
+                wrenched(s, player, id, origin);
                 s.spectators = vec![player.entity()];
                 gone(s, on_curve(7));
                 s.spectators.clear();

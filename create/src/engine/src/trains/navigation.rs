@@ -97,31 +97,26 @@ fn slows(g: &Graph, e: usize) -> bool {
 }
 
 /// `TravellingPoint.follow(other)`: at a junction, the way toward the edge the point ahead is on,
-/// else the first. Every way is searched an edge at a time in turn, 20 edges each, so the shortest
-/// wins over one that comes back round.
+/// else the first. Every way is searched an edge further in turn, up to 20 edges, so the shortest
+/// wins over one that comes back round. Unlike Create's, a way that only meets the far end of
+/// that edge (the straight past a siding's last curve) is not it.
 pub(super) fn follow(g: &Graph, target: usize, candidates: &[usize]) -> usize {
     if let Some(i) = candidates.iter().position(|&c| c == target) {
-        return i;
-    }
-    let (node, secondary) = (g.edges[target].from, g.edges[target].to);
-    let to = |e: usize| g.edges[e].to;
-    if let Some(i) = (candidates.iter()).position(|&c| to(c) == node || to(c) == secondary) {
         return i;
     }
     // Each way's edges seen, in order, and how many of them were gone on from.
     let mut ways: Vec<(Vec<usize>, usize)> = candidates.iter().map(|&c| (vec![c], 0)).collect();
     for _ in 0..20 {
         for (i, (seen, done)) in ways.iter_mut().enumerate() {
-            let Some(&e) = seen.get(*done) else { continue };
-            *done += 1;
-            for n in g.onward_iter(e) {
-                if seen.contains(&n) {
-                    continue;
+            for k in std::mem::replace(done, seen.len())..seen.len() {
+                for n in g.onward_iter(seen[k]) {
+                    if n == target {
+                        return i;
+                    }
+                    if !seen.contains(&n) {
+                        seen.push(n);
+                    }
                 }
-                if to(n) == node {
-                    return i;
-                }
-                seen.push(n);
             }
         }
     }
@@ -1124,6 +1119,47 @@ mod tests {
         assert_eq!(follow(&g, target, &onward), 1);
         let round = [onward[1], onward[0]];
         assert_eq!(follow(&g, target, &round), 0);
+    }
+
+    /// The last curve of a passing siding ends where the straight past it does.
+    #[test]
+    fn a_carriage_follows_the_one_ahead_through_a_siding_and_not_past_it() {
+        use crate::bezier::Curve;
+        let up = [0.0, 1.0, 0.0];
+        for straight_first in [true, false] {
+            let mut g = Graph::default();
+            let [before, a, b, c, d] = [
+                [-20.0, 0.0],
+                [0.0, 0.0],
+                [10.0, 5.0],
+                [14.0, 5.0],
+                [24.0, 0.0],
+            ]
+            .map(|[x, z]| g.node(0, [x, 0.0, z]));
+            g.connect(before, a, None);
+            if straight_first {
+                g.connect(a, d, None);
+            }
+            for (from, to) in [(a, b), (c, d)] {
+                let ends = [g.nodes[from], g.nodes[to]];
+                let axes = [[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0]];
+                g.connect(from, to, Some(Curve::new(ends, axes, [up, up])));
+            }
+            g.connect(b, c, None);
+            if !straight_first {
+                g.connect(a, d, None);
+            }
+            let between = |from, to| {
+                let found =
+                    (0..g.edges.len()).find(|&e| (g.edges[e].from, g.edges[e].to) == (from, to));
+                found.unwrap()
+            };
+            let onward = g.onward(0);
+            assert_eq!(onward.len(), 2);
+            for ahead in [between(b, c), between(c, d)] {
+                assert_eq!(onward[follow(&g, ahead, &onward)], between(a, b));
+            }
+        }
     }
 
     #[test]
