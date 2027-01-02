@@ -21,7 +21,7 @@ no effects. The text read back is the one Ctrl+A and Ctrl+C took, pasted into th
 | 67 letters pasted | only into the schedule, all 67 | cut at 25, 4, 30, 50, 28, 35 or 32, as Create's box of each |
 | The inventory key while typing | stays open | stays open |
 | A click, a shift-click, a drag, a double click; Backspace held; a right click on an address; two lines pasted (requester) | nothing copied | as in the chat box; the lines follow each other |
-| "alp" typed with a clipboard of addresses in the hotbar | by reading: offered in the requester and the keeper only | offered in the factory gauge too |
+| "alp" typed with a clipboard of addresses in the hotbar | by reading: offered in the requester, the keeper and the package filter only | offered in the factory gauge too |
 | "-12, 64, 1000" pasted into the first box of a schematic's position | not pasted | fills all three, and the schematic goes there |
 | The inventory key in the sequenced gearshift, threshold switch, wand of symmetry, worldshaper | stays open | closes; what was set is kept |
 | The settings of Create, their search box | as the chat box | the same |
@@ -33,6 +33,38 @@ The screenshots show the cursor, the selection in blue, the blurred ground behin
 Double clicks: two clicks 10 to 150 ms apart on a mod's screen never came with `double_click` set; in the chat box they select the word.
 
 Each new test was seen to fail with its piece of the code taken out. Read only: value settings, radial wrench, and the linked controller's buttons and slots. A build with #1683 merged showed the settings' screens with names like `catnip.ui.go_back_button`; the branch gives them their texts again, seen in game. Not tried: a Mac's shortcuts, input methods, Create for Java beside it.
+
+## A part's saved network size (branch `fix/gauge-size`, #1682), in game on Dev `814d486`
+
+A gauge's saved `Network.Size` can be smaller than its network. That is Create's own rule, so only a test was added. A part that joins is told the size
+(`KineticNetwork.add`, :58-66); the others are told only when the network's stress or capacity changes (`updateNetwork`, :123-131). Shafts, gauges and dry water wheels change neither.
+Debug logs (removed since) showed it: `/setblock` commands sent one after another land in different ticks, two or three for a row of five.
+
+Played on main (`d075ad5a`), whose mod code the branch leaves as it is, in a single player world and on a dedicated server with a joined client. Rows of a motor, both gauges, a shaft and a
+dry water wheel, 40 of each in single player and 30 on the server, built in creative or by commands.
+
+| Put down | Saved sizes |
+| --- | --- |
+| In one tick, in any order | 5 for all |
+| Over four ticks, at random | short where a part came later than the motor; each row as its ticks give by the rule |
+| `/setblock` one by one | short in every row |
+| `/fill` of the shafts between motor and wheel | the motor says 1, the rest 5; with the motor last, all 5 |
+| `/clone` of a turning row | 5 for all |
+| Schematicannon | 1, 2, 3, 4, 5 |
+| Landing with a piston's platform (10 rows, four trips) | 5 for all |
+| By hand in survival, 20 health, no effects, motor first (15 rows) | 1, 2, 3, 4, 5 |
+| By hand, motor last (15 rows) | 5 for all |
+| By two survival players at the same moment (server, 30 rows) | 1, 3 or 5, 3, 4 or 5, 5 (each put down a shaft, on both sides of the stressometer) |
+
+Speed, stress and capacity were right in every part of every row. After a reload every size was right too; in Create, by its source, a short one stays.
+
+30 water wheels, each with a stressometer and one to seven presses put down over five ticks, then nine presses, then two, then a reload: stress, capacity, overstress and the
+comparator right every time, also where the size was short. The display link's text was read for three rows each time. 30 rows over a chunk border, the halves loading in either order, a press
+added while one half was away: stress and capacity right every time.
+
+The port tells a part once more at the end of its first tick, so its size is at times less short than Create's, never shorter.
+
+Not played: Create for Java beside it; its rule was read in its source, and `tools/create-fuzz/rust/src/allow.rs` has sizes measured in it.
 
 ## Ponder, its first 20 scenes (branch `feat/ponder-1`, #898), in game on Dev `814d486`
 
