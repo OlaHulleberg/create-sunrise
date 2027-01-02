@@ -123,7 +123,7 @@ fn networks_that_both_name_a_lost_link_keep_their_owner_until_it_is_placed_again
                 owner: Some(7),
                 locked: true,
             };
-            OWNERS.with_borrow_mut(|o| o.extend([(NET, ownership), (OTHER, ownership)]));
+            SHARED.with_borrow_mut(|s| s.owners.extend([(NET, ownership), (OTHER, ownership)]));
             rejoin_links(&s.level());
             assert_eq!(network_of(link), None);
             let saved = || {
@@ -133,11 +133,11 @@ fn networks_that_both_name_a_lost_link_keep_their_owner_until_it_is_placed_again
                         .flat_map(|(net, l)| l.iter().map(|p| (*p, *net)))
                         .collect()
                 });
-                let level: LevelNetworks<Key> = LevelNetworks {
+                let level = LevelNetworks {
                     links,
                     ..LevelNetworks::default()
                 };
-                st::save_networks(&[level], &OWNERS.with_borrow(Clone::clone), 0)
+                SHARED.with_borrow(|shared| st::save_networks(&[level], shared, 0))
             };
             let kept = saved();
             assert_eq!(kept.len(), 2);
@@ -167,34 +167,29 @@ fn networks_that_both_name_a_lost_link_keep_their_owner_until_it_is_placed_again
 }
 
 fn owner_of(net: Network) -> Option<Ownership> {
-    OWNERS.with_borrow(|o| o.get(&net).copied())
+    SHARED.with_borrow(|s| s.owners.get(&net).copied())
 }
 
-/// `net` with an owner, a lock and a promise in two levels.
+/// `net` with an owner, a lock and a promise.
 fn owned(net: Network, s: &TestServer) {
     LOADED.set(true);
     let ownership = Ownership {
         owner: Some(7),
         locked: true,
     };
-    OWNERS.with_borrow_mut(|o| o.insert(net, ownership));
     let promised = Key::of(&s.stack("minecraft:diamond", 1));
-    for dim in 0..2 {
-        with(dim, |n| {
-            n.promises
-                .entry(net)
-                .or_default()
-                .add(promised.clone(), 3, 0);
-        });
-    }
+    SHARED.with_borrow_mut(|s| {
+        s.owners.insert(net, ownership);
+        s.promises.entry(net).or_default().add(promised, 3, 0);
+    });
 }
 
 /// Whether `net` has its owner and its promises, both or neither.
 fn stands(net: Network) -> bool {
-    let promised = |dim| with(dim, |n| n.promises.contains_key(&net));
-    let all = [owner_of(net).is_some(), promised(0), promised(1)];
-    assert!(all.iter().all(|a| *a == all[0]), "{all:?}");
-    all[0]
+    let promised = SHARED.with_borrow(|s| s.promises.contains_key(&net));
+    let owned = owner_of(net).is_some();
+    assert_eq!(owned, promised);
+    owned
 }
 
 fn ride(from: [i32; 3]) -> Ride {
@@ -370,7 +365,7 @@ fn only_a_network_there_is_can_be_locked() {
             assert_eq!(may_administrate(0, POS, player), (true, true));
             set_locked(0, POS, player, true);
             assert!(is_locked(0, POS));
-            OWNERS.with_borrow_mut(HashMap::clear);
+            SHARED.take();
             with(1, |n| {
                 n.riding = Riding::default();
                 n.unloaded.clear();
@@ -482,13 +477,12 @@ fn empty() -> (Option<Network>, String, usize) {
 fn network_saved(net: Network) -> bool {
     let n = with(0, |n| {
         let links = n.links.iter().filter_map(|(p, l)| Some((*p, l.network?)));
-        LevelNetworks::<Key> {
+        LevelNetworks {
             links: links.collect(),
             riding: n.riding.iter().collect(),
-            ..LevelNetworks::default()
         }
     });
-    let saved = st::save_networks(&[n], &HashMap::new(), 0);
+    let saved = st::save_networks(&[n], &Shared::<Key>::default(), 0);
     saved.iter().any(|n| n.id == net)
 }
 
@@ -791,7 +785,7 @@ fn networks_come_back_over_a_restart() {
             owner: Some(8),
             locked: true,
         };
-        OWNERS.with_borrow_mut(|o| o.insert(alone, lost));
+        SHARED.with_borrow_mut(|s| s.owners.insert(alone, lost));
         with(1, |n| {
             n.unloaded.insert(NET, vec![far]);
         });
@@ -861,14 +855,14 @@ fn a_network_waits_for_its_link_to_come_into_another_level() {
                 Stock.block_changed(1, to, air, link, COMMAND);
                 write(s, POS, LINK, AIR, COMMAND);
                 if saved {
-                    OWNERS.with_borrow_mut(HashMap::clear);
+                    SHARED.with_borrow_mut(|s| s.owners.clear());
                     Stock.world_save_start(&mut s.level());
                     Stock.world_closed();
                     assert!(level_load(&mut s.level()));
                     LOADED.set(true);
                     let there = with(1, |n| n.unloaded.clone());
                     assert_eq!(there, [(NET, vec![to])].into());
-                    assert!((0..2).any(|dim| with(dim, |n| n.promises.contains_key(&NET))));
+                    assert!(SHARED.with_borrow(|s| s.promises.contains_key(&NET)));
                     owned(NET, s);
                 } else {
                     tick(s);
@@ -985,9 +979,9 @@ fn a_request_makes_the_link_flash() {
             let entity = lv.host.block_entity(lv.level, POS)?;
             entity.data(&*lv.host)?.get(&"Pulse".into()).cloned()
         };
-        perform(&mut s.level(), 0, vec![(packager, [].into())]);
+        perform(&mut s.level(), vec![((0, packager), [].into())]);
         assert_eq!(pulse(s), None);
-        perform(&mut s.level(), 0, vec![(packager, [request].into())]);
+        perform(&mut s.level(), vec![((0, packager), [request].into())]);
         assert_eq!(pulse(s), Some(Tag::Long(77)));
     });
 }
@@ -1156,7 +1150,7 @@ fn the_networks_of_a_world_of_java_s_are_read_once() {
         };
         let world = s.world.as_ref().unwrap().path().to_owned();
         let own = world.join("sunrise-mod-data/create/logistics_networks.nbt");
-        let of = |net| OWNERS.with_borrow(|o| o.get(&net).map(|o| (o.owner, o.locked)));
+        let of = |net| SHARED.with_borrow(|s| s.owners.get(&net).map(|o| (o.owner, o.locked)));
         let overworld = world.join("dimensions/minecraft/overworld");
         for dir in [&world, &overworld] {
             let file = dir.join("data").join("create_logistics.dat");
@@ -1235,4 +1229,200 @@ fn what_arrives_by_hand_pays_off_a_restocker_s_promise() {
         }
         assert!(saves());
     });
+}
+
+/// A link at `pos` in the overworld, its packager and its barrel of `coal`.
+fn coal_store(s: &mut TestServer, pos: [i32; 3], coal: u32) -> [i32; 3] {
+    let packager = [pos[0], pos[1] - 1, pos[2]];
+    let barrel = [packager[0], packager[1], packager[2] + 1];
+    s.place(packager, LINKED);
+    s.container(barrel, BARREL, 1);
+    s.put_slot(barrel, 0, Some(s.stack("minecraft:coal", coal)));
+    link_on(NET, s, pos);
+    barrel
+}
+
+/// A server tick in which the game ticks `levels`.
+fn ticked(levels: &[usize]) {
+    use crate::glue::world::{begin_tick, note_ticked};
+    begin_tick();
+    begin_tick();
+    levels.iter().for_each(|dim| note_ticked(*dim));
+}
+
+/// A server tick of `levels`, each in place in its turn only.
+fn round(s: &mut TestServer, levels: &[usize]) {
+    s.game_time += 1;
+    ticked(levels);
+    for dim in levels {
+        s.parked = *dim == 1;
+        if *dim == 1 {
+            level_tick(&mut nether(s));
+        } else {
+            with(0, |n| n.neighbours.clear());
+            level_tick(&mut s.level());
+        }
+    }
+    s.parked = false;
+}
+
+/// What the Nether knows of the network's `coal` once every level had its turn.
+fn nether_sees(s: &mut TestServer, coal: &Key) -> i32 {
+    for _ in 0..2 {
+        s.parked = true;
+        levels::known(&nether(s), NET, 1);
+        round(s, &[0, 1]);
+    }
+    s.parked = true;
+    ACCURATE.take();
+    assert!(levels::known(&nether(s), NET, 1));
+    let seen = network_stock(&mut nether(s), NET, true).count_of(coal);
+    s.parked = false;
+    seen
+}
+
+/// Whether it was sent at once.
+fn order_from_nether(s: &mut TestServer, coal: &Key, n: u32) -> bool {
+    let order = Order::simple(vec![(coal.clone(), n)]);
+    let later = || Errand::Order(NET, order.clone(), "Home".into());
+    s.parked = true;
+    let lv = &mut nether(s);
+    let sent = levels::ready(lv, &[NET], false, later)
+        && broadcast(lv, NET, RequestType::Player, &order, None, "Home");
+    s.parked = false;
+    sent
+}
+
+fn coal_in(s: &mut TestServer, barrel: [i32; 3]) -> u32 {
+    let items = s.fake.level.block_entity(barrel).items.as_ref().unwrap();
+    items.slots.iter().flatten().map(ItemStack::count).sum()
+}
+
+#[test]
+fn another_level_sees_and_orders_what_a_network_has() {
+    in_world("another_level_sees_and_orders_what_a_network_has", |s| {
+        let barrel = coal_store(s, POS, 20);
+        let coal = Key::of(&s.stack("minecraft:coal", 1));
+        nether(s);
+        ticked(&[0, 1]);
+        assert_eq!(nether_sees(s, &coal), 20);
+
+        // Two orders at once take no more than there is, and each its own.
+        assert!(order_from_nether(s, &coal, 12));
+        assert!(order_from_nether(s, &coal, 5));
+        round(s, &[0, 1]);
+        round(s, &[0, 1]);
+        assert_eq!(coal_in(s, barrel), 3);
+        assert_eq!(nether_sees(s, &coal), 3);
+        // Nobody looked for a while: they wait for it.
+        s.game_time += 5;
+        assert!(!order_from_nether(s, &coal, 2));
+        assert!(!order_from_nether(s, &coal, 9));
+        round(s, &[0, 1]);
+        round(s, &[0, 1]);
+        assert_eq!(coal_in(s, barrel), 0);
+
+        // A link broken between the order and its level's turn.
+        s.put_slot(barrel, 0, Some(s.stack("minecraft:coal", 5)));
+        assert_eq!(nether_sees(s, &coal), 5);
+        s.game_time += 5;
+        assert!(!order_from_nether(s, &coal, 5));
+        write(s, POS, LINK, AIR, COMMAND);
+        round(s, &[0, 1]);
+        round(s, &[0, 1]);
+        assert_eq!(coal_in(s, barrel), 5);
+    });
+}
+
+/// The second order counts on what the first left, and takes the rest from the next store.
+#[test]
+fn two_orders_from_another_level_do_not_count_on_the_same_items() {
+    in_world(
+        "two_orders_from_another_level_do_not_count_on_the_same_items",
+        |s| {
+            let first = coal_store(s, POS, 20);
+            let next = coal_store(s, [POS[0] + 4, POS[1], POS[2]], 20);
+            let coal = Key::of(&s.stack("minecraft:coal", 1));
+            nether(s);
+            ticked(&[0, 1]);
+            assert_eq!(nether_sees(s, &coal), 40);
+            assert!(order_from_nether(s, &coal, 15));
+            assert!(order_from_nether(s, &coal, 15));
+            round(s, &[0, 1]);
+            assert_eq!(coal_in(s, first) + coal_in(s, next), 10);
+        },
+    );
+}
+
+#[test]
+fn a_network_all_in_one_level_never_waits() {
+    in_world("a_network_all_in_one_level_never_waits", |s| {
+        coal_store(s, POS, 20);
+        ticked(&[0, 1]);
+        let wait = || panic!("waits");
+        assert!(levels::ready(&s.level(), &[NET], false, wait));
+    });
+}
+
+#[test]
+fn a_link_in_a_level_nobody_is_in_counts_as_unloaded() {
+    in_world("a_link_in_a_level_nobody_is_in_counts_as_unloaded", |s| {
+        let barrel = coal_store(s, POS, 20);
+        let coal = Key::of(&s.stack("minecraft:coal", 1));
+        nether(s);
+        ticked(&[0, 1]);
+        assert_eq!(nether_sees(s, &coal), 20);
+        s.game_time += 5;
+        assert!(!order_from_nether(s, &coal, 4));
+        // The overworld stops before it looked: the order waits for nobody and sends nothing.
+        ticked(&[1]);
+        round(s, &[1]);
+        round(s, &[1]);
+        assert_eq!(unloaded_links(1, NET), 1);
+        s.parked = true;
+        assert_eq!(network_stock(&mut nether(s), NET, true).total(), 0);
+        ticked(&[0]);
+        assert_eq!(unloaded_links(1, NET), 0);
+        with(1, |n| n.unloaded.insert(NET, vec![[0, 70, 0]]));
+        assert_eq!(unloaded_links(0, NET), 1);
+        assert_eq!(coal_in(s, barrel), 20);
+    });
+}
+
+#[test]
+fn a_promise_made_in_one_level_is_kept_by_what_arrives_in_another() {
+    in_world(
+        "a_promise_made_in_one_level_is_kept_by_what_arrives_in_another",
+        |s| {
+            let barrel = coal_store(s, POS, 1);
+            let coal = Key::of(&s.stack("minecraft:coal", 1));
+            let packager = [POS[0], POS[1] - 1, POS[2]];
+            packager_stock(&mut s.level(), 0, packager);
+            // As a gauge of the Nether makes it.
+            SHARED.with_borrow_mut(|s| {
+                s.promises.entry(NET).or_default().add(coal.clone(), 6, 0);
+            });
+            s.put_slot(barrel, 0, Some(s.stack("minecraft:coal", 5)));
+            packager_stock(&mut s.level(), 0, packager);
+            let left = SHARED.with_borrow(|s| s.promises[&NET].list.clone());
+            assert_eq!(left, [(coal, 2, 0)]);
+        },
+    );
+}
+
+/// Everybody is in the Nether as the server starts.
+#[test]
+fn the_networks_are_read_while_the_overworld_stands_still() {
+    in_world(
+        "the_networks_are_read_while_the_overworld_stands_still",
+        |s| {
+            link_on(NET, s, POS);
+            owned(NET, s);
+            level_save(&mut s.level());
+            Stock.world_closed();
+            assert!(!stands(NET));
+            Stock.idle_tick(&mut s.level());
+            assert!(stands(NET));
+        },
+    );
 }

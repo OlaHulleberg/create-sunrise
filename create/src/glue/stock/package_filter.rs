@@ -338,21 +338,8 @@ pub(super) fn screen_render_post(host: &dyn ClientHost, event: &mut ScreenRender
         draw.text(&text, [a[0], a[1]], 0xFFFF_FFFF, true);
         let suggested = suggestions(host, o);
         if !suggested.is_empty() {
-            let rows = suggested.len().min(7);
-            let w = suggested
-                .iter()
-                .map(|s| draw.text_width(s))
-                .fold(0.0_f32, f32::max);
-            let sy = a[1] + a[3] + 3.0;
-            draw.fill([a[0] - 1.0, sy, w + 2.0, rows as f32 * 12.0], 0xEE30_3030);
-            for (i, s) in suggested.iter().take(rows).enumerate() {
-                let color = if i == o.suggestion % suggested.len() {
-                    0xFFFF_FF00
-                } else {
-                    0xFFAA_AAAA
-                };
-                draw.text(s, [a[0], sy + 2.0 + i as f32 * 12.0], color, true);
-            }
+            let at = [a[0], a[1] + a[3] + 3.0];
+            super::keeper::draw_suggestions(draw, at, &suggested, o.suggestion);
         } else if super::keeper::addresses(host).is_empty()
             && let Some(item) = crate::platform::Identifier::parse("create:clipboard")
                 .ok()
@@ -481,7 +468,9 @@ pub(super) fn screen_key_pressed(
     }
     let focus = OPEN.with_borrow(|o| o.as_ref().is_some_and(|o| o.focus));
     if !focus {
-        if matches!(event.key, "key.keyboard.e" | "key.keyboard.escape") {
+        if event.key == "key.keyboard.escape"
+            || crate::glue::keys::is(host, "key.inventory", event.key)
+        {
             LATER.with_borrow_mut(|l| l.1 = true);
             return Flow::Cancel;
         }

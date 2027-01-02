@@ -30,6 +30,12 @@ API, and remove it once the API has it and the port uses it.
   ticks no entities (`CarriageEntityHandler.isActiveChunk`). In the Nether and the End the port waits only for the chunk to
   be loaded. Asked in [sunrise#980](https://github.com/sunrise-org/sunrise/issues/980).
 
+- **Reading and writing an inventory in a level not in place**: `LevelRef::capability` asks no provider outside the
+  ticking level. A stock network spans every level, and Create's ticker in the Nether reads and orders what is behind a
+  link in the overworld at once. The port lets each level look at its own links and pack what another level ordered
+  in its own tick, so what goes across levels takes a tick or two more than Create's. An order in that moment is lost if
+  the server stops; its items stay where they are.
+
 - **Running an item's dispenser behaviour without a dispenser**: `dispense_default` and the item's `dispense_method` want a
   dispenser standing in the level. `DispenserBehaviorConverter` runs the vanilla (or another mod's) behaviour from
   a dispenser on a moving structure. The port does the common ones itself (shots, buckets, spawn eggs, boats, minecarts,

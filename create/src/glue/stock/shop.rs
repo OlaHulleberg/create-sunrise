@@ -19,6 +19,7 @@
 use super::super::items;
 use super::super::server::{ServerLevel, update_all};
 use super::super::states;
+use super::levels::{self, Errand};
 use super::{Key, body, keeper, network_at, network_stock, payments, with};
 use crate::glue::names::Named as _;
 use crate::glue::overlay::{self, Lit};
@@ -942,8 +943,12 @@ fn order_stock(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> Vec<i32> {
     let Some(net) = network_at(lv.dim, shop.ticker) else {
         return Vec::new();
     };
-    let dim = lv.dim;
-    let stock = network_stock(lv, dim, net, false);
+    if !levels::known(lv, net, st::SUMMARY_TICKS) {
+        return cloths(lv.dim, |m| {
+            m.get(&pos).map(|c| c.stock.clone()).unwrap_or_default()
+        });
+    }
+    let stock = network_stock(lv, net, false);
     shop.order.iter().map(|(k, _)| stock.count_of(k)).collect()
 }
 
@@ -961,7 +966,7 @@ fn stock_level(lv: &mut ServerLevel<'_>, pos: [i32; 3], other: Option<&List>) ->
         return 0;
     };
     let dim = lv.dim;
-    let stock = network_stock(lv, dim, net, false);
+    let stock = network_stock(lv, net, false);
     let modifier = other.map(|l| l.bake(dim, Some(pos)).0).unwrap_or_default();
     let mut smallest = i32::MAX;
     for (k, n) in &shop.order {
@@ -972,9 +977,21 @@ fn stock_level(lv: &mut ServerLevel<'_>, pos: [i32; 3], other: Option<&List>) ->
     smallest.max(0) as u32
 }
 
+/// [`use_shop`] of the cloth at `pos`, if it still is there.
+pub(super) fn buy(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3]) {
+    if let Some(c) = cloths(lv.dim, |m| m.get(&pos).cloned()) {
+        use_shop(lv, player, pos, &c);
+    }
+}
+
 /// `TableClothBlockEntity.useShop`.
 fn use_shop(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3], c: &Cloth) {
     let Some(shop) = c.shop.clone() else { return };
+    let net = network_at(lv.dim, shop.ticker);
+    let later = || Errand::Buy(player.uuid(), pos);
+    if !levels::ready(lv, net.as_slice(), true, later) {
+        return;
+    }
     let host = &*lv.host;
     let in_hand = items::held(host, player, Hand::Main);
     let mut prev: Option<ItemStack> = None;
@@ -1118,9 +1135,13 @@ pub(super) fn checkout(lv: &mut ServerLevel<'_>, player: PlayerRef, ticker: [i32
         );
         return;
     }
+    let later = || Errand::Checkout(player.uuid(), ticker);
+    if !levels::ready(lv, &[list.network], false, later) {
+        return;
+    }
     let (order, payment) = list.bake(dim, None);
     // Must be up to date.
-    let stock = network_stock(lv, dim, list.network, true);
+    let stock = network_stock(lv, list.network, true);
     let wanted: Vec<(Key, u32)> = order
         .by_count()
         .into_iter()
@@ -1202,7 +1223,6 @@ pub(super) fn checkout(lv: &mut ServerLevel<'_>, player: PlayerRef, ticker: [i32
     let order = Order::simple(wanted);
     super::broadcast(
         lv,
-        dim,
         list.network,
         RequestType::Player,
         &order,

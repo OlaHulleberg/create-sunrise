@@ -1564,7 +1564,7 @@ pub(super) fn screen_key_pressed(
             .is_some_and(|o| matches!(&o.screen, Screen::Config(c) if c.editing))
     });
     if !editing {
-        return if event.key == "key.keyboard.e" {
+        return if crate::glue::keys::is(host, "key.inventory", event.key) {
             close();
             Flow::Cancel
         } else {
