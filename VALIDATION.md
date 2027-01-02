@@ -47,7 +47,19 @@ the old version, a world has what the old version gets wrong after its own crash
 A hopper over, one under and one beside a standing train's chest and a running deployer facing it moved nothing (single player).
 Create for Java's deployers pass over contraptions too.
 
-Not played: two players in one open chest at the crash, a power cut (the kill ends the game, not the disk), addons' storages, a train that passes goods from one file's
+**Two players at one train's chest** (branch `fix/release-0216`), on a server with two joined clients, both in survival with 20 health. Each has the chest open, A takes 41 of its 105 lapis, and the server is
+killed before A's own file is written. The version above asked both players' files what they had, and the one who left had theirs written.
+
+| Of 105 lapis after the kill | 0.2.15 | Before | Now |
+| --- | --- | --- | --- |
+| B leaves, killed 4 or 60 s later | 105 | 64 | 105 |
+| B takes 11 books and leaves | | 64, the books with B | 105, the books with B |
+| Nobody leaves, also with B taking the books; A puts the lapis back and B leaves; only A has it open and B leaves | 105 (two of the four) | 105 | 105 |
+
+15 rounds of both clicking at once, with saves, leaves, kills and closings: nothing twice, and nothing gone but 41 lapis in one round that saved the world just before the kill. Played by itself: a stack on the
+cursor as the world is saved and the server killed is gone, out of the train's chest and out of one on the ground, now, before and in 0.2.15; whether it was on the cursor in that round wasn't written down. Left as it is: of 41 a player took, one thrown on the ground before the kill is gone when its chunk wasn't written (0.2.15 lost all 41).
+
+Not played: a power cut (the kill ends the game, not the disk), addons' storages, a train that passes goods from one file's
 side to another's just before the crash (see [API_GAPS.md](API_GAPS.md); the tests cover it).
 
 After the merge with #1664 to #1666 played again, both modes: 8 kills, 20 of the random rounds, the cut `railway.nbt` and three kills in the opening, nothing off; after #1667 two kills a mode, nothing off. The rest

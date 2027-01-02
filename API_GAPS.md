@@ -74,8 +74,7 @@ API, and remove it once the API has it and the port uses it.
   Trains have the same trouble between the railway's file and the files of chunks and players, and a like log. Left open
   there: what came into a train from a player or chest and went on to another chest or player is in both when only the
   second one's file was written; a tank or chest in another chunk than its interface can have more or less than it
-  should; what two players did in the same open chest counts as done once one of them is on disk; and a train
-  taken apart can't give back what it traded since.
+  should; and a train taken apart can't give back what it traded since.
   sunrise-org/sunrise#8575.
 - **Many entities spawned in one tick**: the game takes about four times as long for twice as many. On a server of Dev
   `814d486`, `summon item` in a function keeps it busy 0.14 s for 3,900 items, 0.35 s for 7,800, 1.1 s for 15,600 and 8.5 s
