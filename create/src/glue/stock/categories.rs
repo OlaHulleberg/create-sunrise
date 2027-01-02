@@ -18,6 +18,8 @@ use super::{may_interact_message, with};
 use crate::glue::clients::PerClient;
 use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedInventory as _;
+use crate::glue::text_box::{self, Look, TextBox};
+use crate::glue::trains::gui::toggle_button;
 use crate::platform::{
     ClientHost, DrawContext, Flow, Host, ItemStack, PlayerRef, ScreenCharTypedPreEvent,
     ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent, ScreenMouseScrolledPreEvent,
@@ -31,6 +33,8 @@ use std::cell::RefCell;
 pub(super) const CHANNEL: &str = "create:stock_categories";
 const MOD: &str = "create";
 const NAME: &str = "minecraft:custom_name";
+/// The name box's `setMaxLength`.
+const NAME_MAX: usize = 28;
 
 /// `FilterItem`s: list, attribute and package filters.
 pub(crate) fn is_filter(host: &dyn Host, stack: &ItemStack) -> bool {
@@ -216,7 +220,7 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
             }
         }
         b'E' => {
-            let name = r.str().unwrap_or_default();
+            let name = text_box::cut(&r.str().unwrap_or_default(), NAME_MAX);
             EDITING.with(|e| e.remove(uuid));
             let Some(i) = editing.filter(|i| *i >= 0) else {
                 send(&mut lv, player, pos, false);
@@ -283,9 +287,7 @@ struct Open {
     cards: Vec<Option<ItemStack>>,
     /// The card being edited (`-1` a new one), as the server last said.
     editing: Option<i32>,
-    /// The name box's text and whether it has the focus.
-    name: String,
-    focus: bool,
+    name: TextBox,
     inventory: Vec<(u32, ItemStack)>,
     /// `scroll`: its value, last tick's and where it is chasing to.
     scroll: f32,
@@ -351,8 +353,7 @@ pub(super) fn server_message(host: &mut dyn ClientHost, channel: &str, data: &[u
                 pos,
                 cards,
                 editing: None,
-                name: String::new(),
-                focus: false,
+                name: TextBox::new(NAME_MAX, ""),
                 inventory,
                 scroll: 0.0,
                 scroll_prev: 0.0,
@@ -415,11 +416,11 @@ pub(super) fn tick(host: &mut dyn ClientHost) {
         }
         // `containerTick`: a named filter names a new card.
         if let Some(i) = o.editing
-            && o.name == default
+            && o.name.value() == default
             && let Some(Some(s)) = usize::try_from(i).ok().and_then(|i| o.cards.get(i))
             && has_name(s)
         {
-            o.name = crate::glue::item_name(host, s);
+            o.name.set(&crate::glue::item_name(host, s));
         }
     });
 }
@@ -533,17 +534,6 @@ pub(super) fn styled(text: String, color: &str, italic: bool) -> Text {
     Text::literal(text).with_style(super::keeper::style(color, italic))
 }
 
-fn icon_button(draw: &mut dyn DrawContext, r: [f32; 4], icon: [f32; 2], hovered: bool) {
-    let u = if hovered { 18.0 } else { 0.0 };
-    draw.sprite("create:gui/widgets", [u, 0.0, 18.0, 18.0], r, None);
-    draw.sprite(
-        "create:gui/icons",
-        [icon[0], icon[1], 16.0, 16.0],
-        [r[0] + 1.0, r[1] + 1.0, 16.0, 16.0],
-        None,
-    );
-}
-
 pub(super) fn screen_render_post(host: &dyn ClientHost, event: &mut ScreenRenderPostEvent<'_>) {
     if !ours(host) {
         return;
@@ -558,7 +548,7 @@ pub(super) fn screen_render_post(host: &dyn ClientHost, event: &mut ScreenRender
     });
 }
 
-fn render(host: &dyn ClientHost, draw: &mut dyn DrawContext, o: &Open, mouse: [f32; 2]) {
+fn render(host: &dyn ClientHost, draw: &mut dyn DrawContext, o: &mut Open, mouse: [f32; 2]) {
     super::super::items::gadget_gui::dim(host, draw);
     let (x, y) = corner(o.size);
     // `renderBg`: header, four slices, footer and the keeper's speech tail.
@@ -649,7 +639,7 @@ fn render(host: &dyn ClientHost, draw: &mut dyn DrawContext, o: &Open, mouse: [f
             }
         });
         let cr = confirm_rect(x, y, false);
-        icon_button(draw, cr, [0.0, 16.0], inside(cr, mouse));
+        toggle_button(draw, cr, [0.0, 16.0], false, inside(cr, mouse));
         // `action(graphics, ..)`: the hovered control's tooltip.
         let lmb = || {
             styled(
@@ -751,13 +741,10 @@ fn render(host: &dyn ClientHost, draw: &mut dyn DrawContext, o: &Open, mouse: [f
     }
     // The name box.
     let nr = name_rect(x, y);
-    let mut text = o.name.clone();
-    if o.focus && blink() {
-        text.push('_');
-    }
-    draw.text(&text, [nr[0], nr[1]], 0xFFEE_EEEE, true);
+    o.name
+        .draw(draw, [nr[0], nr[1], nr[2]], Look(0xFFEE_EEEE, true));
     let cr = confirm_rect(x, y, true);
-    icon_button(draw, cr, [0.0, 16.0], inside(cr, mouse));
+    toggle_button(draw, cr, [0.0, 16.0], false, inside(cr, mouse));
     for (i, r) in inventory_slots(x, y) {
         if let Some((_, s)) = o.inventory.iter().find(|(k, _)| *k == i) {
             draw.gui_draw_item_with(s, [r[0], r[1]], None);
@@ -788,7 +775,7 @@ fn render(host: &dyn ClientHost, draw: &mut dyn DrawContext, o: &Open, mouse: [f
                 ),
             ],
         })
-    } else if inside(nr, mouse) && !o.focus {
+    } else if inside(nr, mouse) && !o.name.focused() {
         Some(vec![
             header("create.gui.stock_ticker.category_name", "Category Name"),
             styled(
@@ -809,14 +796,6 @@ fn render(host: &dyn ClientHost, draw: &mut dyn DrawContext, o: &Open, mouse: [f
     }
 }
 
-fn blink() -> bool {
-    (std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis())
-        / 300)
-        .is_multiple_of(2)
-}
-
 fn click_sound(host: &dyn ClientHost) {
     host.play_local_sound(
         &crate::glue::items::gadget_gui::ui_sound("minecraft:ui.button.click", 1.0, 1.0),
@@ -827,12 +806,11 @@ fn click_sound(host: &dyn ClientHost) {
 /// `startEditing`: the card's name in the box (a new card's "New Category").
 fn start_editing(host: &dyn ClientHost, o: &mut Open, i: i32) {
     o.editing = Some(i);
-    o.focus = false;
-    o.name = match usize::try_from(i).ok().and_then(|i| o.cards.get(i)) {
+    let name = match usize::try_from(i).ok().and_then(|i| o.cards.get(i)) {
         Some(Some(s)) => crate::glue::item_name(host, s),
         _ => new_category(host),
     };
-    o.name = o.name.chars().take(28).collect();
+    o.name = TextBox::new(NAME_MAX, &name);
     let mut m = message(b'S', o.pos);
     put_i32(&mut m, i);
     queue(m);
@@ -844,9 +822,9 @@ fn stop_editing(host: &dyn ClientHost, o: &mut Open) {
         return;
     }
     click_sound(host);
-    o.focus = false;
+    o.name.blur();
     let mut m = message(b'E', o.pos);
-    put_str(&mut m, &o.name);
+    put_str(&mut m, o.name.value());
     queue(m);
 }
 
@@ -867,7 +845,13 @@ pub(super) fn screen_mouse_pressed(
                 stop_editing(host, o);
                 return;
             }
-            o.focus = inside(name_rect(x, y), mouse);
+            if !inside(name_rect(x, y), mouse) {
+                o.name.blur();
+            } else if o.name.focused() {
+                o.name.click(host, mouse[0], shift, event.double_click);
+            } else {
+                o.name.focus_all();
+            }
             if inside(slot_rect(x, y), mouse) {
                 queue(message(b'T', o.pos));
                 return;
@@ -956,7 +940,7 @@ pub(super) fn screen_key_pressed(
     }
     let (editing, focus) = OPEN.with_borrow(|o| {
         o.as_ref()
-            .map_or((false, false), |o| (o.editing.is_some(), o.focus))
+            .map_or((false, false), |o| (o.editing.is_some(), o.name.focused()))
     });
     let inventory_key = crate::glue::keys::is(host, "key.inventory", event.key);
     if !editing {
@@ -977,8 +961,8 @@ pub(super) fn screen_key_pressed(
         let Some(o) = o.as_mut() else { return };
         if end {
             stop_editing(host, o);
-        } else if o.focus && event.key == "key.keyboard.backspace" {
-            o.name.pop();
+        } else {
+            o.name.key(host, event.key, event.modifiers);
         }
     });
     Flow::Cancel
@@ -992,19 +976,22 @@ pub(super) fn screen_char_typed(
         return Flow::Continue;
     }
     let c = event.c;
-    if c == '\u{a7}' || c < ' ' || c == '\u{7f}' {
-        return Flow::Cancel;
-    }
     OPEN.with_borrow_mut(|o| {
         if let Some(o) = o.as_mut()
             && o.editing.is_some()
-            && o.focus
-            && o.name.chars().count() < 28
         {
-            o.name.push(c);
+            o.name.typed(c);
         }
     });
     Flow::Cancel
+}
+
+pub(super) fn text_boxes(each: &mut dyn FnMut(&mut TextBox)) {
+    OPEN.with_borrow_mut(|o| {
+        if let Some(o) = o {
+            each(&mut o.name);
+        }
+    });
 }
 
 /// `removed`: an edit still open ends with the screen.
@@ -1018,7 +1005,7 @@ pub(super) fn screen_closing(host: &dyn ClientHost, screen: &ScreenView<'_>) {
         {
             o.editing = None;
             let mut m = message(b'E', o.pos);
-            put_str(&mut m, &o.name);
+            put_str(&mut m, o.name.value());
             queue(m);
         }
         *o = None;
@@ -1034,8 +1021,7 @@ mod tests {
             pos: [0; 3],
             cards: vec![None; cards],
             editing: None,
-            name: String::new(),
-            focus: false,
+            name: TextBox::new(NAME_MAX, ""),
             inventory: Vec::new(),
             scroll: 0.0,
             scroll_prev: 0.0,

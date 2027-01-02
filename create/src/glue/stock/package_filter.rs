@@ -9,10 +9,12 @@
 //! panel is drawn, not clicked (Create's menu moves the real stacks).
 
 use super::super::net;
+use super::address_box::{ADDRESS_MAX, AddressBox};
 use super::keeper::{Reader, put_str};
 use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedEquipment as _;
 use crate::glue::owned::OwnedInventory as _;
+use crate::glue::trains::gui::toggle_button;
 use crate::platform::{
     ClientHost, Flow, Hand, HostSide, InteractionResult, ItemPart, ItemStack, PlayerRef,
     ScreenCharTypedPreEvent, ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent,
@@ -105,7 +107,7 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
     if stack.item().name(&*host) != ITEM {
         return;
     }
-    let address: String = address.chars().take(25).collect();
+    let address = crate::glue::text_box::cut(&address, ADDRESS_MAX);
     super::super::items::set_custom(
         &mut stack,
         &[(ADDRESS, Some(Tag::String(address.as_str().into())))],
@@ -117,9 +119,7 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
 // Client
 
 struct Open {
-    address: String,
-    focus: bool,
-    suggestion: usize,
+    address: AddressBox,
     inventory: Vec<(u32, ItemStack)>,
     /// The filter it opened for, to close when the hand no longer holds it.
     filter: Option<ItemStack>,
@@ -162,12 +162,12 @@ pub(super) fn server_message(host: &mut dyn ClientHost, channel: &str, data: &[u
         }
     }
     let filter = main_hand(&*host);
+    // `init`: the box has the focus.
+    let mut address = AddressBox::new(&address, 0xFFFF_FFFF, true);
+    address.text().focus();
     OPEN.with_borrow_mut(|o| {
         *o = Some(Open {
             address,
-            // `init`: the box has the focus.
-            focus: true,
-            suggestion: 0,
             inventory,
             filter,
             size: [0.0, 0.0],
@@ -181,7 +181,7 @@ pub(super) fn server_message(host: &mut dyn ClientHost, channel: &str, data: &[u
 
 fn settings(o: &Open) -> Vec<u8> {
     let mut m = Vec::new();
-    put_str(&mut m, &o.address);
+    put_str(&mut m, o.address.value());
     m
 }
 
@@ -245,34 +245,6 @@ fn confirm_rect(x: f32, y: f32) -> [f32; 4] {
     [x + BG[0] - 33.0, y + BG[1] - 24.0, 18.0, 18.0]
 }
 
-/// The suggested addresses: those on clipboards starting with what is typed, while focused.
-fn suggestions(host: &dyn ClientHost, o: &Open) -> Vec<String> {
-    if !o.focus {
-        return Vec::new();
-    }
-    let typed = o.address.to_lowercase();
-    super::keeper::addresses(host)
-        .into_iter()
-        .filter(|a| *a != o.address && a.to_lowercase().starts_with(&typed))
-        .collect()
-}
-
-fn icon_button(
-    draw: &mut dyn crate::platform::DrawContext,
-    r: [f32; 4],
-    icon: [f32; 2],
-    hovered: bool,
-) {
-    let u = if hovered { 18.0 } else { 0.0 };
-    draw.sprite("create:gui/widgets", [u, 0.0, 18.0, 18.0], r, None);
-    draw.sprite(
-        "create:gui/icons",
-        [icon[0], icon[1], 16.0, 16.0],
-        [r[0] + 1.0, r[1] + 1.0, 16.0, 16.0],
-        None,
-    );
-}
-
 pub(super) fn screen_render_post(host: &dyn ClientHost, event: &mut ScreenRenderPostEvent<'_>) {
     if !ours(host) {
         return;
@@ -330,28 +302,15 @@ pub(super) fn screen_render_post(host: &dyn ClientHost, event: &mut ScreenRender
             draw.item(item, [x + 16.0, y + 23.0], 16.0);
         }
         // The address box, white, and its suggestions under it.
-        let a = address_rect(x, y);
-        let mut text = o.address.clone();
-        if o.focus && blink() {
-            text.push('_');
-        }
-        draw.text(&text, [a[0], a[1]], 0xFFFF_FFFF, true);
-        let suggested = suggestions(host, o);
-        if !suggested.is_empty() {
-            let at = [a[0], a[1] + a[3] + 3.0];
-            super::keeper::draw_suggestions(draw, at, &suggested, o.suggestion);
-        } else if super::keeper::addresses(host).is_empty()
-            && let Some(item) = crate::platform::Identifier::parse("create:clipboard")
-                .ok()
-                .and_then(|i| host.item_key(&i))
-        {
-            draw.item(item, [a[0] + a[2] + 4.0, a[1] - 4.0], 16.0);
-        }
+        o.address.draw(host, draw, address_rect(x, y));
         let rr = reset_rect(x, y);
         let cr = confirm_rect(x, y);
-        icon_button(draw, rr, [16.0, 0.0], inside(rr, mouse));
-        icon_button(draw, cr, [0.0, 16.0], inside(cr, mouse));
-        let tip = if inside(rr, mouse) {
+        toggle_button(draw, rr, [16.0, 0.0], false, inside(rr, mouse));
+        toggle_button(draw, cr, [0.0, 16.0], false, inside(cr, mouse));
+        let clipboard = o.address.draw_list(host, draw, mouse);
+        let tip = if clipboard.is_some() {
+            clipboard
+        } else if inside(rr, mouse) {
             Some(vec![Text::literal(tr(
                 host,
                 "create.gui.filter.reset",
@@ -372,14 +331,6 @@ pub(super) fn screen_render_post(host: &dyn ClientHost, event: &mut ScreenRender
     });
 }
 
-fn blink() -> bool {
-    (std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis())
-        / 300)
-        .is_multiple_of(2)
-}
-
 fn click_sound(host: &dyn ClientHost) {
     host.play_local_sound(
         &crate::glue::items::gadget_gui::ui_sound("minecraft:ui.button.click", 1.0, 1.0),
@@ -398,31 +349,23 @@ pub(super) fn screen_mouse_pressed(
     OPEN.with_borrow_mut(|o| {
         let Some(o) = o.as_mut() else { return };
         let (x, y) = corner(o.size);
-        let a = address_rect(x, y);
-        // A suggestion clicked.
-        let suggested = suggestions(host, o);
-        let sy = a[1] + a[3] + 3.0;
-        if let Some(s) = super::keeper::suggestion_at(host, [a[0], sy], &suggested, mouse) {
-            o.address = s.clone();
+        if (o.address).click(
+            host,
+            mouse,
+            event.button,
+            event.modifiers,
+            event.double_click,
+        ) {
             return;
         }
-        if inside(a, mouse) {
-            if event.button == 1 {
-                o.address.clear();
-            }
-            o.focus = true;
-            o.suggestion = 0;
-            return;
-        }
-        o.focus = false;
         if event.button != 0 {
             return;
         }
         if inside(reset_rect(x, y), mouse) {
             // `clearContents`, `contentsCleared`: the address emptied and focused again.
             click_sound(host);
-            o.address.clear();
-            o.focus = true;
+            o.address.text().set("");
+            o.address.text().focus();
         } else if inside(confirm_rect(x, y), mouse) {
             click_sound(host);
             LATER.with_borrow_mut(|l| l.1 = true);
@@ -440,14 +383,8 @@ pub(super) fn screen_mouse_scrolled(
     }
     OPEN.with_borrow_mut(|o| {
         let Some(o) = o.as_mut() else { return };
-        let n = suggestions(host, o).len();
-        if n > 0 {
-            o.suggestion = if event.scroll[1] > 0.0 {
-                (o.suggestion + n - 1) % n
-            } else {
-                (o.suggestion + 1) % n
-            };
-        }
+        o.address
+            .wheel(host, event.screen.mouse, event.scroll[1] > 0.0);
     });
     Flow::Cancel
 }
@@ -459,44 +396,22 @@ pub(super) fn screen_key_pressed(
     if !ours(host) {
         return Flow::Continue;
     }
-    let focus = OPEN.with_borrow(|o| o.as_ref().is_some_and(|o| o.focus));
-    if !focus {
-        if event.key == "key.keyboard.escape"
-            || crate::glue::keys::is(host, "key.inventory", event.key)
-        {
+    OPEN.with_borrow_mut(|o| {
+        let Some(o) = o.as_mut() else {
+            return Flow::Continue;
+        };
+        let focused = o.address.focused();
+        let inventory = crate::glue::keys::is(host, "key.inventory", event.key);
+        if event.key == "key.keyboard.escape" || (inventory && !focused) {
             LATER.with_borrow_mut(|l| l.1 = true);
             return Flow::Cancel;
         }
-        return Flow::Continue;
-    }
-    OPEN.with_borrow_mut(|o| {
-        let Some(o) = o.as_mut() else { return };
-        match event.key {
-            "key.keyboard.backspace" => {
-                o.address.pop();
-                o.suggestion = 0;
-            }
-            "key.keyboard.tab" => {
-                let s = suggestions(host, o);
-                if let Some(s) = s.get(o.suggestion % s.len().max(1)) {
-                    o.address = s.clone();
-                }
-            }
-            "key.keyboard.up" | "key.keyboard.down" => {
-                let n = suggestions(host, o).len().max(1);
-                o.suggestion = if event.key == "key.keyboard.up" {
-                    (o.suggestion + n - 1) % n
-                } else {
-                    (o.suggestion + 1) % n
-                };
-            }
-            // `keyPressed`: Enter takes the focus away.
-            "key.keyboard.enter" | "key.keyboard.keypad.enter" => o.focus = false,
-            "key.keyboard.escape" => LATER.with_borrow_mut(|l| l.1 = true),
-            _ => {}
+        if !focused {
+            return Flow::Continue;
         }
-    });
-    Flow::Cancel
+        o.address.key(host, event.key, event.modifiers);
+        Flow::Cancel
+    })
 }
 
 pub(super) fn screen_char_typed(
@@ -507,19 +422,20 @@ pub(super) fn screen_char_typed(
         return Flow::Continue;
     }
     let c = event.c;
-    if c == '\u{a7}' || c < ' ' || c == '\u{7f}' {
-        return Flow::Cancel;
-    }
     OPEN.with_borrow_mut(|o| {
-        if let Some(o) = o.as_mut()
-            && o.focus
-            && o.address.chars().count() < 25
-        {
-            o.address.push(c);
-            o.suggestion = 0;
+        if let Some(o) = o.as_mut() {
+            o.address.typed(c);
         }
     });
     Flow::Cancel
+}
+
+pub(super) fn text_boxes(each: &mut dyn FnMut(&mut crate::glue::text_box::TextBox)) {
+    OPEN.with_borrow_mut(|o| {
+        if let Some(o) = o {
+            each(o.address.text());
+        }
+    });
 }
 
 /// `removed`: the address goes to the server at the next tick.

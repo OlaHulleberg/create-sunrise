@@ -16,6 +16,7 @@ use super::gui::{
 use crate::glue::display::contact_screen::door_tooltip;
 use crate::glue::interaction::block_name;
 use crate::glue::items::gadget_gui;
+use crate::glue::text_box::{self, Look, TextBox};
 use crate::platform::{
     ClientHost, DrawContext, Flow, PlayerRef, ScreenCharTypedPreEvent, ScreenKeyPressedPreEvent,
     ScreenMouseButtonPressedPreEvent, ScreenRenderPostEvent, ScreenView, ServerHost,
@@ -433,7 +434,7 @@ pub fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data: &[u8])
     }
     match edit {
         Edit::Configure { assembly, name, .. } => {
-            let name: String = name.chars().take(NAME_MAX).collect();
+            let name = text_box::cut(&name, NAME_MAX);
             if !name.trim().is_empty() {
                 rename(&lv, pos, name);
             }
@@ -451,7 +452,7 @@ pub fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data: &[u8])
             }
         }
         Edit::Train { id, name, icon, .. } => {
-            let name: String = name.chars().take(TRAIN_NAME_MAX).collect();
+            let name = text_box::cut(&name, TRAIN_NAME_MAX);
             let found = with_world(|w| {
                 let t = w.railway.trains.iter_mut().find(|t| t.id == id)?;
                 if !name.trim().is_empty() {
@@ -514,22 +515,10 @@ fn rename(lv: &ServerLevel<'_>, pos: [i32; 3], name: String) {
 // ---------------------------------------------------------------------------------------------
 // Client
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Focus {
-    None,
-    Name,
-    TrainName,
-}
-
 struct Open {
     view: View,
-    /// The name boxes' text (`nameBox`, `trainNameBox`) and which has the focus.
-    name: String,
-    train_name: String,
-    focus: Focus,
-    /// The focused box's text is all selected (`setHighlightPos(0)` as it takes the focus):
-    /// typing replaces it.
-    selected: bool,
+    name: TextBox,
+    train_name: TextBox,
     /// The train last shown (`displayedTrain`), for its name box.
     shown_train: Option<u32>,
     /// The train that left, and when ([`millis`]): its icons drive out (`leavingAnimation`).
@@ -574,18 +563,15 @@ pub fn server_message(host: &mut dyn ClientHost, data: &[u8]) {
     };
     let fresh = OPEN.with_borrow_mut(|o| match o {
         Some(o) if o.view.pos == view.pos && host.mod_screen() == Some(MOD) => {
-            if o.focus != Focus::Name {
-                o.name.clone_from(&view.name);
+            if !o.name.focused() {
+                o.name.set(&view.name);
             }
             let train = view.train.as_ref().map(|t| t.id);
-            if train != o.shown_train || o.focus != Focus::TrainName {
-                o.train_name = view.train.as_ref().map(train_label).unwrap_or_default();
+            if train != o.shown_train || !o.train_name.focused() {
+                let name = view.train.as_ref().map(train_label).unwrap_or_default();
+                o.train_name.set(&name);
                 if train != o.shown_train {
-                    o.focus = if o.focus == Focus::TrainName {
-                        Focus::None
-                    } else {
-                        o.focus
-                    };
+                    o.train_name.blur();
                 }
                 o.shown_train = train;
             }
@@ -608,12 +594,13 @@ pub fn server_message(host: &mut dyn ClientHost, data: &[u8]) {
     }
     OPEN.with_borrow_mut(|o| {
         *o = Some(Open {
-            name: view.name.clone(),
-            train_name: view.train.as_ref().map(train_label).unwrap_or_default(),
+            name: TextBox::new(NAME_MAX, &view.name),
+            train_name: TextBox::new(
+                TRAIN_NAME_MAX,
+                &view.train.as_ref().map(train_label).unwrap_or_default(),
+            ),
             shown_train: view.train.as_ref().map(|t| t.id),
             view,
-            focus: Focus::None,
-            selected: false,
             leaving: None,
             size: [0.0, 0.0],
         })
@@ -744,10 +731,14 @@ fn name_box_x(draw: &dyn DrawContext, text: &str, box_width: f32, left: f32) -> 
 /// `trainNameBox`'s width.
 const TRAIN_NAME_WIDTH: f32 = 125.0;
 
-/// The end of `text` that fits in `room` (an `EditBox` with its cursor at the end).
-fn tail<'a>(width: &dyn Fn(&str) -> f32, text: &'a str, room: f32) -> &'a str {
-    let mut ends = text.char_indices().map(|(i, _)| &text[i..]);
-    ends.find(|end| width(end) <= room).unwrap_or_default()
+/// The boxes' `[x, y, w, h]`, their text centred.
+fn name_box(draw: &dyn DrawContext, text: &str, x: f32, y: f32) -> [f32; 4] {
+    [name_box_x(draw, text, 180.0, x), y + 4.0, 180.0, 10.0]
+}
+
+fn train_name_box(draw: &dyn DrawContext, text: &str, x: f32, y: f32) -> [f32; 4] {
+    let left = name_box_x(draw, text, TRAIN_NAME_WIDTH, x);
+    [left, y + 47.0, TRAIN_NAME_WIDTH, 10.0]
 }
 
 pub fn screen_render_post(host: &dyn ClientHost, event: &mut ScreenRenderPostEvent<'_>) {
@@ -755,32 +746,33 @@ pub fn screen_render_post(host: &dyn ClientHost, event: &mut ScreenRenderPostEve
         return;
     }
     let size = event.draw.size();
-    let Some((view, name, train_name, (focus, selected), leaving)) = OPEN.with_borrow_mut(|o| {
-        o.as_mut().map(|o| {
+    OPEN.with_borrow_mut(|o| {
+        if let Some(o) = o {
             o.size = size;
-            let mut view = o.view.clone();
-            let mut train_name = o.train_name.clone();
-            let leaving = o.leaving().map(|(train, f)| {
-                train_name.clone_from(&train.name);
-                view.train = Some(TrainView {
-                    can_disassemble: false,
-                    ..train.clone()
-                });
-                f
-            });
-            (
-                view,
-                o.name.clone(),
-                train_name,
-                (o.focus, o.selected),
-                leaving,
-            )
-        })
-    }) else {
-        return;
-    };
-    let mouse = event.screen.mouse;
-    let draw = &mut *event.draw;
+            crate::glue::items::gadget_gui::dim(host, event.draw);
+            render(host, &mut *event.draw, o, event.screen.mouse);
+        }
+    });
+}
+
+fn render(host: &dyn ClientHost, draw: &mut dyn DrawContext, o: &mut Open, mouse: [f32; 2]) {
+    let size = o.size;
+    let mut view = o.view.clone();
+    let leaving = o.leaving().map(|(train, f)| {
+        let train = TrainView {
+            can_disassemble: false,
+            ..train.clone()
+        };
+        (train, f)
+    });
+    let mut left = TextBox::new(TRAIN_NAME_MAX, "");
+    let mut train_name = &mut o.train_name;
+    let leaving = leaving.map(|(train, f)| {
+        left.set(&train.name);
+        train_name = &mut left;
+        view.train = Some(train);
+        f
+    });
     let (x, y) = corner(size, view.assembling);
     let (sheet, bg) = background(view.assembling);
     draw.sprite(sheet, bg, [x, y, bg[2], bg[3]], None);
@@ -791,7 +783,6 @@ pub fn screen_render_post(host: &dyn ClientHost, event: &mut ScreenRenderPostEve
         view.assembling,
         [x + bg[2] + 4.0, y + bg[3] + 4.0],
     );
-    let blink = (millis() / 300).is_multiple_of(2);
     let mut tips: Vec<String> = Vec::new();
     // The confirm button (`AbstractStationScreen`; the assembly screen's closes it).
     let c = at(confirm(view.assembling), x, y);
@@ -812,7 +803,7 @@ pub fn screen_render_post(host: &dyn ClientHost, event: &mut ScreenRenderPostEve
             host,
             draw,
             &view,
-            (&name, &train_name, focus, blink && !selected, selected),
+            [&mut o.name, train_name],
             leaving,
             x,
             y,
@@ -948,7 +939,7 @@ fn draw_station(
     host: &dyn ClientHost,
     draw: &mut dyn DrawContext,
     view: &View,
-    (name, train_name, focus, blink, selected): (&str, &str, Focus, bool, bool),
+    [name, train_name]: [&mut TextBox; 2],
     leaving: Option<f32>,
     x: f32,
     y: f32,
@@ -956,19 +947,10 @@ fn draw_station(
     tips: &mut Vec<String>,
 ) {
     // The name box (no border, 0x592424) and its edit mark.
-    let nx = name_box_x(draw, name, 180.0, x);
-    let mut shown = name.to_owned();
-    if focus == Focus::Name && blink {
-        shown.push('_');
-    }
-    if focus == Focus::Name && selected {
-        // `EditBox.renderHighlight`.
-        let w = draw.text_width(name);
-        draw.fill([nx + 4.0, y + 3.0, w, 10.0], 0xFF00_00FF);
-    }
-    draw.text(&shown, [nx + 4.0, y + 4.0], 0xFF59_2424, false);
-    if focus != Focus::Name {
-        let ex = nx + draw.text_width(name) + 5.0;
+    let [nx, ny, room, _] = name_box(draw, name.value(), x, y);
+    name.draw(draw, [nx, ny, room], Look(0xFF59_2424, false));
+    if !name.focused() {
+        let ex = nx + draw.text_width(name.value()) + 5.0;
         draw.sprite(
             "create:gui/schedule_2",
             STATION_EDIT_NAME,
@@ -1080,28 +1062,21 @@ fn draw_station(
         [x + speech, y + 38.0, 8.0, 6.0],
         None,
     );
-    let shown_name = if train_name.is_empty() && focus != Focus::TrainName {
-        tr(host, "create.train.unnamed", &[])
+    let mut unnamed = TextBox::new(TRAIN_NAME_MAX, "");
+    let name = if train_name.value().is_empty() && !train_name.focused() {
+        unnamed.set(&tr(host, "create.train.unnamed", &[]));
+        &mut unnamed
     } else {
-        train_name.to_owned()
+        train_name
     };
-    let tx = name_box_x(draw, &shown_name, TRAIN_NAME_WIDTH, x);
-    // A name too long for the box shows its end.
-    let visible = tail(&|s| draw.text_width(s), &shown_name, TRAIN_NAME_WIDTH);
-    if visible.len() < shown_name.len() && focus != Focus::TrainName {
+    let wide = draw.text_width(name.value());
+    let [tx, ty, room, _] = train_name_box(draw, name.value(), x, y);
+    if wide > room && !name.focused() {
         draw.text("...", [x + 26.0, y + 47.0], 0xFFA6_A6A6, true);
     }
-    let mut line = visible.to_owned();
-    if focus == Focus::TrainName && blink {
-        line.push('_');
-    }
-    if focus == Focus::TrainName && selected {
-        let w = draw.text_width(visible);
-        draw.fill([tx + 4.0, y + 46.0, w, 10.0], 0xFF00_00FF);
-    }
-    draw.text(&line, [tx + 4.0, y + 47.0], 0xFFC6_C6C6, true);
-    if focus != Focus::TrainName {
-        let bx = (tx + draw.text_width(&shown_name) + 5.0).min(x + 156.0);
+    name.draw(draw, [tx, ty, room], Look(0xFFC6_C6C6, true));
+    if !name.focused() {
+        let bx = (tx + wide + 5.0).min(x + 156.0);
         draw.sprite(
             "create:gui/schedule_2",
             STATION_EDIT_TRAIN_NAME,
@@ -1169,13 +1144,13 @@ fn closing_edits(open: &Open) -> Vec<Edit> {
         out.push(Edit::Configure {
             pos,
             assembly: false,
-            name: open.name.clone(),
+            name: open.name.value().to_owned(),
         });
         if let Some(t) = &open.view.train {
             out.push(Edit::Train {
                 pos,
                 id: t.id,
-                name: open.train_name.clone(),
+                name: open.train_name.value().to_owned(),
                 icon: t.icon,
             });
         }
@@ -1223,32 +1198,38 @@ pub fn screen_mouse_pressed(
             return;
         }
         // `mouseClicked`: the title row focuses the name, the speech box the train's.
-        if o.focus != Focus::Name
+        if !o.name.focused()
             && mouse[1] > y
             && mouse[1] < y + 14.0
             && mouse[0] > x
             && mouse[0] < x + 200.0
         {
-            o.focus = Focus::Name;
-            o.selected = true;
+            o.name.focus_all();
+            o.train_name.blur();
             return;
         }
         if o.view.train.is_some()
-            && o.focus != Focus::TrainName
+            && !o.train_name.focused()
             && mouse[1] > y + 45.0
             && mouse[1] < y + 58.0
             && mouse[0] > x + 25.0
             && mouse[0] < x + 168.0
         {
-            o.focus = Focus::TrainName;
-            o.selected = true;
-            if o.train_name.is_empty() {
+            if o.train_name.value().is_empty() {
                 // The box holds the train's name as shown: `train.unnamed`.
-                o.train_name = tr(host, "create.train.unnamed", &[]);
+                o.train_name.set(&tr(host, "create.train.unnamed", &[]));
             }
+            o.train_name.focus_all();
+            o.name.blur();
             return;
         }
-        o.focus = Focus::None;
+        for b in [&mut o.name, &mut o.train_name] {
+            if b.focused() && b.holds(mouse) {
+                b.click(host, mouse[0], event.modifiers & 1 != 0, event.double_click);
+                return;
+            }
+            b.blur();
+        }
         if let Some(t) = &o.view.train
             && t.has_schedule
             && inside(at(DROP_SCHEDULE, x, y), mouse)
@@ -1274,7 +1255,7 @@ pub fn screen_mouse_pressed(
             send.push(Edit::Configure {
                 pos,
                 assembly: true,
-                name: o.name.clone(),
+                name: o.name.value().to_owned(),
             });
             o.view.assembling = true;
             o.view.train = None;
@@ -1340,67 +1321,78 @@ pub fn screen_key_pressed(host: &dyn ClientHost, event: &mut ScreenKeyPressedPre
     if !ours(host) {
         return Flow::Continue;
     }
-    let focus = OPEN.with_borrow(|o| o.as_ref().map_or(Focus::None, |o| o.focus));
-    if focus == Focus::None {
-        // `AbstractSimiScreen.keyPressed`.
-        if !crate::glue::keys::is(host, "key.inventory", event.key) {
-            return Flow::Continue;
+    if event.key == "key.keyboard.escape" {
+        return Flow::Continue;
+    }
+    let enter = matches!(
+        event.key,
+        "key.keyboard.enter" | "key.keyboard.keypad.enter"
+    );
+    let typing = OPEN.with_borrow_mut(|o| {
+        let Some(o) = o.as_mut() else {
+            return false;
+        };
+        let pos = o.view.pos;
+        let later = |e| LATER.with_borrow_mut(|l| l.0.push(e));
+        if o.name.focused() {
+            if !enter {
+                o.name.key(host, event.key, event.modifiers);
+                return true;
+            }
+            // `syncStationName`.
+            o.name.blur();
+            if o.name.value() != o.view.name {
+                later(Edit::Configure {
+                    pos,
+                    assembly: false,
+                    name: o.name.value().to_owned(),
+                });
+            }
+            return true;
         }
-        let open = OPEN.with_borrow_mut(Option::take);
-        LATER.with_borrow_mut(|l| {
-            l.0.extend(open.iter().flat_map(closing_edits));
-            l.1 = true;
-        });
+        if o.train_name.focused() {
+            if !enter {
+                o.train_name.key(host, event.key, event.modifiers);
+                return true;
+            }
+            // `syncTrainNameAndColor`.
+            o.train_name.blur();
+            if let Some(t) = &o.view.train
+                && o.train_name.value() != t.name
+            {
+                later(Edit::Train {
+                    pos,
+                    id: t.id,
+                    name: o.train_name.value().to_owned(),
+                    icon: t.icon,
+                });
+            }
+            return true;
+        }
+        false
+    });
+    if typing {
         return Flow::Cancel;
     }
-    match event.key {
-        "key.keyboard.backspace" => {
-            OPEN.with_borrow_mut(|o| {
-                if let Some(o) = o.as_mut() {
-                    let all = std::mem::take(&mut o.selected);
-                    let field = match o.focus {
-                        Focus::Name => &mut o.name,
-                        Focus::TrainName => &mut o.train_name,
-                        Focus::None => return,
-                    };
-                    if all {
-                        field.clear();
-                    } else {
-                        field.pop();
-                    }
-                }
-            });
-            Flow::Cancel
-        }
-        "key.keyboard.enter" | "key.keyboard.keypad.enter" => {
-            // `syncStationName` / `syncTrainNameAndColor`.
-            let edit = OPEN.with_borrow_mut(|o| {
-                let o = o.as_mut()?;
-                let pos = o.view.pos;
-                let focus = std::mem::replace(&mut o.focus, Focus::None);
-                match focus {
-                    Focus::Name if o.name != o.view.name => Some(Edit::Configure {
-                        pos,
-                        assembly: false,
-                        name: o.name.clone(),
-                    }),
-                    Focus::TrainName => o.view.train.as_ref().map(|t| Edit::Train {
-                        pos,
-                        id: t.id,
-                        name: o.train_name.clone(),
-                        icon: t.icon,
-                    }),
-                    _ => None,
-                }
-            });
-            if let Some(e) = edit {
-                LATER.with_borrow_mut(|l| l.0.push(e));
-            }
-            Flow::Cancel
-        }
-        "key.keyboard.escape" => Flow::Continue,
-        _ => Flow::Cancel,
+    // `AbstractSimiScreen.keyPressed`.
+    if !crate::glue::keys::is(host, "key.inventory", event.key) {
+        return Flow::Continue;
     }
+    let open = OPEN.with_borrow_mut(Option::take);
+    LATER.with_borrow_mut(|l| {
+        l.0.extend(open.iter().flat_map(closing_edits));
+        l.1 = true;
+    });
+    Flow::Cancel
+}
+
+pub fn text_boxes(each: &mut dyn FnMut(&mut TextBox)) {
+    OPEN.with_borrow_mut(|o| {
+        if let Some(o) = o {
+            each(&mut o.name);
+            each(&mut o.train_name);
+        }
+    });
 }
 
 pub fn screen_char_typed(host: &dyn ClientHost, event: &mut ScreenCharTypedPreEvent<'_>) -> Flow {
@@ -1408,25 +1400,8 @@ pub fn screen_char_typed(host: &dyn ClientHost, event: &mut ScreenCharTypedPreEv
         return Flow::Continue;
     }
     let c = event.c;
-    if !super::gui::allowed(c) {
-        return Flow::Cancel;
-    }
-    OPEN.with_borrow_mut(|o| {
-        let Some(o) = o.as_mut() else {
-            return;
-        };
-        let all = std::mem::take(&mut o.selected);
-        let (field, max) = match o.focus {
-            Focus::Name => (&mut o.name, NAME_MAX),
-            Focus::TrainName => (&mut o.train_name, TRAIN_NAME_MAX),
-            Focus::None => return,
-        };
-        if all {
-            field.clear();
-        }
-        if field.chars().count() < max {
-            field.push(c);
-        }
+    text_boxes(&mut |b| {
+        b.typed(c);
     });
     Flow::Cancel
 }
@@ -1665,12 +1640,5 @@ mod tests {
         };
         // The engine, a 5 long carriage and a 10 long one, a pixel apart.
         assert_eq!(train_icon_width(&t), 19.0 + 14.0 + 20.0);
-    }
-
-    #[test]
-    fn a_long_name_shows_its_end() {
-        let width = |s: &str| s.chars().count() as f32 * 6.0;
-        assert_eq!(tail(&width, "Express", 42.0), "Express");
-        assert_eq!(tail(&width, "Nörd-Express", 42.0), "Express");
     }
 }

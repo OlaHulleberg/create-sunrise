@@ -10,7 +10,7 @@ mod overlay;
 
 use super::config;
 use super::subsystem::Subsystem;
-use crate::platform::client::widgets::{EditKey, TextEdit};
+use super::text_box::TextBox;
 use crate::platform::{
     ClientHost, ClientPauseChangePreEvent, Flow, ModelRef, Registrar, RegistrationContext,
     ScreenCharTypedPreEvent, ScreenInitPostEvent, ScreenKeyPressedPreEvent,
@@ -51,7 +51,7 @@ struct State {
     size: [f32; 2],
     partial: f32,
     /// The text field with the focus.
-    edit: TextEdit,
+    edit: TextBox,
     /// The list's bar is held, this far below its top.
     held: Option<f32>,
     later: Vec<Later>,
@@ -73,7 +73,7 @@ thread_local! {
         from: None,
         size: [0.0; 2],
         partial: 0.0,
-        edit: TextEdit::new(MOST_TYPED),
+        edit: TextBox::new(MOST_TYPED, ""),
         held: None,
         later: Vec::new(),
         notice: None,
@@ -176,13 +176,17 @@ impl Subsystem for SettingsScreen {
         };
         let mouse = event.screen.mouse;
         with(|s| match shown {
-            Shown::Settings => s.click(host, mouse, event.button, event.modifiers & 2 != 0),
+            Shown::Settings => s.click(host, mouse, event),
             Shown::Overlay => {
                 s.mover.follow(s.size, mouse);
                 s.mover.held = true;
             }
         });
         Flow::Cancel
+    }
+
+    fn text_boxes(&self, each: &mut dyn FnMut(&mut TextBox)) {
+        with(|s| each(&mut s.edit));
     }
 
     fn screen_mouse_released(
@@ -234,7 +238,12 @@ impl Subsystem for SettingsScreen {
         };
         with(|s| match shown {
             Shown::Settings => s.key(host, event.key, event.modifiers),
-            Shown::Overlay if event.key == "key.keyboard.escape" => s.later.push(Later::Close),
+            Shown::Overlay
+                if event.key == "key.keyboard.escape"
+                    || crate::glue::keys::is(host, "key.inventory", event.key) =>
+            {
+                s.later.push(Later::Close);
+            }
             Shown::Overlay => {}
         });
         Flow::Cancel
@@ -248,11 +257,11 @@ impl Subsystem for SettingsScreen {
         if ours(host, event.screen) != Some(Shown::Settings) {
             return Flow::Continue;
         }
-        // Control and a letter is a key of its own.
-        if event.modifiers & 2 == 0 {
-            let c = event.c;
-            with(|s| s.typed(|t| t.insert_text(c.encode_utf8(&mut [0; 4]))));
-        }
+        with(|s| {
+            s.typed(|t| {
+                t.typed(event.c);
+            });
+        });
         Flow::Cancel
     }
 }
@@ -414,13 +423,21 @@ impl State {
         };
         self.spin.bump(force);
         self.notice = None;
+        if self.screen.focus.as_ref() != Some(&act) {
+            self.edit.blur();
+        }
         let does = self.screen.press(act, right);
         self.show_typed();
-        self.edit.move_cursor_to_end(false);
         self.later.push(Later::Does(does));
     }
 
-    fn click(&mut self, host: &dyn ClientHost, mouse: [f32; 2], button: i32, ctrl: bool) {
+    fn click(
+        &mut self,
+        host: &dyn ClientHost,
+        mouse: [f32; 2],
+        event: &ScreenMouseButtonPressedPreEvent<'_>,
+    ) {
+        let (button, [shift, ctrl]) = (event.button, [1, 2].map(|bit| event.modifiers & bit != 0));
         let layout = self.layout(host);
         if self.screen.ask.is_none()
             && button == 0
@@ -442,13 +459,14 @@ impl State {
                 let rect = layout.rect(&act);
                 self.press(act, button == 1);
                 if let (true, Some(rect)) = (field, rect) {
-                    let at = draw::character(host, &self.edit, rect, mouse[0]);
-                    self.edit.set_cursor(at, false);
+                    self.edit.put(draw::text_place(rect));
+                    self.edit.click(host, mouse[0], shift, event.double_click);
                 }
             }
             return;
         }
         self.screen.focus = None;
+        self.edit.blur();
         // `ValueEntry.mouseClicked`: control and a click copy a setting's full name.
         if ctrl
             && button == 0
@@ -482,15 +500,17 @@ impl State {
                 let back = key == "key.keyboard.up" || (key == "key.keyboard.tab" && shift);
                 let layout = self.layout(host);
                 self.screen.step(&layout, back);
+                self.edit.blur();
                 self.show_typed();
-                self.edit.move_cursor_to_end(false);
             }
             "key.keyboard.f" if ctrl => {
                 if self.screen.part().is_some() && self.screen.ask.is_none() {
                     self.press(Act::Search, false);
                 }
             }
-            _ if field => self.edit_key(host, key, ctrl, shift),
+            _ if field => self.typed(|t| {
+                t.key(host, key, modifiers);
+            }),
             "key.keyboard.enter" | "key.keyboard.keypad.enter" | "key.keyboard.space" => {
                 let Some(act) = self.screen.focus.clone() else {
                     return;
@@ -513,42 +533,11 @@ impl State {
         }
     }
 
-    fn edit_key(&mut self, host: &dyn ClientHost, key: &str, ctrl: bool, shift: bool) {
-        let key = match key {
-            "key.keyboard.backspace" => EditKey::Backspace,
-            "key.keyboard.delete" => EditKey::Delete,
-            "key.keyboard.left" => EditKey::Left,
-            "key.keyboard.right" => EditKey::Right,
-            "key.keyboard.home" => EditKey::Home,
-            "key.keyboard.end" => EditKey::End,
-            "key.keyboard.a" if ctrl && !shift => EditKey::SelectAll,
-            "key.keyboard.c" | "key.keyboard.x" if ctrl && !shift => {
-                host.set_clipboard_text(&self.edit.selected_text());
-                if key == "key.keyboard.x" {
-                    self.typed(|t| t.insert_text(""));
-                }
-                return;
-            }
-            "key.keyboard.v" if ctrl && !shift => {
-                let text = host.clipboard_text().unwrap_or_default();
-                self.typed(|t| t.insert_text(&text));
-                return;
-            }
-            _ => return,
-        };
-        self.typed(|t| {
-            t.key(key, ctrl, shift);
-        });
-    }
-
     /// The field with the focus is edited.
-    fn typed(&mut self, edit: impl FnOnce(&mut TextEdit)) {
-        let before = self.edit.value.clone();
-        match self.screen.focus {
-            Some(Act::Search | Act::Number(_)) => edit(&mut self.edit),
-            _ => return,
-        }
-        let text = self.edit.value.clone();
+    fn typed(&mut self, edit: impl FnOnce(&mut TextBox)) {
+        let before = self.edit.value().to_owned();
+        edit(&mut self.edit);
+        let text = self.edit.value().to_owned();
         match self.screen.focus {
             _ if text == before => {}
             Some(Act::Number(i)) => self.screen.type_number(i, text),
@@ -561,10 +550,13 @@ impl State {
         let text = match self.screen.focus {
             Some(Act::Search) => self.screen.search.clone(),
             Some(Act::Number(i)) => self.screen.number(i),
-            _ => return,
+            _ => return self.edit.blur(),
         };
-        if self.edit.value != text {
-            self.edit.set_value(&text);
+        if self.edit.value() != text {
+            self.edit.set(&text);
+        }
+        if !self.edit.focused() {
+            self.edit.focus();
         }
     }
 }

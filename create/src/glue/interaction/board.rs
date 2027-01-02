@@ -829,11 +829,11 @@ fn tell_hovered(host: &dyn ClientHost) {
 }
 
 /// The mouse wheel on the client: an open board takes it (`ValueSettingsScreen.mouseScrolled`:
-/// a column a step, a milestone with sneak held); over a block it scrolls the hotbar.
+/// a column a step, a milestone with shift held); over a block it scrolls the hotbar.
 pub(super) fn wheel(host: &mut dyn ClientHost, steps: i32) -> Flow {
     if BOARD.with_borrow(Option::is_some) {
         if steps != 0 {
-            let shift = mapping_down(&*host, "key.sneak");
+            let shift = host.modifiers().shift();
             BOARD.with_borrow_mut(|b| {
                 if let Some(open) = b.as_mut()
                     && let Some(column) = open.board.scrolled(open.pick, steps > 0, shift)
@@ -915,7 +915,7 @@ pub(super) fn draw(host: &dyn ClientHost, draw: &mut dyn DrawContext) -> bool {
     let l = Layout::new(b, label, [width as i32, height as i32]);
     // The cursor starts on the pick; once the mouse moves it, the pick is the nearest row and
     // column to it (`getClosestCoordinate`, milestones only with shift held).
-    let shift = mapping_down(host, "key.sneak");
+    let shift = host.modifiers().shift();
     let pick = BOARD.with_borrow_mut(|o| {
         let open = o.as_mut()?;
         match open.cursor {

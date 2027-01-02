@@ -2117,11 +2117,11 @@ pub(crate) fn screen_key_pressed(
     if host.mod_screen() != Some(MOD) || MENU.with_borrow(Option::is_none) {
         return Flow::Continue;
     }
-    // The hotbar keys at their default binding, 1 to 8.
-    let Some(i) = (1..=8usize).find(|n| event.key == format!("key.keyboard.{n}")) else {
+    let hotbar =
+        |i: &usize| crate::glue::keys::is(host, &format!("key.hotbar.{}", i + 1), event.key);
+    let Some(i) = (0..8usize).find(hotbar) else {
         return Flow::Continue;
     };
-    let i = i - 1;
     let mut picked = false;
     MENU.with_borrow_mut(|m| {
         let Some(m) = m.as_mut() else { return };

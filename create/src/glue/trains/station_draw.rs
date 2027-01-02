@@ -663,7 +663,6 @@ pub(super) fn draw_beside_screen(
     assembling: bool,
     corner: [f32; 2],
 ) {
-    const REACH: f32 = 80.0;
     let Some(level) = host.level(host.dimension()) else {
         return;
     };
@@ -689,12 +688,7 @@ pub(super) fn draw_beside_screen(
         Some(crate::platform::SceneBlockEntity::new(id, state, fields))
     });
     let block = crate::platform::SceneBlock::new([0, 0, 0], state, entity);
-    let [x, y] = corner;
-    let _ = draw.draw_scene(
-        [x - REACH, y - REACH, x + REACH, y + REACH],
-        &crate::platform::Scene::new(vec![block]),
-        crate::platform::SceneView::new([0.0; 3], 63.0 + 180.0, 22.0, 40.0),
-    );
+    super::gui::block_beside(draw, block, corner);
 }
 
 /// The flag of the station beside its screen, `transformFlag(msr, be, partialTicks, 180, false)`

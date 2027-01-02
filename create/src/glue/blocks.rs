@@ -717,7 +717,8 @@ fn toolbox_screen(
 ) -> Option<crate::platform::MenuScreen> {
     use create_engine::toolbox;
     let name = open.block?.to_owned();
-    let block = toolbox_block(&name)?;
+    toolbox_block(&name)?;
+    let title = open.title.cloned();
     let layout = crate::platform::MenuScreenLayout {
         width: toolbox::SCREEN_WIDTH,
         height: toolbox::SCREEN_HEIGHT,
@@ -745,10 +746,12 @@ fn toolbox_screen(
     };
     Some(
         crate::platform::MenuScreen::new(layout)
-            .with_draw(move |host, frame, draw| toolbox_draw(host, &name, block, frame, draw))
+            .with_draw(move |host, frame, draw| {
+                toolbox_draw(host, &name, title.as_ref(), frame, draw)
+            })
             // The deposit button (`ToolboxDisposeAllPacket`) and the confirm button (closes).
-            .with_click(|_host, frame, right| {
-                if right {
+            .with_click(|host, frame, right| {
+                let pressed = if right {
                     None
                 } else if on_button(TOOLBOX_DEPOSIT, frame.at) {
                     Some(TOOLBOX_DEPOSIT_BUTTON)
@@ -756,7 +759,11 @@ fn toolbox_screen(
                     Some(TOOLBOX_CONFIRM_BUTTON)
                 } else {
                     None
+                };
+                if pressed.is_some() {
+                    super::trains::gui::click_sound(host);
                 }
+                pressed
             })
             // The deposit button's `create.toolbox.depositBox`.
             .with_tooltip(|_host, frame, _slot, lines| {
@@ -775,7 +782,7 @@ fn toolbox_screen(
 fn toolbox_draw(
     host: &dyn crate::platform::ClientHost,
     name: &str,
-    block: Block,
+    title: Option<&crate::platform::Text>,
     frame: crate::platform::MenuScreenFrame<'_>,
     draw: &mut dyn crate::platform::DrawContext,
 ) {
@@ -788,9 +795,8 @@ fn toolbox_draw(
         [bx, oy, BACKGROUND[0], BACKGROUND[1]],
         None,
     );
-    let title = host
-        .translate(&format!("block.create.{}", block.name()))
-        .unwrap_or_default();
+    // `ToolboxBlockEntity.getDisplayName`: the name it was given, else its block's.
+    let title = title.map(|t| host.text_string(t)).unwrap_or_default();
     draw.text(&title, [bx + 15.0, oy + 4.0], 0xFF59_2424, false);
     let iy = oy + SCREEN_HEIGHT - 108.0;
     draw.sprite(
@@ -822,19 +828,15 @@ fn toolbox_draw(
             crate::platform::SceneView::new([0.5, 0.5, 0.5], -202.0, 22.0, 50.0),
         );
     }
+    let pointer = frame.pointer.map(|p| p as f32);
     for (at, icon) in [(TOOLBOX_DEPOSIT, I_TOOLBOX), (toolbox_confirm(), I_CONFIRM)] {
-        let (x, y) = (ox + at[0], oy + at[1]);
-        draw.sprite(
-            "create:gui/widgets",
-            [0.0, 0.0, 18.0, 18.0],
-            [x, y, 18.0, 18.0],
-            None,
-        );
-        draw.sprite(
-            "create:gui/icons",
-            [icon[0], icon[1], 16.0, 16.0],
-            [x + 1.0, y + 1.0, 16.0, 16.0],
-            None,
+        let r = [ox + at[0], oy + at[1], 18.0, 18.0];
+        super::trains::gui::toggle_button(
+            draw,
+            r,
+            icon,
+            false,
+            super::trains::gui::inside(r, pointer),
         );
     }
 }
@@ -932,7 +934,8 @@ fn toolbox_totals(
             .filter_map(|i| menu.slot(host, i).flatten())
             .map(|s| s.count())
             .sum();
-        if total == stack.count() {
+        // The game shows no count of one.
+        if total == stack.count() && total > 1 {
             continue;
         }
         let hovered = (x..x + w).contains(&mouse[0]) && (y..y + h).contains(&mouse[1]);

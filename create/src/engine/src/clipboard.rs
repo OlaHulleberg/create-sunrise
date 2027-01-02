@@ -393,8 +393,7 @@ impl Editor {
                 self.remove(0);
             }
             Key::Paste => {
-                let text = clipboard.clone();
-                self.insert(&text, advance);
+                self.insert(&pasted(clipboard), advance);
             }
             Key::Enter if shift => self.insert("\n", advance),
             Key::Enter if !ctrl => {
@@ -581,7 +580,7 @@ impl Editor {
             .is_some_and(|(i, t)| i == index && time.saturating_sub(t) < 250)
         {
             if self.cursor == self.selection {
-                self.selection = word_position(&text, -1, index).min(index);
+                self.selection = word_start(&text, index);
                 self.cursor = word_position_no_skip(&text, index);
             } else {
                 self.selection = 0;
@@ -658,6 +657,26 @@ impl Editor {
         }
         (text, 0)
     }
+}
+
+/// `TextFieldHelper.getClipboardContents`: without carriage returns and formatting codes.
+fn pasted(text: &str) -> String {
+    let mut out = String::new();
+    let mut chars = text.chars().filter(|c| *c != '\r').peekable();
+    while let Some(c) = chars.next() {
+        let code = |n: &char| "0123456789abcdefklmnor".contains(n.to_ascii_lowercase());
+        if c == '\u{a7}' && chars.next_if(code).is_some() {
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// `StringSplitter.getWordPosition(text, -1, from, false)`: the start of the word at `from`.
+fn word_start(text: &[char], from: usize) -> usize {
+    let before = &text[..from.min(text.len())];
+    before.iter().rposition(|&c| c == ' ').map_or(0, |p| p + 1)
 }
 
 /// `StringSplitter.getWordPosition(text, 1, from, false)`: the end of the word at `from`.
@@ -1082,6 +1101,23 @@ mod tests {
         e.click_text(4, 1000, false);
         e.click_text(4, 1100, false);
         assert_eq!((e.selection, e.cursor), (3, 5));
+    }
+
+    #[test]
+    fn a_double_click_on_a_word_s_first_letter_selects_that_word() {
+        let mut e = Editor::open(Content::default());
+        typed(&mut e, "ab cd");
+        e.click_text(3, 1000, false);
+        e.click_text(3, 1100, false);
+        assert_eq!((e.selection, e.cursor), (3, 5));
+    }
+
+    #[test]
+    fn a_paste_keeps_its_lines_without_carriage_returns_and_colours() {
+        let mut e = Editor::open(Content::default());
+        let mut clipboard = "iron\r\n\u{a7}cgold \u{a7}!".to_owned();
+        e.key(Key::Paste, true, false, &mut clipboard, &[], &six);
+        assert_eq!(e.entries()[0].text, "iron\ngold \u{a7}!");
     }
 
     #[test]

@@ -427,13 +427,20 @@ impl Subsystem for Schematics {
         deploy::screen_mouse_pressed(host, event)
     }
 
+    fn text_boxes(&self, each: &mut dyn FnMut(&mut super::text_box::TextBox)) {
+        quill::text_boxes(each);
+        deploy::text_boxes(each);
+    }
+
     fn screen_mouse_scrolled(
         &self,
         host: &dyn crate::platform::ClientHost,
         event: &mut crate::platform::ScreenMouseScrolledPreEvent<'_>,
     ) -> Flow {
         if TABLE_OPEN.get() && event.scroll[1] != 0.0 && host.mod_screen().is_none() {
-            screens::scroll_table(host, event.scroll[1], super::keys::shift(host));
+            let ([x, y, ..], mouse) = (event.screen.rect, event.screen.mouse);
+            let at = [mouse[0] - x, mouse[1] - y];
+            screens::scroll_table(host, at, event.scroll[1], super::keys::shift(host));
             return Flow::Cancel;
         }
         deploy::screen_mouse_scrolled(host, event)

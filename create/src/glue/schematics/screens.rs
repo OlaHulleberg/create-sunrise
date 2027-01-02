@@ -6,6 +6,7 @@
 
 use crate::glue::config;
 use crate::glue::items::gadget_gui::{scroll, selection_tooltip};
+use crate::glue::trains::gui::button;
 use crate::platform::{
     ClientHost, DrawContext, ItemStack, MenuScreenLayout, Text, text::TextStyle,
 };
@@ -15,11 +16,11 @@ use std::cell::Cell;
 
 const TEX: &str = "create:gui/schematics_2";
 const WIDGETS: &str = "create:gui/widgets";
-const ICONS: &str = "create:gui/icons";
 const INVENTORY: &str = "create:gui/player_inventory";
 
 /// What the cannon's screen shows of `c`: state, replace mode, skip missing,
-/// replace block entities, progress in thousandths, fuel (shots), status, a creative crate.
+/// replace block entities, progress in thousandths, fuel (shots), status, a creative crate,
+/// the checklist's progress in thousandths.
 pub(super) fn cannon_data(c: &Cannon) -> Vec<i32> {
     let progress = if c.blocks_to_place > 0 {
         (i64::from(c.blocks_placed) * 1000 / i64::from(c.blocks_to_place)).clamp(0, 1000) as i32
@@ -35,6 +36,7 @@ pub(super) fn cannon_data(c: &Cannon) -> Vec<i32> {
         c.fuel.clamp(0, i32::from(i16::MAX)),
         Status::ALL.iter().position(|s| *s == c.status).unwrap_or(0) as i32,
         i32::from(c.creative),
+        (c.paper.clamp(0.0, 1.0) * 1000.0) as i32,
     ]
 }
 
@@ -234,8 +236,16 @@ pub(super) fn draw_cannon(
             None,
         );
     }
+    // `renderChecklistPrinterProgress`, `renderBlueprintHighlight`.
+    let w = (16.0 * get(data, 8) as f32 / 1000.0).floor();
+    let checklist = [x + 154.0, y + 20.0, w, 14.0];
+    draw.sprite(TEX, [191.0, 240.0, w, 14.0], checklist, None);
+    if slot_filled(host, 0) {
+        let at = [x + 10.0, y + 60.0, 26.0, 26.0];
+        draw.sprite(TEX, [1.0, 229.0, 26.0, 26.0], at, None);
+    }
     let title = host
-        .translate("block.create.schematicannon")
+        .translate("create.gui.schematicannon.title")
         .unwrap_or_else(|| "Schematicannon".into());
     let tw = draw.text_width(&title);
     draw.text(
@@ -294,22 +304,7 @@ pub(super) fn draw_cannon(
     for b in buttons() {
         let r = [x + b.at[0], y + b.at[1], 18.0, 18.0];
         let (active, green) = looks(&b, data);
-        let bg = if !active {
-            90.0
-        } else if green {
-            72.0
-        } else if inside(cursor, r) {
-            18.0
-        } else {
-            0.0
-        };
-        draw.sprite(WIDGETS, [bg, 0.0, 18.0, 18.0], r, None);
-        draw.sprite(
-            ICONS,
-            [b.icon[0], b.icon[1], 16.0, 16.0],
-            [r[0] + 1.0, r[1] + 1.0, 16.0, 16.0],
-            None,
-        );
+        button(draw, r, b.icon, [active, green], inside(cursor, r));
     }
 }
 
@@ -539,6 +534,8 @@ pub(super) fn table_screen() -> MenuScreenLayout {
 thread_local! {
     /// The schematic chosen in the list (`SelectionScrollInput`'s state).
     static CHOSEN: Cell<usize> = const { Cell::new(0) };
+    /// Something is sent or lies finished: nothing is chosen (`schematicsArea.visible`).
+    static BUSY: Cell<bool> = const { Cell::new(false) };
     /// The progress the server gave, and the bar's this tick and the one before
     /// (`progress`, `chasingProgress`, `lastChasingProgress`).
     static PROGRESS: Cell<[f32; 3]> = const { Cell::new([0.0; 3]) };
@@ -586,6 +583,7 @@ pub(super) fn draw_table(
     let uploading = uploading(data);
     let finished = slot_filled(host, 1);
     let busy = uploading.is_some() || finished;
+    BUSY.set(busy);
     PROGRESS.set(match uploading {
         _ if finished => [1.0; 3],
         Some(to) => [to, PROGRESS.get()[1], PROGRESS.get()[2]],
@@ -616,6 +614,7 @@ pub(super) fn draw_table(
         let colour = if busy { 0xFFCC_DDFF } else { 0xFFFF_FFFF };
         let label = match uploading {
             Some(_) => super::upload::sending(pos).unwrap_or_default(),
+            None if finished => String::new(),
             None => files[i].clone(),
         };
         draw.text(&label, [x + 51.0, y + 2.0 + 26.0], colour, true);
@@ -629,22 +628,10 @@ pub(super) fn draw_table(
         None,
     );
     let cursor = host.cursor();
-    for (button, icon) in [(UPLOAD, 0.0), (FOLDER, 32.0), (REFRESH, 48.0)] {
-        let r = [x + button[0], y + button[1], button[2], button[3]];
-        let bg = if busy && button == UPLOAD {
-            90.0
-        } else if inside(cursor, r) {
-            18.0
-        } else {
-            0.0
-        };
-        draw.sprite(WIDGETS, [bg, 0.0, 18.0, 18.0], r, None);
-        draw.sprite(
-            ICONS,
-            [icon, 16.0, 16.0, 16.0],
-            [r[0] + 1.0, r[1] + 1.0, 16.0, 16.0],
-            None,
-        );
+    for (at, icon) in [(UPLOAD, 0.0), (FOLDER, 32.0), (REFRESH, 48.0)] {
+        let r = [x + at[0], y + at[1], at[2], at[3]];
+        let active = !busy || at != UPLOAD;
+        button(draw, r, [icon, 16.0], [active, false], inside(cursor, r));
     }
     if let Some(table) = crate::platform::Identifier::parse("create:schematic_table")
         .ok()
@@ -666,7 +653,8 @@ fn slot_filled(host: &dyn ClientHost, slot: usize) -> bool {
     slot_stack(host, slot).is_some()
 }
 
-/// The table's buttons in its window: `confirmButton`, `folderButton` and `refreshButton`.
+/// In the table's window the list (`schematicsArea`), and the buttons `confirmButton`, `folderButton` and `refreshButton`.
+const LIST: [f32; 4] = [45.0, 23.0, 139.0, 18.0];
 const UPLOAD: [f32; 4] = [44.0, 58.0, 18.0, 18.0];
 const FOLDER: [f32; 4] = [20.0, 23.0, 18.0, 18.0];
 const REFRESH: [f32; 4] = [206.0, 23.0, 18.0, 18.0];
@@ -712,7 +700,10 @@ pub(super) fn click_table(
 }
 
 /// The wheel over the list chooses the schematic (`SelectionScrollInput`).
-pub(super) fn scroll_table(host: &dyn ClientHost, wheel: f64, shift: bool) {
+pub(super) fn scroll_table(host: &dyn ClientHost, at: [f32; 2], wheel: f64, shift: bool) {
+    if BUSY.get() || !inside(at, LIST) {
+        return;
+    }
     let n = super::body::table_files(&host.instance_dir()).len();
     if n == 0 {
         return;
@@ -732,7 +723,7 @@ pub(super) fn tooltip_table(host: &dyn ClientHost, at: [f32; 2], lines: &mut Vec
             lines.push((Text::translate(key, Vec::new()), u32::MAX));
         }
     }
-    if !inside(at, [45.0, 21.0, 139.0, 18.0]) {
+    if BUSY.get() || !inside(at, LIST) {
         return;
     }
     let files = super::body::table_files(&host.instance_dir());

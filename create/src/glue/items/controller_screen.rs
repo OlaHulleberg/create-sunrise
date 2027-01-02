@@ -16,13 +16,12 @@
 
 use super::filter_screen;
 use crate::glue::owned::OwnedEquipment as _;
+use crate::glue::trains::gui::toggle_button;
 use crate::platform::{
-    ClientHost, DrawContext, Flow, Hand, Host, ItemStack, MenuPart, PlayerRef,
-    ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent, ServerHost, SoundPlay,
+    ClientHost, DrawContext, Hand, Host, ItemStack, MenuPart, PlayerRef, ServerHost, SoundPlay,
     Text,
 };
 use create_engine::controller::SLOTS;
-use std::cell::Cell;
 
 /// `AllMenuTypes.LINKED_CONTROLLER`.
 pub(crate) const CONTROLLER_MENU: &str = "create:linked_controller";
@@ -160,11 +159,6 @@ const MAPPINGS: [&str; 6] = [
 // ---------------------------------------------------------------------------------------------
 // The client
 
-thread_local! {
-    /// Whether the primary button is down, for the buttons' pressed look.
-    static PRESSED: Cell<bool> = const { Cell::new(false) };
-}
-
 fn tr(host: &dyn ClientHost, key: &str) -> String {
     host.translate(key).unwrap_or_else(|| key.to_owned())
 }
@@ -245,11 +239,8 @@ fn screen_draw(
         [c[0], c[1], BG[2], BG[3]],
         None,
     );
-    // The title (the controller's name) at (15, 4).
-    let title = main_hand(host).map_or_else(
-        || tr(host, "item.create.linked_controller"),
-        |s| crate::glue::item_name(host, &s),
-    );
+    // `LinkedControllerItem.getDisplayName`: the item's name, not one it was given.
+    let title = tr(host, "item.create.linked_controller");
     draw.text(&title, [c[0] + 15.0, c[1] + 4.0], 0xFF59_2424, false);
     // The held controller, five times its size.
     if let Some(held) = main_hand(host) {
@@ -260,21 +251,7 @@ fn screen_draw(
         (reset_button(c), [16.0, 0.0]),
         (confirm_button(c), [0.0, 16.0]),
     ] {
-        let hovered = inside(r, mouse);
-        let u = if hovered && PRESSED.get() {
-            36.0
-        } else if hovered {
-            18.0
-        } else {
-            0.0
-        };
-        draw.sprite("create:gui/widgets", [u, 0.0, 18.0, 18.0], r, None);
-        draw.sprite(
-            "create:gui/icons",
-            [icon[0], icon[1], 16.0, 16.0],
-            [r[0] + 1.0, r[1] + 1.0, 16.0, 16.0],
-            None,
-        );
+        toggle_button(draw, r, icon, false, inside(r, mouse));
     }
 }
 
@@ -332,26 +309,6 @@ fn screen_tooltip(
         .with_style(style),
         0xFFFF_FFFF,
     ));
-}
-
-pub(crate) fn screen_mouse_pressed(
-    _host: &dyn ClientHost,
-    event: &mut ScreenMouseButtonPressedPreEvent<'_>,
-) -> Flow {
-    if event.screen.menu == Some(CONTROLLER_MENU) {
-        PRESSED.set(event.button == 0);
-    }
-    Flow::Continue
-}
-
-pub(crate) fn screen_mouse_released(
-    _host: &dyn ClientHost,
-    event: &mut ScreenMouseButtonReleasedPreEvent<'_>,
-) -> Flow {
-    if event.screen.menu == Some(CONTROLLER_MENU) {
-        PRESSED.set(false);
-    }
-    Flow::Continue
 }
 
 #[cfg(test)]

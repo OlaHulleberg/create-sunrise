@@ -10,9 +10,8 @@
 use crate::glue::items::gadget_gui::scroll;
 use crate::glue::net;
 use crate::glue::server::ServerLevel;
-use crate::glue::trains::gui::{
-    Reader, allowed, click_sound, icon_button, inside, millis, put_pos, put_str, tr,
-};
+use crate::glue::text_box::{self, Look, TextBox};
+use crate::glue::trains::gui::{Reader, click_sound, icon_button, inside, put_pos, put_str, tr};
 use crate::glue::world::with_world;
 use crate::platform::text::TextStyle;
 use crate::platform::{
@@ -108,8 +107,8 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
         return;
     }
     let dim = lv.dim;
-    let short: String = v.short.chars().take(SHORT_MAX).collect();
-    let long: String = v.long.chars().take(LONG_MAX).collect();
+    let short = text_box::cut(&v.short, SHORT_MAX);
+    let long = text_box::cut(&v.long, LONG_MAX);
     with_world(|w| {
         let l = &mut w.dims[dim].lifts;
         let c = l.contacts.entry(v.pos).or_default();
@@ -123,19 +122,23 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
 // ---------------------------------------------------------------------------------------------
 // Client
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Focus {
-    Short,
-    Long,
-    None,
+struct Open {
+    pos: [i32; 3],
+    short: TextBox,
+    long: TextBox,
+    door: u8,
+    size: [f32; 2],
 }
 
-struct Open {
-    view: View,
-    focus: Focus,
-    /// The whole short name is selected (`setHighlightPos(0)`), typing replaces it.
-    selected: bool,
-    size: [f32; 2],
+impl Open {
+    fn view(&self) -> View {
+        View {
+            pos: self.pos,
+            short: self.short.value().to_owned(),
+            long: self.long.value().to_owned(),
+            door: self.door,
+        }
+    }
 }
 
 thread_local! {
@@ -157,11 +160,14 @@ pub(super) fn server_message(host: &mut dyn ClientHost, channel: &str, data: &[u
     let Some(view) = View::decode(data) else {
         return true;
     };
+    let mut short = TextBox::new(SHORT_MAX, &view.short);
+    short.focus_all();
     OPEN.with_borrow_mut(|o| {
         *o = Some(Open {
-            view,
-            focus: Focus::Short,
-            selected: true,
+            pos: view.pos,
+            short,
+            long: TextBox::new(LONG_MAX, &view.long),
+            door: view.door,
             size: [0.0; 2],
         })
     });
@@ -233,16 +239,9 @@ pub(super) fn screen_render_post(host: &dyn ClientHost, event: &mut ScreenRender
         return;
     }
     let size = event.draw.size();
-    let Some((view, focus, selected)) = OPEN.with_borrow_mut(|o| {
-        o.as_mut().map(|o| {
-            o.size = size;
-            (o.view.clone(), o.focus, o.selected)
-        })
-    }) else {
-        return;
-    };
     let mouse = event.screen.mouse;
     let draw = &mut *event.draw;
+    crate::glue::items::gadget_gui::dim(host, draw);
     let (x, y) = corner(size);
     draw.sprite(SHEET, BG, [x, y, BG[2], BG[3]], None);
     // The title, centred over the background less 8.
@@ -262,32 +261,23 @@ pub(super) fn screen_render_post(host: &dyn ClientHost, event: &mut ScreenRender
     if let Some(door) = item("create:train_door") {
         draw.item(door, [x + 37.0, y + 58.0], 16.0);
     }
-    // The two edit boxes: white, unbordered; the cursor blinks at the end of the focused one.
-    let blink = (millis() / 300).is_multiple_of(2);
-    let sw = draw.text_width(&view.short);
-    let sb = short_box(sw, x, y);
-    if focus == Focus::Short && selected && !view.short.is_empty() {
-        draw.fill([sb[0], sb[1] - 1.0, sw, 10.0], 0xFF00_00FF);
-    }
-    let mut short = view.short.clone();
-    if focus == Focus::Short && blink && !selected {
-        short.push('_');
-    }
-    draw.text(&short, [sb[0], sb[1]], 0xFFFF_FFFF, true);
-    let lb = long_box(x, y);
-    let mut long = view.long.clone();
-    if focus == Focus::Long && blink {
-        long.push('_');
-    }
-    draw.text(&long, [lb[0], lb[1]], 0xFFFF_FFFF, true);
+    let look = Look(0xFFFF_FFFF, true);
+    let Some(door) = OPEN.with_borrow_mut(|o| {
+        let o = o.as_mut()?;
+        o.size = size;
+        let [bx, by, w, _] = short_box(draw.text_width(o.short.value()), x, y);
+        o.short.draw(draw, [bx, by, w], look);
+        let [bx, by, w, _] = long_box(x, y);
+        o.long.draw(draw, [bx, by, w], look);
+        Some(o.door)
+    }) else {
+        return;
+    };
     // The doors' label (`Label(x + 4, y + 6)` with a shadow) and the confirm button.
     let d = door_input(x, y);
     let label = tr(
         host,
-        &format!(
-            "create.contraption.door_control.{}.short",
-            door_key(view.door)
-        ),
+        &format!("create.contraption.door_control.{}.short", door_key(door)),
         &[],
     );
     draw.text(&label, [d[0] + 4.0, d[1] + 6.0], 0xFFFF_FFFF, true);
@@ -315,7 +305,7 @@ pub(super) fn screen_render_post(host: &dyn ClientHost, event: &mut ScreenRender
             lmb(),
         ]
     } else if inside(d, mouse) {
-        door_tooltip(host, view.door)
+        door_tooltip(host, door)
     } else {
         Vec::new()
     };
@@ -402,19 +392,24 @@ pub(super) fn screen_mouse_pressed(
         let (x, y) = corner(o.size);
         if event.button == 0 && inside(confirm_button(x, y), mouse) {
             click_sound(host);
-            close = Some(o.view.clone());
+            close = Some(o.view());
             return;
         }
-        // `mouseClicked`: the short name's area takes the focus; the description's box too.
-        if inside(short_area(x, y), mouse) {
-            o.focus = Focus::Short;
-            o.selected = false;
+        // `mouseClicked`: the short name's whole area takes the focus.
+        let wide = host.text_width(&Text::literal(o.short.value())) as f32;
+        let (shift, double) = (event.modifiers & 1 != 0, event.double_click);
+        if inside(short_box(wide, x, y), mouse) {
+            o.short.click(host, mouse[0], shift, double);
+            o.long.blur();
         } else if inside(long_box(x, y), mouse) {
-            o.focus = Focus::Long;
-            o.selected = false;
+            o.long.click(host, mouse[0], shift, double);
+            o.short.blur();
         } else {
-            o.focus = Focus::None;
-            o.selected = false;
+            o.short.blur();
+            o.long.blur();
+            if inside([x + 22.0, y + 24.0, 28.0, 16.0], mouse) {
+                o.short.focus();
+            }
         }
     });
     if let Some(v) = close {
@@ -442,9 +437,9 @@ pub(super) fn screen_mouse_scrolled(
         let input = ScrollInput::options(DOOR_CONTROLS.len());
         if wheel != 0.0
             && inside(door_input(x, y), mouse)
-            && let Some(n) = scroll(host, input, i32::from(o.view.door), wheel, shift)
+            && let Some(n) = scroll(host, input, i32::from(o.door), wheel, shift)
         {
-            o.view.door = n as u8;
+            o.door = n as u8;
         }
     });
     Flow::Cancel
@@ -457,40 +452,34 @@ pub(super) fn screen_key_pressed(
     if !ours(host) {
         return Flow::Continue;
     }
-    match event.key {
-        "key.keyboard.backspace" => {
-            OPEN.with_borrow_mut(|o| {
-                let Some(o) = o.as_mut() else {
-                    return;
-                };
-                let all = std::mem::take(&mut o.selected);
-                let field = match o.focus {
-                    Focus::Short => &mut o.view.short,
-                    Focus::Long => &mut o.view.long,
-                    Focus::None => return,
-                };
-                if all {
-                    field.clear();
-                } else {
-                    field.pop();
-                }
-            });
-            Flow::Cancel
-        }
-        // `keyPressed`: Enter confirms.
-        "key.keyboard.enter" | "key.keyboard.keypad.enter" => {
-            let v = OPEN.with_borrow(|o| o.as_ref().map(|o| o.view.clone()));
-            if let Some(v) = v {
-                LATER.with_borrow_mut(|l| *l = (Some(v), true));
-            }
-            Flow::Cancel
-        }
-        "key.keyboard.escape" => Flow::Continue,
-        _ => {
-            let typing = OPEN.with_borrow(|o| o.as_ref().is_some_and(|o| o.focus != Focus::None));
-            if typing { Flow::Cancel } else { Flow::Continue }
-        }
+    if event.key == "key.keyboard.escape" {
+        return Flow::Continue;
     }
+    OPEN.with_borrow_mut(|o| {
+        let Some(o) = o.as_mut() else {
+            return Flow::Continue;
+        };
+        let typing = o.short.focused() || o.long.focused();
+        match event.key {
+            "key.keyboard.enter" | "key.keyboard.keypad.enter" => {
+                LATER.with_borrow_mut(|l| *l = (Some(o.view()), true));
+                return Flow::Cancel;
+            }
+            "key.keyboard.tab" if o.short.focused() => {
+                o.short.blur();
+                o.long.focus_all();
+            }
+            "key.keyboard.tab" => {
+                o.long.blur();
+                o.short.focus_all();
+            }
+            key => {
+                o.short.key(host, key, event.modifiers);
+                o.long.key(host, key, event.modifiers);
+            }
+        }
+        if typing { Flow::Cancel } else { Flow::Continue }
+    })
 }
 
 pub(super) fn screen_char_typed(
@@ -501,27 +490,19 @@ pub(super) fn screen_char_typed(
         return Flow::Continue;
     }
     let c = event.c;
-    if !allowed(c) {
-        return Flow::Cancel;
-    }
-    OPEN.with_borrow_mut(|o| {
-        let Some(o) = o.as_mut() else {
-            return;
-        };
-        let all = std::mem::take(&mut o.selected);
-        let (field, max) = match o.focus {
-            Focus::Short => (&mut o.view.short, SHORT_MAX),
-            Focus::Long => (&mut o.view.long, LONG_MAX),
-            Focus::None => return,
-        };
-        if all {
-            field.clear();
-        }
-        if field.chars().count() < max {
-            field.push(c);
-        }
+    text_boxes(&mut |b| {
+        b.typed(c);
     });
     Flow::Cancel
+}
+
+pub(super) fn text_boxes(each: &mut dyn FnMut(&mut TextBox)) {
+    OPEN.with_borrow_mut(|o| {
+        if let Some(o) = o {
+            each(&mut o.short);
+            each(&mut o.long);
+        }
+    });
 }
 
 /// Closing by Escape sends nothing (`onClose` without `confirm`).

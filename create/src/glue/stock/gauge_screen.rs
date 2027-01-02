@@ -13,6 +13,7 @@
 
 use super::super::net;
 use super::super::server::ServerLevel;
+use super::address_box::{ADDRESS_MAX, AddressBox};
 use super::gauge::{self, Config};
 use super::gauge_client::{self, Shown};
 use super::keeper::{Reader, put_i32, put_named, put_stack, put_str};
@@ -21,11 +22,13 @@ use crate::glue::items::gadget_gui;
 use crate::glue::logistics::names;
 use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedInventory as _;
+use crate::glue::trains::gui::toggle_button;
 use crate::platform::{
     ClientHost, DrawContext, Flow, ItemStack, PlayerRef, ScreenCharTypedPreEvent,
     ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent, ScreenMouseScrolledPreEvent,
     ScreenRenderPostEvent, ScreenView, ServerHost, SoundPlay, Text,
 };
+use create_engine::Block;
 use create_engine::factory as fx;
 use create_engine::scroll_input::ScrollInput;
 use create_engine::stock::PanelPos;
@@ -123,7 +126,9 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
             if !may(&lv, pp.0, 20.0) {
                 return;
             }
-            let Some(address) = r.str() else { return };
+            let Some(address) = r.str().map(|a| crate::glue::text_box::cut(&a, ADDRESS_MAX)) else {
+                return;
+            };
             let Some(n) = r.u8() else { return };
             let mut inputs = Vec::new();
             for _ in 0..n {
@@ -390,18 +395,22 @@ enum Screen {
     },
 }
 
+/// A panel feeding this one, its item and how many it sends.
+type Input = (PanelPos, Option<ItemStack>, u32);
+
+/// `availableCraftingRecipe`'s arrangement and output count.
+type Recipe = (Vec<Option<ItemStack>>, u32);
+
 struct ConfigScreen {
     pp: PanelPos,
     panel: Shown,
     restocker: bool,
-    address: String,
-    editing: bool,
+    address: AddressBox,
     /// The inputs: their panels, items and amounts (`inputConfig`).
-    inputs: Vec<(PanelPos, Option<ItemStack>, u32)>,
+    inputs: Vec<Input>,
     output: u32,
     clearing: i32,
-    /// `availableCraftingRecipe`'s arrangement and output count, and whether it is on.
-    recipe: Option<(Vec<Option<ItemStack>>, u32)>,
+    recipe: Option<Recipe>,
     crafting: bool,
     remove: Option<PanelPos>,
     clear_promises: bool,
@@ -480,11 +489,7 @@ pub(super) fn server_message(host: &mut dyn ClientHost, channel: &str, data: &[u
 /// `searchForCraftingRecipe` and `convertRecipeToPackageOrderContext`: a crafting recipe making
 /// the output from the inputs' items (each used), laid out 3x3; none that machines leave alone
 /// (`shouldIgnoreInAutomation`).
-fn find_recipe(
-    host: &dyn ClientHost,
-    output: &ItemStack,
-    inputs: &[(PanelPos, Option<ItemStack>, u32)],
-) -> Option<(Vec<Option<ItemStack>>, u32)> {
+fn find_recipe(host: &dyn ClientHost, output: &ItemStack, inputs: &[Input]) -> Option<Recipe> {
     let out_id = output.item().name(host);
     let items: Vec<&ItemStack> = inputs.iter().filter_map(|i| i.1.as_ref()).collect();
     if items.is_empty() {
@@ -591,12 +596,24 @@ fn shaped_cells(
     (width, height, r.ingredients.iter().map(Some).collect())
 }
 
-/// `FactoryPanelBehaviour.displayScreen`: the configuration screen of panel `pp`.
-pub(super) fn open_config(host: &mut dyn ClientHost, pp: PanelPos) {
-    let Some(panel) = gauge_client::panel(host, pp) else {
-        return;
+/// `FactoryPanelBehaviour.getFrogAddress`: that of the frogport on the packager the gauge is on.
+fn frog_address(host: &dyn ClientHost, pos: [i32; 3]) -> Option<String> {
+    let level = host.level(host.dimension())?;
+    let block = |pos| {
+        let state = level.block_state(host, pos)?;
+        Some(crate::glue::client_state(host, state)?.0)
     };
-    let inputs: Vec<(PanelPos, Option<ItemStack>, u32)> = panel
+    let (face, facing) = gauge_client::orientation(host, pos)?;
+    let on = fx::connected_direction(face, facing).offset();
+    let at = [pos[0] - on[0], pos[1] - on[1], pos[2] - on[2]];
+    let above = [at[0], at[1] + 1, at[2]];
+    (block(at) == Some(Block::Packager) && block(above) == Some(Block::PackageFrogport))
+        .then(|| crate::glue::packages::frog_address(host, above))?
+}
+
+/// `updateConfigs`: the panel's inputs with their items, and the crafting recipe they fit.
+fn configs(host: &dyn ClientHost, panel: &Shown) -> (Vec<Input>, Option<Recipe>) {
+    let inputs: Vec<Input> = panel
         .inputs
         .iter()
         .map(|i| {
@@ -604,17 +621,37 @@ pub(super) fn open_config(host: &mut dyn ClientHost, pp: PanelPos) {
             (i.from, item, i.amount)
         })
         .collect();
-    let recipe = panel
-        .filter
-        .as_ref()
-        .filter(|_| !inputs.is_empty())
-        .and_then(|f| find_recipe(host, f, &inputs));
+    let output = panel.filter.as_ref().filter(|_| !inputs.is_empty());
+    let recipe = output.and_then(|f| find_recipe(host, f, &inputs));
+    (inputs, recipe)
+}
+
+/// `FactoryPanelScreen.tick`: the screen follows the panel, which others and the network change; an input
+/// joined or gone has the amounts read again.
+fn follow(host: &dyn ClientHost, c: &mut ConfigScreen) {
+    let Some(panel) = gauge_client::panel(host, c.pp) else {
+        return;
+    };
+    c.panel = panel;
+    if c.inputs.len() != c.panel.inputs.len() {
+        (c.inputs, c.recipe) = configs(host, &c.panel);
+        c.output = c.panel.output;
+        c.crafting &= c.recipe.is_some();
+    }
+}
+
+/// `FactoryPanelBehaviour.displayScreen`: the configuration screen of panel `pp`.
+pub(super) fn open_config(host: &mut dyn ClientHost, pp: PanelPos) {
+    let Some(panel) = gauge_client::panel(host, pp) else {
+        return;
+    };
+    let (inputs, recipe) = configs(host, &panel);
     let crafting = !panel.craft.is_empty() && recipe.is_some();
     let screen = ConfigScreen {
         pp,
         restocker: panel.restocker,
-        address: panel.address.clone(),
-        editing: false,
+        address: AddressBox::new(&panel.address, 0xFF55_5555, false)
+            .offering(frog_address(host, pp.0)),
         output: panel.output,
         clearing: panel.clearing,
         inputs,
@@ -642,7 +679,7 @@ pub(super) fn open_config(host: &mut dyn ClientHost, pp: PanelPos) {
 fn settings(host: &dyn ClientHost, c: &ConfigScreen) -> Vec<u8> {
     let mut m = vec![b'K'];
     put_pp(&mut m, c.pp);
-    put_str(&mut m, &c.address);
+    put_str(&mut m, c.address.value());
     m.push(c.inputs.len() as u8);
     for (from, item, amount) in &c.inputs {
         put_pp(&mut m, *from);
@@ -695,6 +732,15 @@ pub(super) fn tick(host: &mut dyn ClientHost) {
     if let Some((pp, relocate)) = connect {
         gauge_client::start_connection(host, pp, relocate);
     }
+    OPEN.with_borrow_mut(|o| {
+        if let Some(Open {
+            screen: Screen::Config(c),
+            ..
+        }) = o
+        {
+            follow(host, c);
+        }
+    });
     if host.mod_screen() != Some(MOD)
         && let Some(o) = OPEN.with_borrow_mut(Option::take)
     {
@@ -782,41 +828,10 @@ fn rects(x: f32, y: f32, w: [f32; 2]) -> Rects {
     }
 }
 
-fn icon_button(
-    draw: &mut dyn DrawContext,
-    r: [f32; 4],
-    icon: [f32; 2],
-    green: bool,
-    hovered: bool,
-) {
-    let u = if hovered {
-        18.0
-    } else if green {
-        72.0
-    } else {
-        0.0
-    };
-    draw.sprite("create:gui/widgets", [u, 0.0, 18.0, 18.0], r, None);
-    draw.sprite(
-        "create:gui/icons",
-        [icon[0], icon[1], 16.0, 16.0],
-        [r[0] + 1.0, r[1] + 1.0, 16.0, 16.0],
-        None,
-    );
-}
-
 fn item_key(host: &dyn ClientHost, id: &str) -> Option<crate::platform::ItemKey> {
     crate::platform::Identifier::parse(id)
         .ok()
         .and_then(|i| host.item_key(&i))
-}
-
-fn blink() -> bool {
-    (std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis())
-        / 300)
-        .is_multiple_of(2)
 }
 
 fn styled(text: String, color: &str, italic: bool) -> Text {
@@ -832,7 +847,7 @@ const HEADER: &str = "#5391E1";
 fn render_config(
     host: &dyn ClientHost,
     draw: &mut dyn DrawContext,
-    c: &ConfigScreen,
+    c: &mut ConfigScreen,
     size: [f32; 2],
     mouse: [f32; 2],
 ) {
@@ -1006,7 +1021,7 @@ fn render_config(
             }
         }
         // `+` and the crafting toggle.
-        icon_button(draw, r.connect, [0.0, 0.0], false, inside(r.connect, mouse));
+        toggle_button(draw, r.connect, [0.0, 0.0], false, inside(r.connect, mouse));
         if inside(r.connect, mouse) {
             tip = Some(vec![line(
                 "create.gui.factory_panel.connect_input",
@@ -1014,7 +1029,7 @@ fn render_config(
             )]);
         }
         // `I_MOVE_GAUGE`.
-        icon_button(
+        toggle_button(
             draw,
             r.relocate,
             [64.0, 192.0],
@@ -1025,7 +1040,7 @@ fn render_config(
             tip = Some(vec![line("create.gui.factory_panel.relocate", "Relocate")]);
         }
         if c.recipe.is_some() {
-            icon_button(
+            toggle_button(
                 draw,
                 r.craft,
                 [32.0, 0.0],
@@ -1041,18 +1056,9 @@ fn render_config(
         }
     }
     // Address.
-    let mut text = c.address.clone();
-    if c.editing && blink() {
-        text.push('_');
-    }
-    draw.text(
-        &text,
-        [r.address[0], r.address[1] + 1.0],
-        0xFF55_5555,
-        false,
-    );
-    if inside(r.address, mouse) && !c.editing {
-        tip = Some(if c.address.trim().is_empty() {
+    c.address.draw(host, draw, r.address);
+    if inside(r.address, mouse) && !c.address.focused() {
+        tip = Some(if c.address.is_blank() {
             if c.restocker {
                 vec![
                     head(
@@ -1094,7 +1100,7 @@ fn render_config(
             };
             vec![
                 head(k, "Sending to"),
-                styled(format!("'{}'", c.address), "gray", false),
+                styled(format!("'{}'", c.address.value()), "gray", false),
             ]
         });
     }
@@ -1243,8 +1249,8 @@ fn render_config(
         });
     }
     // Delete and confirm.
-    icon_button(draw, r.delete, [16.0, 0.0], false, inside(r.delete, mouse));
-    icon_button(
+    toggle_button(draw, r.delete, [16.0, 0.0], false, inside(r.delete, mouse));
+    toggle_button(
         draw,
         r.confirm,
         [0.0, 16.0],
@@ -1263,7 +1269,8 @@ fn render_config(
             "Save and close",
         )]);
     }
-    if let Some(lines) = tip {
+    let clipboard = c.address.draw_list(host, draw, mouse);
+    if let Some(lines) = clipboard.or(tip) {
         let _ = draw.gui_tooltip(&lines, mouse);
     }
 }
@@ -1341,7 +1348,7 @@ fn render_set_item(
         }
     }
     let confirm = [x + SET_W - 40.0, y + 88.0 - 25.0, 18.0, 18.0];
-    icon_button(draw, confirm, [0.0, 16.0], false, inside(confirm, mouse));
+    toggle_button(draw, confirm, [0.0, 16.0], false, inside(confirm, mouse));
     if let Some(c) = carried {
         draw.item_stack(c, [mouse[0] - 8.0, mouse[1] - 8.0], 16.0);
     }
@@ -1357,7 +1364,8 @@ pub(super) fn screen_render_post(host: &dyn ClientHost, event: &mut ScreenRender
     OPEN.with_borrow_mut(|o| {
         let Some(o) = o.as_mut() else { return };
         o.size = size;
-        match &o.screen {
+        crate::glue::items::gadget_gui::dim(host, draw);
+        match &mut o.screen {
             Screen::Config(c) => render_config(host, draw, c, size, mouse),
             Screen::SetItem {
                 ghost,
@@ -1426,8 +1434,13 @@ pub(super) fn screen_mouse_pressed(
                 let w = window(c);
                 let (x, y) = corner(size, w);
                 let r = rects(x, y, w);
-                c.editing = inside(r.address, mouse);
-                if c.editing {
+                if (c.address).click(
+                    host,
+                    mouse,
+                    event.button,
+                    event.modifiers,
+                    event.double_click,
+                ) {
                     return;
                 }
                 // Remove connections.
@@ -1439,7 +1452,6 @@ pub(super) fn screen_mouse_pressed(
                             click(host);
                             let m = settings(host, c);
                             c.remove = None;
-                            c.inputs.remove(i);
                             LATER.with_borrow_mut(|l| l.0.push(m));
                             return;
                         }
@@ -1451,7 +1463,6 @@ pub(super) fn screen_mouse_pressed(
                     click(host);
                     let m = settings(host, c);
                     c.links_reset = false;
-                    c.panel.links.clear();
                     LATER.with_borrow_mut(|l| l.0.push(m));
                     return;
                 }
@@ -1461,7 +1472,6 @@ pub(super) fn screen_mouse_pressed(
                     click(host);
                     let m = settings(host, c);
                     c.clear_promises = false;
-                    c.panel.promised = 0;
                     LATER.with_borrow_mut(|l| l.0.push(m));
                     return;
                 }
@@ -1524,6 +1534,9 @@ pub(super) fn screen_mouse_scrolled(
         let w = window(c);
         let (x, y) = corner(size, w);
         let r = rects(x, y, w);
+        if c.address.wheel(host, mouse, up) {
+            return;
+        }
         if inside(r.promise, mouse) {
             let input = ScrollInput::new(-1, 31);
             let shift = crate::glue::keys::shift(host);
@@ -1559,42 +1572,19 @@ pub(super) fn screen_key_pressed(
     if !ours(host) {
         return Flow::Continue;
     }
-    let editing = OPEN.with_borrow(|o| {
-        o.as_ref()
-            .is_some_and(|o| matches!(&o.screen, Screen::Config(c) if c.editing))
+    if event.key == "key.keyboard.escape" {
+        return Flow::Continue;
+    }
+    let mut typing = false;
+    with_address(|a| {
+        typing = a.focused();
+        a.key(host, event.key, event.modifiers);
     });
-    if !editing {
-        return if crate::glue::keys::is(host, "key.inventory", event.key) {
-            close();
-            Flow::Cancel
-        } else {
-            Flow::Continue
-        };
+    if !typing && crate::glue::keys::is(host, "key.inventory", event.key) {
+        close();
+        return Flow::Cancel;
     }
-    match event.key {
-        "key.keyboard.backspace" => OPEN.with_borrow_mut(|o| {
-            if let Some(Open {
-                screen: Screen::Config(c),
-                ..
-            }) = o.as_mut()
-            {
-                c.address.pop();
-            }
-        }),
-        "key.keyboard.enter" | "key.keyboard.keypad.enter" | "key.keyboard.tab" => OPEN
-            .with_borrow_mut(|o| {
-                if let Some(Open {
-                    screen: Screen::Config(c),
-                    ..
-                }) = o.as_mut()
-                {
-                    c.editing = false;
-                }
-            }),
-        "key.keyboard.escape" => return Flow::Continue,
-        _ => {}
-    }
-    Flow::Cancel
+    if typing { Flow::Cancel } else { Flow::Continue }
 }
 
 pub(super) fn screen_char_typed(
@@ -1605,21 +1595,24 @@ pub(super) fn screen_char_typed(
         return Flow::Continue;
     }
     let c = event.c;
-    if c == '\u{a7}' || c < ' ' || c == '\u{7f}' {
-        return Flow::Cancel;
-    }
+    with_address(|a| a.typed(c));
+    Flow::Cancel
+}
+
+pub(super) fn text_boxes(each: &mut dyn FnMut(&mut crate::glue::text_box::TextBox)) {
+    with_address(|a| each(a.text()));
+}
+
+fn with_address(f: impl FnOnce(&mut AddressBox)) {
     OPEN.with_borrow_mut(|o| {
         if let Some(Open {
-            screen: Screen::Config(s),
+            screen: Screen::Config(c),
             ..
-        }) = o.as_mut()
-            && s.editing
-            && s.address.chars().count() < 50
+        }) = o
         {
-            s.address.push(c);
+            f(&mut c.address);
         }
     });
-    Flow::Cancel
 }
 
 /// `removed`: the settings (or the ghost) go to the server at the next tick.

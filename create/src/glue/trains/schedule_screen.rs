@@ -16,7 +16,9 @@
 //! (`create_engine::ghost_menu::Edited`). A screen closed before that still sends its schedule at
 //! once, ahead of whatever the player does next, and the server puts in the stacks it answered.
 
-use super::gui::{Reader, click_sound, icon_button, inside, millis, put_i32, put_str, tooltip, tr};
+use super::gui::{
+    Reader, click_sound, data_area, icon_button, inside, put_i32, put_str, toggle_button, tr,
+};
 use crate::api::trains::schedule::{self as addon, Editor, InputKind, KNOWN, PartKind};
 use crate::glue::addon_calls::{Id, Role};
 use crate::glue::items::filter_screen::{stack_bytes, stack_of};
@@ -25,18 +27,18 @@ use crate::glue::logistics::names;
 use crate::glue::names::Named as _;
 use crate::glue::net;
 use crate::glue::owned::OwnedInventory as _;
+use crate::glue::text_box::{self, Look, NameBox, TextBox};
 use crate::glue::world::with_world;
-use crate::platform::client::widgets::EditKey;
 use crate::platform::{
     ClientHost, Compound, DrawContext, Flow, Host, HostSide, InteractionResult, ItemPart,
     ItemStack, MenuPart, PlayerRef, Registrar, ScreenCharTypedPreEvent, ScreenKeyPressedPreEvent,
     ScreenMouseButtonPressedPreEvent, ScreenMouseScrolledPreEvent, ScreenRenderPostEvent,
-    ScreenView, ServerHost, Tag, Text, TextEdit, UseItemEvent,
+    ScreenView, ServerHost, Tag, Text, UseItemEvent,
 };
 use create_engine::ghost_menu::{Confirm, Edited};
 use create_engine::schedule::{
     self, Condition, Entry, Instruction, KnownStation, Op, Part, RawKind, Schedule, Stack,
-    TimeUnit, suggested_stations, viable_stations,
+    TimeUnit, viable_stations,
 };
 use create_engine::scroll_input::ScrollInput;
 use std::cell::{Cell, RefCell};
@@ -558,36 +560,9 @@ struct Editing {
     field: Field,
     target: Target,
     allow_delete: bool,
-    /// The text box has the focus.
-    typing: bool,
-    text: TextEdit,
-    /// The stations a stop can go to (`getViableStations`), and what of them is offered.
-    viable: Vec<String>,
-    offer: Offer,
+    /// The part's text box, offering the stations a stop can go to (`getViableStations`).
+    text: NameBox,
     ghosts: Edited<Stack>,
-}
-
-/// `CommandSuggestions.SuggestionsList`: the row picked, the first one shown, and whether Escape
-/// put it away, for the text it is offered for.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct Offer {
-    typed: String,
-    picked: usize,
-    first: usize,
-    hidden: bool,
-}
-
-/// The rows shown at once.
-const OFFERED: usize = 7;
-
-impl Offer {
-    /// `SuggestionsList.cycle`: the pick, round the ends, and into sight.
-    fn cycle(&mut self, count: usize, up: bool) {
-        self.picked = (self.picked + if up { count - 1 } else { 1 }) % count;
-        self.first = self
-            .first
-            .clamp((self.picked + 1).saturating_sub(OFFERED), self.picked);
-    }
 }
 
 /// Another mod's part whose editor is known, and that editor.
@@ -752,9 +727,8 @@ impl Field {
             let shown = match input.kind {
                 InputKind::Number { .. } | InputKind::Select(_) => Tag::Int(value(self, k)),
                 InputKind::Text | InputKind::Integer => {
-                    let mut text = TextEdit::new(TEXT_MAX);
-                    text.set_value(&box_text(self));
-                    Tag::String(text.value.as_str().into())
+                    let text = text_box::cut(&box_text(self), TEXT_MAX);
+                    Tag::String(text.as_str().into())
                 }
             };
             self.write(input.key, shown);
@@ -783,30 +757,38 @@ fn box_text(f: &Field) -> String {
     }
 }
 
-/// `EditBox.setFilter`: three `*` at most in a station's or an address's filter, and a whole number
-/// in a threshold.
+/// Whether `f`'s text box takes `text` (`EditBox.setFilter`).
 fn text_allowed(f: &Field, text: &str) -> bool {
-    let whole = text.is_empty() || text.parse::<i32>().is_ok();
+    filter(f)(text)
+}
+
+/// Three `*` at most in a station's or an address's filter, and a whole number in a threshold.
+fn filter(f: &Field) -> fn(&str) -> bool {
     if let Some(input) = f.addon_box() {
-        return input.kind == InputKind::Text || whole;
+        return match input.kind {
+            InputKind::Text => |_| true,
+            _ => text_box::whole_number,
+        };
     }
     match f {
         Field::Instruction(Instruction::Destination(_) | Instruction::FetchPackages(_)) => {
-            text.matches('*').count() <= 3
+            |text| text.matches('*').count() <= 3
         }
-        Field::Condition(_) => whole,
-        Field::Instruction(_) => true,
+        Field::Condition(_) => text_box::whole_number,
+        Field::Instruction(_) => |_| true,
     }
 }
 
+/// The text box of the part's kind, filled in (`initEditorSubWidgets`).
+fn filled(f: &Field) -> NameBox {
+    NameBox::new(TextBox::filtered(TEXT_MAX, &box_text(f), filter(f)))
+}
+
 impl Editing {
-    /// The text box of the part's kind, filled in (`initEditorSubWidgets`).
+    /// The text box of the part's kind and the stations it offers.
     fn fill_box(&mut self, schedule: &Schedule, stations: &[KnownStation]) {
-        self.typing = false;
-        self.text = TextEdit::new(TEXT_MAX);
-        self.text.set_value(&box_text(&self.field));
-        self.offer = Offer::default();
-        self.viable = match (&self.field, self.target) {
+        self.text = filled(&self.field);
+        self.text.names = match (&self.field, self.target) {
             (Field::Instruction(Instruction::Destination(_)), Target::Instruction(i)) => {
                 viable_stations(schedule, Some(i), stations)
             }
@@ -817,126 +799,27 @@ impl Editing {
         };
     }
 
-    /// `change` made to the text box, unless its filter refuses what it leaves.
-    fn edit(&mut self, change: impl FnOnce(&mut TextEdit)) {
-        let mut text = self.text.clone();
-        change(&mut text);
-        if text.value != self.text.value && !text_allowed(&self.field, &text.value) {
-            return;
-        }
-        let changed = text.value != self.text.value;
-        self.text = text;
-        if changed {
-            self.offer_again();
-        }
+    /// What the box holds, written into the part.
+    fn write(&mut self) {
+        let text = self.text.value();
         if let Some(input) = self.field.addon_box() {
-            let text = Tag::String(self.text.value.as_str().into());
-            self.field.write(input.key, text);
+            self.field.write(input.key, Tag::String(text.into()));
         } else if let Some(t) = text_mut(&mut self.field) {
-            t.clone_from(&self.text.value);
+            text.clone_into(t);
         } else if let Some(n) = digits_mut(&mut self.field) {
-            *n = self.text.value.parse().unwrap_or(0);
+            *n = text.parse().unwrap_or(0);
         }
     }
 
-    /// `updateCommandInfo`.
-    fn offer_again(&mut self) {
-        let typed = self.typed();
-        if typed != self.offer.typed {
-            self.offer = Offer {
-                typed,
-                ..Default::default()
-            };
+    /// `change` made to the box, and what it leaves written.
+    fn edit<R>(&mut self, change: impl FnOnce(&mut NameBox) -> R) -> R {
+        let before = self.text.value().to_owned();
+        let out = change(&mut self.text);
+        if self.text.value() != before {
+            self.write();
         }
+        out
     }
-
-    /// The text before the cursor without what is selected (`updateCommandInfo`).
-    fn typed(&self) -> String {
-        let before: String = self.text.value.chars().take(self.text.cursor).collect();
-        let selected = self.text.selected_text();
-        if selected.trim().is_empty() {
-            before
-        } else {
-            before.replace(&selected, "")
-        }
-    }
-
-    /// The stations offered under the text box now.
-    fn offered(&self) -> Vec<&str> {
-        if !self.typing || self.offer.hidden {
-            return Vec::new();
-        }
-        suggested_stations(&self.viable, &self.offer.typed)
-    }
-
-    /// `useSuggestion`: station `row` becomes the text.
-    fn take_offered(&mut self, row: usize) {
-        if let Some(name) = self.offered().get(row).map(|s| (*s).to_owned()) {
-            self.edit(|t| t.set_value(&name));
-        }
-    }
-
-    /// `EditBox.keyPressed` and the suggestions' keys before it.
-    fn key(&mut self, host: &dyn ClientHost, key: &str, modifiers: u32) -> bool {
-        let count = self.offered().len();
-        if count > 0 {
-            match key {
-                "key.keyboard.up" => self.offer.cycle(count, true),
-                "key.keyboard.down" => self.offer.cycle(count, false),
-                "key.keyboard.tab" => self.take_offered(self.offer.picked),
-                "key.keyboard.escape" => self.offer.hidden = true,
-                _ => return self.edit_key(host, key, modifiers),
-            }
-            return true;
-        }
-        if key == "key.keyboard.tab" {
-            self.offer.hidden = false;
-        }
-        self.edit_key(host, key, modifiers)
-    }
-
-    fn edit_key(&mut self, host: &dyn ClientHost, key: &str, modifiers: u32) -> bool {
-        let [shift, ctrl] = [1, 2].map(|bit| modifiers & bit != 0);
-        let key = match key {
-            "key.keyboard.backspace" => EditKey::Backspace,
-            "key.keyboard.delete" => EditKey::Delete,
-            "key.keyboard.left" => EditKey::Left,
-            "key.keyboard.right" => EditKey::Right,
-            "key.keyboard.home" => EditKey::Home,
-            "key.keyboard.end" => EditKey::End,
-            "key.keyboard.a" if ctrl && !shift => EditKey::SelectAll,
-            "key.keyboard.c" | "key.keyboard.x" if ctrl && !shift => {
-                host.set_clipboard_text(&self.text.selected_text());
-                if key == "key.keyboard.x" {
-                    self.edit(|t| t.insert_text(""));
-                }
-                return true;
-            }
-            "key.keyboard.v" if ctrl && !shift => {
-                let text = host.clipboard_text().unwrap_or_default();
-                self.edit(|t| t.insert_text(&text));
-                return true;
-            }
-            _ => return false,
-        };
-        self.edit(|t| {
-            t.key(key, ctrl, shift);
-        });
-        true
-    }
-}
-
-/// The characters of `text` a box `room` wide shows, its cursor among them.
-fn shown_part(width: &dyn Fn(&str) -> f32, text: &TextEdit, room: f32) -> std::ops::Range<usize> {
-    let chars: Vec<char> = text.value.chars().collect();
-    let wide = |a: usize, b: usize| width(&chars[a..b].iter().collect::<String>());
-    let cursor = text.cursor.min(chars.len());
-    let start = (0..cursor).find(|&a| wide(a, cursor) <= room);
-    let start = start.unwrap_or(cursor);
-    let end = (cursor..=chars.len())
-        .rev()
-        .find(|&b| wide(start, b) <= room);
-    start..end.unwrap_or(cursor)
 }
 
 /// The title of an input that names none (`ScrollInput.title`).
@@ -954,14 +837,15 @@ struct Open {
     stations: Vec<KnownStation>,
     slot: u8,
     removed: Vec<Part>,
-    scroll: f32,
+    /// The list scrolled down, chased, as `columns` are.
+    scroll: [f32; 3],
     /// Each entry's condition columns scrolled across (`horizontalScrolls`): the column index
     /// shown first, chased, as (previous tick, now, target).
     columns: Vec<[f32; 3]>,
     editing: Option<Editing>,
     size: [f32; 2],
     /// The tooltips the background pass found, drawn after the slots.
-    tips: Vec<String>,
+    tips: Vec<Text>,
     editor_tips: EditorTip,
 }
 
@@ -994,7 +878,7 @@ pub(crate) fn open_screen(
             stations,
             slot,
             removed: Vec::new(),
-            scroll: 0.0,
+            scroll: [0.0; 3],
             columns: Vec::new(),
             editing: None,
             size: [0.0, 0.0],
@@ -1072,19 +956,22 @@ impl MenuPart for ScheduleMenu {
     }
 }
 
+/// `LerpedFloat.tickChaser` with `Chaser.EXP` at `speed`, of (previous tick, now, target).
+fn chase(c: &mut [f32; 3], speed: f32) {
+    c[0] = c[1];
+    let d = c[2] - c[1];
+    c[1] = if d.abs() < 1.0 / 128.0 {
+        c[2]
+    } else {
+        c[1] + d * speed
+    };
+}
+
 pub fn tick_client(host: &mut dyn ClientHost) {
     OPEN.with_borrow_mut(|o| {
         if let Some(o) = o.as_mut() {
-            // `LerpedFloat.tickChaser` with `Chaser.EXP` at 0.5.
-            for c in &mut o.columns {
-                c[0] = c[1];
-                let d = c[2] - c[1];
-                c[1] = if d.abs() < 1.0 / 128.0 {
-                    c[2]
-                } else {
-                    c[1] + d * 0.5
-                };
-            }
+            chase(&mut o.scroll, 0.7);
+            o.columns.iter_mut().for_each(|c| chase(c, 0.5));
         }
     });
     flush(host);
@@ -1173,10 +1060,6 @@ const SCROLL_RIGHT: [f32; 4] = [166.0, 247.0, 4.0, 8.0];
 /// `SCHEDULE_EDITOR` in `schedule_2.png`, the data boxes in `display_link.png`.
 const EDITOR: [f32; 4] = [0.0, 0.0, 256.0, 89.0];
 const INACTIVE_SLOT: [f32; 4] = [0.0, 91.0, 18.0, 18.0];
-const DATA_AREA_SPEECH: [f32; 4] = [8.0, 163.0, 5.0, 18.0];
-const DATA_AREA_START: [f32; 4] = [0.0, 163.0, 2.0, 18.0];
-const DATA_AREA: [f32; 4] = [3.0, 163.0, 1.0, 18.0];
-const DATA_AREA_END: [f32; 4] = [5.0, 163.0, 2.0, 18.0];
 /// `AllIcons`.
 const I_CONFIRM: [f32; 2] = [0.0, 16.0];
 const I_TRASH: [f32; 2] = [16.0, 0.0];
@@ -1248,10 +1131,10 @@ fn unknown_label(host: &dyn ClientHost, p: &Part) -> String {
     }
 }
 
-fn unknown_reason(host: &dyn ClientHost, p: &Part) -> Vec<String> {
+fn unknown_reason(host: &dyn ClientHost, p: &Part) -> Vec<Text> {
     vec![
-        unknown_label(host, p),
-        tr(host, crate::glue::lang::SCHEDULE_UNKNOWN_PART_REASON, &[]),
+        Text::literal(unknown_label(host, p)),
+        Text::translate(crate::glue::lang::SCHEDULE_UNKNOWN_PART_REASON, vec![]),
     ]
 }
 
@@ -1496,13 +1379,13 @@ pub fn screen_render_post(_host: &dyn ClientHost, event: &mut ScreenRenderPostEv
         };
         let editor_tips = std::mem::take(&mut o.editor_tips);
         let tips = std::mem::take(&mut o.tips);
-        if let Some(ed) = &o.editing {
+        if let Some(ed) = &mut o.editing {
             if !editor_tips.lines.is_empty() {
                 let _ = draw.gui_tooltip(&editor_tips.lines, editor_tips.at.unwrap_or(mouse));
             }
-            draw_offered(draw, ed, corner(o.size));
+            ed.text.draw_list(draw, mouse);
         } else if !tips.is_empty() {
-            tooltip(draw, &tips, mouse);
+            let _ = draw.gui_tooltip(&tips, mouse);
         }
     });
 }
@@ -1521,17 +1404,13 @@ fn screen_tooltip(
         return;
     }
     OPEN.with_borrow(|o| {
-        let Some(Editing {
-            field: Field::Condition(c),
-            ..
-        }) = o.as_ref().and_then(|o| o.editing.as_ref())
-        else {
+        let Some(editing) = o.as_ref().and_then(|o| o.editing.as_ref()) else {
             return;
         };
         out.extend(
-            slot_tip(host, c, i)
+            slot_tip(&editing.field, i)
                 .into_iter()
-                .map(|l| (Text::literal(l), 0xFFFF_FFFF)),
+                .map(|l| (l, 0xFFFF_FFFF)),
         );
     });
 }
@@ -1542,7 +1421,7 @@ fn draw_schedule(
     draw: &mut dyn DrawContext,
     o: &Open,
     mouse: [f32; 2],
-    tips: &mut Vec<String>,
+    tips: &mut Vec<Text>,
 ) {
     let (left, top) = corner(o.size);
     sprite(draw, SHEET, [0.0, 0.0, W, H], [left, top]);
@@ -1558,8 +1437,8 @@ fn draw_schedule(
     stretched(draw, STRIP_DARK, [left + 33.0, top + 16.0, 3.0, 173.0]);
     let s = &o.schedule;
     let mut y_offset = 25.0;
-    let scroll = -o.scroll;
     let partial = crate::glue::stock::keeper::partial_tick();
+    let scroll = -(o.scroll[0] + (o.scroll[1] - o.scroll[0]) * partial);
     // The cards are cut to the list (`enableScissor(leftPos + 16, topPos + 16, leftPos + 236,
     // topPos + 189)`).
     let _ = draw.with_scissor([left + 16.0, top + 16.0, 220.0, 173.0], &mut |draw| {
@@ -1666,48 +1545,32 @@ fn draw_schedule(
         );
         let b = [left + 21.0, top + 196.0];
         let hovered = inside([b[0], b[1], 18.0, 18.0], mouse);
-        if s.cyclic && !hovered {
-            // `IconButton.green`: `BUTTON_GREEN`.
-            draw.sprite(
-                "create:gui/widgets",
-                [72.0, 0.0, 18.0, 18.0],
-                [b[0], b[1], 18.0, 18.0],
-                None,
-            );
-            draw.sprite(
-                "create:gui/icons",
-                [I_REFRESH[0], I_REFRESH[1], 16.0, 16.0],
-                [b[0] + 1.0, b[1] + 1.0, 16.0, 16.0],
-                None,
-            );
-        } else {
-            icon_button(draw, b, I_REFRESH, true, hovered);
-        }
+        toggle_button(draw, [b[0], b[1], 18.0, 18.0], I_REFRESH, s.cyclic, hovered);
         if hovered {
-            tips.push(tr(host, "create.schedule.loop", &[]));
-            tips.push(tr(
-                host,
-                if s.cyclic {
-                    "create.gui.schematicannon.optionEnabled"
-                } else {
-                    "create.gui.schematicannon.optionDisabled"
-                },
-                &[],
-            ));
-            tips.push(tr(host, "create.schedule.loop1", &[]));
-            tips.push(tr(host, "create.schedule.loop2", &[]));
+            let line = |key: &str| Text::translate(key, vec![]);
+            let (state, color) = if s.cyclic {
+                ("create.gui.schematicannon.optionEnabled", "dark_green")
+            } else {
+                ("create.gui.schematicannon.optionDisabled", "red")
+            };
+            tips.extend([
+                line("create.schedule.loop"),
+                coloured(line(state), color),
+                grey(line("create.schedule.loop1")),
+                grey(line("create.schedule.loop2")),
+            ]);
         }
         let r = [left + 45.0, top + 196.0];
         let hovered = inside([r[0], r[1], 18.0, 18.0], mouse);
         icon_button(draw, r, I_PRIORITY_VERY_HIGH, s.saved_progress > 0, hovered);
         if hovered {
-            tips.push(tr(host, "create.schedule.reset", &[]));
+            tips.push(Text::translate("create.schedule.reset", vec![]));
         }
         let k = [left + 63.0, top + 196.0];
         let hovered = inside([k[0], k[1], 18.0, 18.0], mouse);
         icon_button(draw, k, I_PRIORITY_LOW, s.entries.len() > 1, hovered);
         if hovered {
-            tips.push(tr(host, "create.schedule.skip", &[]));
+            tips.push(Text::translate("create.schedule.skip", vec![]));
         }
         if tips.is_empty()
             && let Some(t) = action(host, o, mouse, None)
@@ -1855,17 +1718,23 @@ fn action(
     o: &Open,
     mouse: [f32; 2],
     click: Option<(u8, &mut Vec<Change>)>,
-) -> Option<Vec<String>> {
+) -> Option<Vec<Text>> {
     let (left, top) = corner(o.size);
     let mut x = mouse[0] - left - 25.0;
     let mut y = mouse[1] - top - 25.0;
     if !(0.0..205.0).contains(&x) || !(0.0..173.0).contains(&y) {
         return None;
     }
-    y += o.scroll;
+    y += o.scroll[1];
     let entries = &o.schedule.entries;
-    let lmb = tr(host, "create.gui.schedule.lmb_edit", &[]);
-    let rmb = tr(host, "create.gui.schedule.rmb_remove", &[]);
+    let line = |key: &str| Text::translate(key, vec![]);
+    let hint = |key: &str| {
+        let mut text = coloured(line(key), "dark_gray");
+        text.style.italic = Some(true);
+        text
+    };
+    let lmb = hint("create.gui.schedule.lmb_edit");
+    let rmb = hint("create.gui.schedule.rmb_remove");
     let mut out = click;
     let right_click = out.as_ref().is_some_and(|(b, _)| *b == 1);
     let mut push = |c: Change, button: u8| {
@@ -1888,7 +1757,8 @@ fn action(
         // `getFieldSize(100, ...)` with a font: the draw context isn't here, so the width is
         // measured as the client's font does.
         let text_w = host.text_width(&crate::platform::Text::literal(sum.1.as_str())) as f32;
-        let field = (text_w + 20.0 + 16.0).max(100.0);
+        let icon = if sum.0.is_some() { 20.0 } else { 0.0 };
+        let field = (text_w + icon + 16.0).max(100.0);
         if x > 25.0 && x <= 25.0 + field && y > 4.0 && y <= 20.0 {
             if let Some(p) = e.instruction.addon()
                 && edited(PartKind::Instruction, p).is_none()
@@ -1896,45 +1766,35 @@ fn action(
                 return Some(unknown_reason(host, p));
             }
             push(Change::Edit(Target::Instruction(i)), 0);
-            return Some(vec![
-                tr(host, &type_key("instruction", e.instruction.id()), &[]),
-                String::new(),
-                lmb,
-            ]);
+            let mut lines = title_lines(host, &Field::Instruction(e.instruction.clone()));
+            lines.extend([Text::literal(""), lmb]);
+            return Some(lines);
         }
         if x > 180.0 && x <= 192.0 {
             if y > 0.0 && y <= 14.0 {
                 if opaque(e) {
                     push(Change::Remove(i), 0);
-                    return Some(vec![tr(
-                        host,
-                        crate::glue::lang::SCHEDULE_REMOVE_UNKNOWN_ENTRY,
-                        &[],
-                    )]);
+                    return Some(vec![line(crate::glue::lang::SCHEDULE_REMOVE_UNKNOWN_ENTRY)]);
                 }
                 push(Change::Remove(i), 0);
-                return Some(vec![tr(host, "create.gui.schedule.remove_entry", &[])]);
+                return Some(vec![line("create.gui.schedule.remove_entry")]);
             }
             if y > h - 14.0 {
                 if opaque(e) {
-                    return Some(vec![tr(
-                        host,
-                        crate::glue::lang::SCHEDULE_DUPLICATE_UNKNOWN,
-                        &[],
-                    )]);
+                    return Some(vec![line(crate::glue::lang::SCHEDULE_DUPLICATE_UNKNOWN)]);
                 }
                 push(Change::Duplicate(i), 0);
-                return Some(vec![tr(host, "create.gui.schedule.duplicate", &[])]);
+                return Some(vec![line("create.gui.schedule.duplicate")]);
             }
         }
         if x > 194.0 {
             if y > 7.0 && y <= 20.0 && i > 0 {
                 push(Change::Move(i, i - 1), 0);
-                return Some(vec![tr(host, "create.gui.schedule.move_up", &[])]);
+                return Some(vec![line("create.gui.schedule.move_up")]);
             }
             if y > 20.0 && y <= 33.0 && i + 1 < entries.len() {
                 push(Change::Move(i, i + 1), 0);
-                return Some(vec![tr(host, "create.gui.schedule.move_down", &[])]);
+                return Some(vec![line("create.gui.schedule.move_down")]);
             }
         }
         let widths = column_widths(host, e);
@@ -1978,12 +1838,8 @@ fn action(
                 {
                     let mut lines = unknown_reason(host, p);
                     if can_remove {
-                        lines.push(String::new());
-                        lines.push(tr(
-                            host,
-                            crate::glue::lang::SCHEDULE_REMOVE_UNKNOWN_CONDITION,
-                            &[],
-                        ));
+                        lines.push(Text::literal(""));
+                        lines.push(line(crate::glue::lang::SCHEDULE_REMOVE_UNKNOWN_CONDITION));
                         lines.push(rmb);
                         if right_click {
                             push(Change::RemoveCondition(i, j, row), 1);
@@ -1991,9 +1847,9 @@ fn action(
                     }
                     return Some(lines);
                 }
-                let mut lines = vec![tr(host, "create.schedule.condition_type", &[])];
-                lines.extend(title_lines(host, c));
-                lines.push(String::new());
+                let mut lines = vec![grey(line("create.schedule.condition_type"))];
+                lines.extend(title_lines(host, &Field::Condition(c.clone())));
+                lines.push(Text::literal(""));
                 lines.push(lmb);
                 if can_remove {
                     lines.push(rmb);
@@ -2020,7 +1876,7 @@ fn action(
                     Change::Edit(Target::AppendCondition { entry: i, col: j }),
                     0,
                 );
-                return Some(vec![tr(host, "create.gui.schedule.add_condition", &[])]);
+                return Some(vec![line("create.gui.schedule.add_condition")]);
             }
             return None;
         }
@@ -2028,17 +1884,13 @@ fn action(
             return None;
         }
         push(Change::Edit(Target::NewGroup { entry: i }), 0);
-        return Some(vec![tr(
-            host,
-            "create.gui.schedule.alternative_condition",
-            &[],
-        )]);
+        return Some(vec![line("create.gui.schedule.alternative_condition")]);
     }
     if x < 18.0 || x > 33.0 || y > 14.0 {
         return None;
     }
     push(Change::Edit(Target::NewEntry), 0);
-    Some(vec![tr(host, "create.gui.schedule.add_entry", &[])])
+    Some(vec![line("create.gui.schedule.add_entry")])
 }
 
 /// The name of a part's type (`IScheduleInput.getTitleAs`, `Schedule.getTypeOptions`).
@@ -2055,133 +1907,182 @@ fn type_key(kind: &str, id: &str) -> String {
     format!("{namespace}.schedule.{kind}.{path}")
 }
 
-/// `getTitleAs`: a condition's lines in its tooltip.
-fn title_lines(host: &dyn ClientHost, c: &Condition) -> Vec<String> {
-    let name = |s: &Stack| {
-        ghost(host, s).map_or_else(
-            || tr(host, "create.schedule.condition.threshold.anything", &[]),
-            |st| {
-                let id = st.item().name(host);
-                if matches!(
-                    id.as_str(),
-                    "create:filter" | "create:attribute_filter" | "create:package_filter"
-                ) {
-                    tr(
-                        host,
-                        "create.schedule.condition.threshold.matching_content",
-                        &[],
-                    )
-                } else {
-                    crate::glue::item_name(host, &st)
+/// `getTitleAs`: a part's lines in its tooltip.
+fn title_lines(host: &dyn ClientHost, f: &Field) -> Vec<Text> {
+    const INSTRUCTION: &str = "create.schedule.instruction";
+    const CONDITION: &str = "create.schedule.condition";
+    let of = |key: &str, args: Vec<Text>| Text::translate(format!("{CONDITION}.{key}"), args);
+    let gold = |key: &str, args: Vec<Text>| {
+        let text = Text::translate(format!("{INSTRUCTION}.{key}"), args);
+        coloured(text, "gold")
+    };
+    let quoted = |t: &str| Text::translate("create.generic.in_quotes", vec![Text::literal(t)]);
+    let c = match f {
+        Field::Instruction(i) => {
+            let more = |key: &str| {
+                [1, 2].map(|n| grey(Text::translate(format!("{INSTRUCTION}.{key}_{n}"), vec![])))
+            };
+            return match i {
+                Instruction::Destination(t) => {
+                    vec![gold("destination.summary", vec![]), quoted(t)]
                 }
-            },
-        )
+                Instruction::Rename(t) => vec![gold("rename.summary", vec![]), quoted(t)],
+                Instruction::Throttle(v) => {
+                    let v = coloured(Text::literal(format!("{v}%")), "white");
+                    vec![gold("throttle.summary", vec![v])]
+                }
+                Instruction::DeliverPackages => {
+                    let mut out = vec![gold("package_delivery.summary", vec![])];
+                    out.extend(more("package_delivery.summary"));
+                    out
+                }
+                Instruction::FetchPackages(t) => {
+                    let mut out = vec![gold("package_retrieval.summary", vec![]), quoted(t)];
+                    out.extend(more("package_retrieval.summary"));
+                    out
+                }
+                Instruction::Addon(_) => vec![Text::literal(type_name(host, f))],
+            };
+        }
+        Field::Condition(c) => c,
     };
-    let holds = |op: Op| {
-        tr(
-            host,
-            "create.schedule.condition.threshold.train_holds",
-            &[tr(
-                host,
-                &format!("create.schedule.condition.threshold.{}", op.key()),
-                &[],
-            )],
-        )
+    let fluid = |id: &str| crate::glue::items::filters::held_fluid(host, id);
+    let cargo = |op: Op, threshold: i32, unit: &str, item: &Stack| {
+        let what = match ghost(host, item) {
+            None => of("threshold.anything", vec![]),
+            Some(s) if crate::glue::stock::categories::is_filter(host, &s) => {
+                of("threshold.matching_content", vec![])
+            }
+            Some(s) => Text::literal(
+                match (unit == "buckets").then(|| fluid(s.item().name(host).as_str())) {
+                    Some(Some(fluid)) => host.fluid_name(fluid.id()),
+                    _ => crate::glue::item_name(host, &s),
+                },
+            ),
+        };
+        let amount = Text::literal(threshold.to_string());
+        let unit = of(&format!("threshold.{unit}"), vec![]);
+        let op = of(&format!("threshold.{}", op.key()), vec![]);
+        vec![
+            of("threshold.train_holds", vec![op]),
+            aqua(of("threshold.x_units_of_item", vec![amount, unit, what])),
+        ]
     };
-    match c {
+    let waits = |value: i32, unit: TimeUnit| {
+        let time = Text::literal(format!("{value} ")).append(Text::translate(unit.key(), vec![]));
+        vec![of(c.id(), vec![]), aqua(of("for_x_time", vec![time]))]
+    };
+    match *c {
         Condition::ItemThreshold {
             op,
             threshold,
             stacks,
-            item,
-        } => vec![
-            holds(*op),
-            tr(
-                host,
-                "create.schedule.condition.threshold.x_units_of_item",
-                &[
-                    threshold.to_string(),
-                    tr(
-                        host,
-                        if *stacks {
-                            "create.schedule.condition.threshold.stacks"
-                        } else {
-                            "create.schedule.condition.threshold.items"
-                        },
-                        &[],
-                    ),
-                    name(item),
-                ],
-            ),
-        ],
+            ref item,
+        } => cargo(op, threshold, if stacks { "stacks" } else { "items" }, item),
         Condition::FluidThreshold {
             op,
             threshold,
-            item,
-        } => vec![
-            holds(*op),
-            tr(
-                host,
-                "create.schedule.condition.threshold.x_units_of_item",
-                &[
-                    threshold.to_string(),
-                    tr(host, "create.schedule.condition.threshold.buckets", &[]),
-                    name(item),
-                ],
-            ),
-        ],
-        Condition::RedstoneLink { freq, inverted } => {
-            let freq_name = |s: &Stack| {
-                ghost(host, s).map_or_else(
-                    || tr(host, "block.minecraft.air", &[]),
-                    |st| crate::glue::item_name(host, &st),
-                )
-            };
+            ref item,
+        } => cargo(op, threshold, "buckets", item),
+        Condition::RedstoneLink { ref freq, inverted } => {
+            let state = if inverted { "unpowered" } else { "powered" };
+            let mut out = vec![of(&format!("redstone_link.frequency_{state}"), vec![])];
+            for (i, item) in freq.iter().enumerate() {
+                let name = ghost(host, item).map_or_else(
+                    || Text::translate("block.minecraft.air", vec![]),
+                    |stack| Text::literal(crate::glue::item_name(host, &stack)),
+                );
+                out.push(grey(Text::literal(format!(" #{} ", i + 1))).append(aqua(name)));
+            }
+            out
+        }
+        Condition::Delay { value, unit } | Condition::Idle { value, unit } => waits(value, unit),
+        Condition::TimeOfDay {
+            hour,
+            minute,
+            rotation,
+        } => {
+            let last = ROTATION_KEYS.len() as i32 - 1;
+            let rotation = ROTATION_KEYS[rotation.clamp(0, last) as usize];
             vec![
-                tr(
-                    host,
-                    if *inverted {
-                        "create.schedule.condition.redstone_link.frequency_unpowered"
-                    } else {
-                        "create.schedule.condition.redstone_link.frequency_powered"
-                    },
-                    &[],
-                ),
-                format!(" #1 {}", freq_name(&freq[0])),
-                format!(" #2 {}", freq_name(&freq[1])),
+                of("time_of_day.scheduled", vec![Text::literal("")]),
+                aqua(Text::literal(digital(host, hour, minute)))
+                    .append(coloured(Text::literal(" -> "), "dark_gray"))
+                    .append(grey(Text::translate(rotation, vec![]))),
             ]
         }
-        Condition::Addon(p) if edited(PartKind::Condition, p).is_none() => unknown_reason(host, p),
-        _ => vec![tr(host, &type_key("condition", c.id()), &[])],
+        Condition::PlayerCount { count, .. } => {
+            let key = if count == 1 {
+                "summary"
+            } else {
+                "summary_plural"
+            };
+            let count = aqua(Text::literal(count.to_string()));
+            let players = of(&format!("player_count.{key}"), vec![count]);
+            vec![of("player_count.seated", vec![players])]
+        }
+        Condition::Unloaded | Condition::Powered | Condition::Addon(_) => {
+            vec![Text::literal(type_name(host, f))]
+        }
     }
 }
 
-/// `getSecondLineTooltip`: what an empty ghost slot says.
-fn slot_tip(host: &dyn ClientHost, c: &Condition, slot: usize) -> Vec<String> {
-    match c {
-        Condition::RedstoneLink { .. } => vec![tr(
-            host,
-            if slot == 0 {
-                "create.logistics.firstFrequency"
-            } else {
-                "create.logistics.secondFrequency"
-            },
-            &[],
-        )],
-        _ => (1..=3)
-            .map(|n| {
-                let suffix = if n == 1 {
-                    String::new()
-                } else {
-                    format!("_{n}")
-                };
-                tr(
-                    host,
-                    &format!("create.schedule.condition.threshold.place_item{suffix}"),
-                    &[],
-                )
-            })
-            .collect(),
+fn coloured(text: Text, color: &str) -> Text {
+    let mut style = text.style.clone();
+    style.color = Some(color.to_owned());
+    text.with_style(style)
+}
+
+fn grey(text: Text) -> Text {
+    coloured(text, "gray")
+}
+
+fn aqua(text: Text) -> Text {
+    coloured(text, "dark_aqua")
+}
+
+/// `key` and its further lines, `gray` of them grey and the rest dark.
+fn hint(key: &str, more: usize, gray: usize) -> Vec<Text> {
+    let mut out = vec![Text::translate(key, vec![])];
+    for n in 1..=more {
+        let color = if n <= gray { "gray" } else { "dark_gray" };
+        out.push(coloured(
+            Text::translate(format!("{key}_{n}"), vec![]),
+            color,
+        ));
+    }
+    out
+}
+
+/// `getSecondLineTooltip`: what an empty ghost slot says, or the icon in its place.
+fn slot_tip(f: &Field, slot: usize) -> Vec<Text> {
+    match f {
+        Field::Instruction(Instruction::Destination(_)) => {
+            hint("create.schedule.instruction.filter_edit_box", 3, 1)
+        }
+        Field::Instruction(Instruction::FetchPackages(_)) => {
+            hint("create.schedule.instruction.address_filter_edit_box", 3, 1)
+        }
+        Field::Instruction(Instruction::Rename(_)) => {
+            hint("create.schedule.instruction.name_edit_box", 2, 1)
+        }
+        Field::Instruction(Instruction::Throttle(_)) => {
+            hint("create.schedule.instruction.throttle_edit_box", 1, 1)
+        }
+        Field::Condition(Condition::Delay { .. } | Condition::Idle { .. }) => {
+            hint("create.generic.duration", 0, 0)
+        }
+        Field::Condition(Condition::RedstoneLink { .. }) => {
+            let which = ["first", "second"][slot.min(1)];
+            let text = Text::translate(format!("create.logistics.{which}Frequency"), vec![]);
+            vec![coloured(text, "red")]
+        }
+        Field::Condition(Condition::ItemThreshold { .. } | Condition::FluidThreshold { .. }) => {
+            let key = "create.schedule.condition.threshold.place_item";
+            let line = |n: u8| grey(Text::translate(format!("{key}_{n}"), vec![]));
+            vec![Text::translate(key, vec![]), line(2), line(3)]
+        }
+        _ => Vec::new(),
     }
 }
 
@@ -2259,13 +2160,10 @@ fn apply(host: &dyn ClientHost, o: &mut Open, change: Change) {
             // At once: a click may come before the next frame.
             place_slots(host, Some(slots_of(&field)));
             let mut editing = Editing {
+                text: filled(&field),
                 field,
                 target,
                 allow_delete,
-                typing: false,
-                text: TextEdit::default(),
-                viable: Vec::new(),
-                offer: Offer::default(),
                 ghosts: Edited::new(number, stacks.to_vec()),
             };
             editing.fill_box(&o.schedule, &o.stations);
@@ -2767,7 +2665,7 @@ fn over_menu_slot(host: &dyn ClientHost, size: [f32; 2], p: [f32; 2]) -> bool {
 fn draw_editor(
     host: &dyn ClientHost,
     draw: &mut dyn DrawContext,
-    o: &Open,
+    o: &mut Open,
     mouse: [f32; 2],
     tips: &mut EditorTip,
 ) {
@@ -2776,7 +2674,7 @@ fn draw_editor(
     };
     let (left, top) = corner(o.size);
     let size = draw.size();
-    draw.fill([0.0, 0.0, size[0], size[1]], 0xC010_1010);
+    draw.fill_gradient([0.0, 0.0, size[0], size[1]], 0xC010_1010, 0xD010_1010);
     sprite(draw, SHEET_2, EDITOR, [left - 2.0, top + 40.0]);
     let (kind, ids) = types(&ed.field);
     let title = tr(host, &format!("create.schedule.{kind}.editor"), &[]);
@@ -2823,79 +2721,17 @@ fn draw_editor(
             }
             None => sprite(draw, SHEET_2, INACTIVE_SLOT, [left + 53.0, top + 87.0]),
         }
-        // `getSecondLineTooltip` of a package retrieval: its address filter.
-        if matches!(ed.field, Field::Instruction(Instruction::FetchPackages(_)))
-            && over_slot([left + 54.0, top + 88.0], mouse)
-        {
-            let base = "create.schedule.instruction.address_filter_edit_box";
-            tips.lines.push(Text::translate(base, Vec::new()));
-            for k in 1..=3 {
-                tips.lines
-                    .push(Text::translate(format!("{base}_{k}"), Vec::new()));
-            }
+        if inside([left + 54.0, top + 88.0, 18.0, 18.0], mouse) {
+            tips.lines = slot_tip(&ed.field, 0);
         }
     }
     // The line's boxes (`ModularGuiLine.renderWidgetBG`, a speech bubble first) and values.
     for (k, (x, w, input)) in inputs(&ed.field).into_iter().enumerate() {
         let r = at(input_rect(x, w), left, top);
-        let (bx, bw) = match input {
-            Input::Text => (r[0] - 5.0 + 5.0, w + 9.0 - 9.0),
-            _ => (r[0], w),
-        };
-        let by = top + 87.0;
-        draw.sprite(
-            "create:gui/display_link",
-            DATA_AREA,
-            [bx, by, bw, 18.0],
-            None,
-        );
-        if k == 0 {
-            draw.sprite(
-                "create:gui/display_link",
-                DATA_AREA_SPEECH,
-                [bx - 3.0, by, 5.0, 18.0],
-                None,
-            );
-        } else {
-            draw.sprite(
-                "create:gui/display_link",
-                DATA_AREA_START,
-                [bx, by, 2.0, 18.0],
-                None,
-            );
-        }
-        draw.sprite(
-            "create:gui/display_link",
-            DATA_AREA_END,
-            [bx + bw - 2.0, by, 2.0, 18.0],
-            None,
-        );
+        data_area(draw, [r[0], top + 87.0], w, k == 0);
         let label_at = [r[0] + 5.0, top + 92.0];
         match input {
-            Input::Text => {
-                draw_box(draw, ed, label_at, w - 9.0);
-                // Over the icon (`getSecondLineTooltip`).
-                if ed.field.addon().is_some() {
-                    addon_tip(host, &ed.field, k, r, mouse, &mut tips.lines);
-                } else if inside([left + 54.0, top + 88.0, 18.0, 18.0], mouse) {
-                    let base = match ed.field {
-                        Field::Instruction(Instruction::Rename(_)) => {
-                            "create.schedule.instruction.name_edit_box"
-                        }
-                        Field::Instruction(Instruction::FetchPackages(_)) => {
-                            "create.schedule.instruction.address_filter_edit_box"
-                        }
-                        _ => "create.schedule.instruction.filter_edit_box",
-                    };
-                    tips.lines.push(Text::translate(base, Vec::new()));
-                    for n in 1..=3 {
-                        let line = tr(host, &format!("{base}_{n}"), &[]);
-                        if !line.starts_with("create.") {
-                            tips.lines.push(Text::literal(line));
-                        }
-                    }
-                }
-            }
+            Input::Text => addon_tip(host, &ed.field, k, r, mouse, &mut tips.lines),
             Input::Number(_) => {
                 let v = value(&ed.field, k);
                 let addon = ed.field.addon_input(k);
@@ -2942,7 +2778,6 @@ fn draw_editor(
                 }
             }
             Input::Digits => {
-                draw_box(draw, ed, label_at, w - 9.0);
                 addon_tip(host, &ed.field, k, r, mouse, &mut tips.lines);
             }
             Input::Select(options) => {
@@ -2991,6 +2826,16 @@ fn draw_editor(
         icon_button(draw, [d[0], d[1]], I_TRASH, true, inside(d, mouse));
     }
     draw_slots(host, draw, o);
+    let Some(ed) = &mut o.editing else {
+        return;
+    };
+    let typed = |i: &Input| matches!(i, Input::Text | Input::Digits);
+    if let Some((x, w, _)) = inputs(&ed.field).into_iter().find(|(_, _, i)| typed(i)) {
+        let r = at(input_rect(x, w), left, top);
+        let place = [r[0] + 5.0, top + 92.0, w - 9.0];
+        let look = Look(0xFFFF_FFFF, true);
+        ed.text.draw(draw, place, look, top + 105.0, false);
+    }
 }
 
 /// The title of input `k` of another mod's editor, over it.
@@ -3007,93 +2852,6 @@ fn addon_tip(
     {
         tips.push(Text::literal(tr(host, title, &[])));
     }
-}
-
-/// The text box's text at `at`, `room` wide, with its cursor, its selection and the rest of the
-/// station offered (`EditBox.renderWidget`).
-fn draw_box(draw: &mut dyn DrawContext, ed: &Editing, at: [f32; 2], room: f32) {
-    let shown = shown_part(&|s| draw.text_width(s), &ed.text, room);
-    let part = |a: usize, b: usize| -> String {
-        let (a, b) = (a.max(shown.start), b.min(shown.end));
-        let text = ed.text.value.chars();
-        text.skip(a).take(b.saturating_sub(a)).collect()
-    };
-    let (from, to) = ed.text.selected();
-    let x = |draw: &dyn DrawContext, i: usize| at[0] + draw.text_width(&part(0, i));
-    let (left, right) = (x(draw, from), x(draw, to));
-    if ed.typing && right > left {
-        draw.fill([left, at[1] - 1.0, right - left, 10.0], 0xFF00_00FF);
-    }
-    draw.text(&part(0, usize::MAX), at, 0xFFFF_FFFF, true);
-    let cursor = x(draw, ed.text.cursor);
-    let at_end = ed.text.cursor >= ed.text.value.chars().count();
-    if at_end
-        && let Some(name) = ed.offered().get(ed.offer.picked)
-        && let Some(rest) = name.strip_prefix(ed.text.value.as_str())
-    {
-        draw.text(rest, [cursor, at[1]], 0xFF80_8080, true);
-    }
-    if ed.typing && (millis() / 300).is_multiple_of(2) {
-        if at_end {
-            draw.text("_", [cursor, at[1]], 0xFFFF_FFFF, true);
-        } else {
-            draw.fill([cursor, at[1] - 1.0, 1.0, 10.0], 0xFFD0_D0D0);
-        }
-    }
-}
-
-/// Where the stations offered are listed (`DestinationSuggestions.showSuggestions`): the list's
-/// corner and size.
-fn offered_rect(names: &[&str], width: &dyn Fn(&str) -> f32, [left, top]: [f32; 2]) -> [f32; 4] {
-    let w = names.iter().map(|s| width(s)).fold(0.0, f32::max);
-    let start = left + 82.0;
-    let x = (start + 112.0 - w).min(start).max(0.0);
-    let rows = names.len().min(OFFERED) as f32;
-    [x - 1.0, top + 105.0, w + 1.0, rows * 12.0]
-}
-
-/// `SuggestionsList.render`, dots where the list goes on.
-fn draw_offered(draw: &mut dyn DrawContext, ed: &Editing, (left, top): (f32, f32)) {
-    let names = ed.offered();
-    if names.is_empty() {
-        return;
-    }
-    let r = offered_rect(&names, &|s| draw.text_width(s), [left, top]);
-    draw.fill(r, 0xEE30_3030);
-    let shown = names.iter().enumerate().skip(ed.offer.first).take(OFFERED);
-    for (row, (i, name)) in shown.enumerate() {
-        let color = if i == ed.offer.picked {
-            0xFFFF_FF00
-        } else {
-            0xFFAA_AAAA
-        };
-        let at = [r[0] + 1.0, r[1] + 2.0 + 12.0 * row as f32];
-        draw.text(name, at, color, true);
-    }
-    let (above, below) = (ed.offer.first > 0, names.len() > ed.offer.first + OFFERED);
-    if !above && !below {
-        return;
-    }
-    for (y, more) in [(r[1] - 1.0, above), (r[1] + r[3], below)] {
-        draw.fill([r[0], y, r[2], 1.0], 0xEE30_3030);
-        for x in (0..r[2] as i32).step_by(2).filter(|_| more) {
-            draw.fill([r[0] + x as f32, y, 1.0, 1.0], 0xFFFF_FFFF);
-        }
-    }
-}
-
-/// The row of the stations offered under `mouse`.
-fn offered_row(host: &dyn ClientHost, o: &Open, mouse: [f32; 2]) -> Option<usize> {
-    let ed = o.editing.as_ref()?;
-    let names = ed.offered();
-    let (left, top) = corner(o.size);
-    let r = offered_rect(&names, &|s| text_width(host, s), [left, top]);
-    let row = ((mouse[1] - r[1]) / 12.0) as usize;
-    (!names.is_empty() && inside(r, mouse)).then_some(ed.offer.first + row)
-}
-
-fn text_width(host: &dyn ClientHost, s: &str) -> f32 {
-    host.text_width(&Text::literal(s)) as f32
 }
 
 /// A step of the editor's input under `mouse`; the pitch of its sound when one moved.
@@ -3144,15 +2902,9 @@ pub fn screen_mouse_scrolled(
     }
     let stepped = OPEN.with_borrow_mut(|o| {
         let o = o.as_mut()?;
-        if offered_row(host, o, mouse).is_some()
-            && let Some(ed) = o.editing.as_mut()
+        if let Some(ed) = &mut o.editing
+            && ed.text.wheel(host, mouse, up)
         {
-            let last = ed.offered().len().saturating_sub(OFFERED);
-            ed.offer.first = if up {
-                ed.offer.first.saturating_sub(1)
-            } else {
-                (ed.offer.first + 1).min(last)
-            };
             return None;
         }
         if o.editing.is_some() {
@@ -3161,7 +2913,7 @@ pub fn screen_mouse_scrolled(
         // Shift scrolls the columns of the card under the cursor.
         if host.modifiers().shift() {
             let (left, top) = corner(o.size);
-            let mut y = (mouse[1] - top - 25.0 + o.scroll).floor();
+            let mut y = (mouse[1] - top - 25.0 + o.scroll[1]).floor();
             let mut over = None;
             for (i, e) in o.schedule.entries.iter().enumerate() {
                 let rows = e.conditions.iter().map(Vec::len).max().unwrap_or(0) as f32;
@@ -3198,8 +2950,9 @@ pub fn screen_mouse_scrolled(
             let rows = e.conditions.iter().map(Vec::len).max().unwrap_or(0) as f32;
             max += CARD_HEADER + 24.0 + rows * 18.0 + 10.0;
         }
-        o.scroll = if max > 0.0 {
-            (o.scroll - event.scroll[1] as f32 * 12.0).clamp(0.0, max)
+        o.scroll[2] = if max > 0.0 {
+            let to = o.scroll[2] - event.scroll[1] as f32 * 12.0;
+            to.clamp(0.0, max).trunc()
         } else {
             0.0
         };
@@ -3229,11 +2982,10 @@ pub fn screen_mouse_pressed(
         return Flow::Cancel;
     }
     let offered = OPEN.with_borrow_mut(|o| {
-        let row = offered_row(host, o.as_ref()?, mouse)?;
-        o.as_mut()?.editing.as_mut()?.take_offered(row);
-        Some(())
+        let editing = o.as_mut().and_then(|o| o.editing.as_mut());
+        editing.is_some_and(|ed| ed.edit(|text| text.click_list(host, mouse)))
     });
-    if offered.is_some() {
+    if offered {
         return Flow::Cancel;
     }
     if on_slot && button <= 1 {
@@ -3267,22 +3019,12 @@ pub fn screen_mouse_pressed(
                 .into_iter()
                 .find(|(_, _, i)| matches!(i, Input::Text | Input::Digits))
                 .map(|(x, w, _)| at(input_rect(x, w), left, top));
-            let clicked = text_at.filter(|r| inside(*r, mouse));
-            let typed_before = std::mem::replace(&mut ed.typing, clicked.is_some());
-            if let Some(r) = clicked {
-                let wide = |s: &str| text_width(host, s);
-                let shown = shown_part(&wide, &ed.text, r[2] - 9.0);
-                let chars: Vec<char> = ed.text.value.chars().collect();
-                let to = |i: &usize| {
-                    let text: String = chars[shown.start..*i].iter().collect();
-                    wide(&text) <= mouse[0] - r[0] - 5.0
-                };
-                let cursor = shown.clone().skip(1).chain([shown.end]).rfind(to);
-                let cursor = cursor.unwrap_or(shown.start);
-                ed.edit(|t| t.set_cursor(cursor, event.modifiers & 1 != 0));
-                if !typed_before {
-                    ed.offer_again();
-                }
+            if text_at.is_some_and(|r| inside(r, mouse)) {
+                let shift = event.modifiers & 1 != 0;
+                let double = event.double_click;
+                ed.text.click(host, mouse[0], shift, double, false);
+            } else {
+                ed.text.text.blur();
             }
             return;
         }
@@ -3351,13 +3093,16 @@ pub fn screen_key_pressed(host: &dyn ClientHost, event: &mut ScreenKeyPressedPre
             _ => Flow::Cancel,
         };
     }
-    let editing = OPEN.with_borrow(|o| o.as_ref().map(|o| o.editing.as_ref().map(|e| e.typing)));
+    let editing = OPEN.with_borrow(|o| {
+        o.as_ref()
+            .map(|o| o.editing.as_ref().map(|e| e.text.focused()))
+    });
     let Some(Some(typing)) = editing else {
         return Flow::Continue;
     };
     let used = OPEN.with_borrow_mut(|o| {
         let ed = o.as_mut().and_then(|o| o.editing.as_mut());
-        ed.is_some_and(|e| typing && e.key(host, event.key, event.modifiers))
+        ed.is_some_and(|e| e.edit(|text| text.key(host, event.key, event.modifiers)))
     });
     if used {
         return Flow::Cancel;
@@ -3390,14 +3135,19 @@ pub fn screen_char_typed(_host: &dyn ClientHost, event: &mut ScreenCharTypedPreE
         let Some(e) = o.as_mut().and_then(|o| o.editing.as_mut()) else {
             return;
         };
-        if !e.typing || e.ghosts.waiting() {
-            return;
-        }
-        if super::gui::allowed(c) {
-            e.edit(|t| t.insert_text(c.encode_utf8(&mut [0; 4])));
+        if !e.ghosts.waiting() {
+            e.edit(|text| text.typed(c));
         }
     });
     Flow::Cancel
+}
+
+pub fn text_boxes(each: &mut dyn FnMut(&mut TextBox)) {
+    OPEN.with_borrow_mut(|o| {
+        if let Some(ed) = o.as_mut().and_then(|o| o.editing.as_mut()) {
+            each(&mut ed.text.text);
+        }
+    });
 }
 
 /// `removed`: the schedule goes to the server (`ScheduleEditPacket`), after the same input or at
@@ -3969,7 +3719,7 @@ mod tests {
             stations: Vec::new(),
             slot: 0,
             removed: Vec::new(),
-            scroll: 0.0,
+            scroll: [0.0; 3],
             columns: Vec::new(),
             editing: None,
             size: [0.0; 2],
@@ -3991,14 +3741,12 @@ mod tests {
         let stack = condition.item(0).unwrap().clone();
         LATER.with_borrow_mut(|l| l.0.push(ghosts(&stack)));
         EDITS.set(EDITS.get() + 1);
+        let field = Field::Condition(condition);
         o.editing = Some(Editing {
-            field: Field::Condition(condition),
+            text: filled(&field),
+            field,
             target,
             allow_delete: true,
-            typing: false,
-            text: TextEdit::default(),
-            viable: Vec::new(),
-            offer: Offer::default(),
             ghosts: Edited::new(EDITS.get(), vec![stack, Stack::new()]),
         });
         let (schedule, stations) = (&o.schedule, &o.stations);
@@ -4230,6 +3978,76 @@ mod tests {
         );
     }
 
+    /// A tooltip's text: its keys, arguments and children, each with its colour.
+    fn told(text: &Text) -> String {
+        use crate::platform::text::TextContent;
+        let mut out = match &text.content {
+            TextContent::Literal(s) => s.clone(),
+            TextContent::Translatable { key, arguments, .. } => {
+                let args: Vec<_> = arguments.iter().map(told).collect();
+                let key = key.trim_start_matches("create.schedule.");
+                if args.is_empty() {
+                    key.into()
+                } else {
+                    format!("{key}({})", args.join(", "))
+                }
+            }
+            _ => String::new(),
+        };
+        if let Some(color) = &text.style.color {
+            out = format!("<{color}>{out}");
+        }
+        text.children
+            .iter()
+            .fold(out, |out, child| out + &told(child))
+    }
+
+    /// `getTitleAs` of each of Create's parts.
+    #[test]
+    fn a_part_s_tooltip_says_what_it_does() {
+        let s = crate::glue::text_box::tests::Client::default();
+        let told = |f: Field| title_lines(&s, &f).iter().map(told).collect::<Vec<_>>();
+        assert_eq!(
+            told(Field::Instruction(Instruction::Destination(
+                "Depot *".into()
+            ))),
+            [
+                "<gold>instruction.destination.summary",
+                "create.generic.in_quotes(Depot *)"
+            ]
+        );
+        assert_eq!(
+            told(Field::Instruction(Instruction::Throttle(40))),
+            ["<gold>instruction.throttle.summary(<white>40%)"]
+        );
+        let (value, unit) = (5, TimeUnit::Seconds);
+        assert_eq!(
+            told(Field::Condition(Condition::Delay { value, unit })),
+            [
+                "condition.delay",
+                "<dark_aqua>condition.for_x_time(5 create.generic.unit.seconds)"
+            ]
+        );
+        let count = Condition::PlayerCount {
+            count: 1,
+            exact: false,
+        };
+        assert_eq!(
+            told(Field::Condition(count)),
+            ["condition.player_count.seated(condition.player_count.summary(<dark_aqua>1))"]
+        );
+    }
+
+    /// `scroll.chase((int) chaseTarget, 0.7f, Chaser.EXP)`.
+    #[test]
+    fn the_list_scrolls_to_its_place_over_some_ticks() {
+        let mut scroll = [0.0, 0.0, 12.0];
+        chase(&mut scroll, 0.7);
+        assert!(scroll[0] == 0.0 && (scroll[1] - 8.4).abs() < 1e-4);
+        (0..20).for_each(|_| chase(&mut scroll, 0.7));
+        assert_eq!(scroll, [12.0; 3]);
+    }
+
     fn view(mouse: [f32; 2]) -> ScreenView<'static> {
         crate::platform::__private::built::ScreenView {
             id: "menu",
@@ -4317,7 +4135,9 @@ mod tests {
                     let field = || {
                         OPEN.with_borrow(|o| {
                             let o = o.as_ref().unwrap();
-                            o.editing.as_ref().map(|e| (e.field.clone(), e.typing))
+                            o.editing
+                                .as_ref()
+                                .map(|e| (e.field.clone(), e.text.focused()))
                         })
                     };
                     // Nothing clicked, and the slots show what the part has: kept at once.
@@ -4441,7 +4261,7 @@ mod tests {
                         OPEN.with_borrow(|o| {
                             let ed = o.as_ref().unwrap().editing.as_ref().unwrap();
                             let names: Vec<_> =
-                                ed.offered().into_iter().map(str::to_owned).collect();
+                                ed.text.offered().into_iter().map(str::to_owned).collect();
                             (box_text(&ed.field), names)
                         })
                     };
@@ -4482,28 +4302,6 @@ mod tests {
                 });
             },
         );
-    }
-
-    #[test]
-    fn a_long_text_shows_the_part_with_the_cursor() {
-        let width = |s: &str| 6.0 * s.len() as f32;
-        let mut text = TextEdit::new(TEXT_MAX);
-        text.set_value("abcdefghij");
-        assert_eq!(shown_part(&width, &text, 30.0), 5..10);
-        text.set_cursor(0, false);
-        assert_eq!(shown_part(&width, &text, 30.0), 0..5);
-        assert_eq!(shown_part(&width, &text, 300.0), 0..10);
-    }
-
-    #[test]
-    fn the_offered_list_turns_round_and_keeps_the_pick_in_sight() {
-        let mut o = Offer::default();
-        o.cycle(9, true);
-        assert_eq!((o.picked, o.first), (8, 2));
-        o.cycle(9, false);
-        assert_eq!((o.picked, o.first), (0, 0));
-        (0..7).for_each(|_| o.cycle(9, false));
-        assert_eq!((o.picked, o.first), (7, 1));
     }
 
     /// A condition whose mod registered an editor: offered after Create's own types with its

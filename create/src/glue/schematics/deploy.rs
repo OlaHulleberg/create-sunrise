@@ -3,6 +3,8 @@
 //! mirror chosen; closing it with valid coordinates deploys it there (`super::tools::edited`).
 
 use crate::glue::items::gadget_gui::{scroll, selection_tooltip};
+use crate::glue::text_box::{Look, TextBox, whole_number};
+use crate::glue::trains::gui::toggle_button;
 use crate::platform::{
     ClientHost, DrawContext, Flow, Hand, Identifier, InteractionAttempt, InteractionKey,
     InteractionKeyMappingTriggeredEvent, ScreenCharTypedPreEvent, ScreenKeyPressedPreEvent,
@@ -16,18 +18,14 @@ use std::cell::{Cell, RefCell};
 const MOD: &str = "create";
 /// `AllGuiTextures.SCHEMATIC`: `schematics` from (10, 8), 192 × 123.
 const TEX: &str = "create:gui/schematics";
-const WIDGETS: &str = "create:gui/widgets";
-const ICONS: &str = "create:gui/icons";
 const WIDTH: f32 = 192.0;
 const HEIGHT: f32 = 123.0;
 
-/// `SchematicEditScreen`'s fields: the anchor's text, rotation, mirror, the field typed in.
+/// `SchematicEditScreen`'s fields: the anchor's text, rotation, mirror.
 struct Edit {
-    fields: [String; 3],
+    fields: [TextBox; 3],
     rotation: usize,
     mirror: usize,
-    focus: Option<usize>,
-    opened: std::time::Instant,
 }
 
 /// An edit to send: the anchor, rotation and mirror.
@@ -79,17 +77,20 @@ pub(super) fn interaction_key(
     };
     OPEN.with_borrow_mut(|o| {
         *o = Some(Edit {
-            fields: anchor.map(|v| v.to_string()),
+            fields: anchor.map(|v| TextBox::filtered(6, &v.to_string(), coordinate)),
             rotation: rotation as usize,
             mirror: mirror as usize,
-            focus: None,
-            opened: std::time::Instant::now(),
         })
     });
     if !host.mod_screen_open(MOD) {
         OPEN.with_borrow_mut(|o| *o = None);
     }
     Flow::Cancel
+}
+
+/// The fields' `setFilter`: a whole number or a lone minus.
+fn coordinate(text: &str) -> bool {
+    text == "-" || whole_number(text)
 }
 
 pub(super) fn tick(host: &mut dyn ClientHost) {
@@ -158,6 +159,7 @@ pub(super) fn screen_render_post(host: &dyn ClientHost, event: &mut ScreenRender
         return;
     }
     let draw: &mut dyn DrawContext = event.draw;
+    crate::glue::items::gadget_gui::dim(host, draw);
     SIZE.set(draw.size());
     let cursor = event.screen.mouse;
     let (x, y) = corner(draw.size());
@@ -172,24 +174,15 @@ pub(super) fn screen_render_post(host: &dyn ClientHost, event: &mut ScreenRender
         false,
     );
     let (fields, rot, mir, confirm) = areas(x, y);
-    let (texts, r, m, focus, blink) = OPEN.with_borrow(|o| {
-        o.as_ref().map_or(Default::default(), |e| {
-            (
-                e.fields.clone(),
-                e.rotation,
-                e.mirror,
-                e.focus,
-                (e.opened.elapsed().as_millis() / 300) % 2 == 0,
-            )
-        })
-    });
-    for (i, f) in fields.iter().enumerate() {
-        draw.text(&texts[i], [f[0], f[1]], 0xFFFF_FFFF, true);
-        if focus == Some(i) && blink {
-            let w = draw.text_width(&texts[i]);
-            draw.text("_", [f[0] + w, f[1]], 0xFFFF_FFFF, true);
+    let Some((r, m)) = OPEN.with_borrow_mut(|o| {
+        let e = o.as_mut()?;
+        for (field, f) in e.fields.iter_mut().zip(fields) {
+            field.draw(draw, [f[0], f[1], f[2]], Look(0xFFFF_FFFF, true));
         }
-    }
+        Some((e.rotation, e.mirror))
+    }) else {
+        return;
+    };
     let (rk, rf) = ROTATIONS[r % 4];
     draw.text(
         &tr(host, rk, rf),
@@ -204,14 +197,7 @@ pub(super) fn screen_render_post(host: &dyn ClientHost, event: &mut ScreenRender
         0xFFFF_FFFF,
         true,
     );
-    let bg = if inside(confirm, cursor) { 18.0 } else { 0.0 };
-    draw.sprite(WIDGETS, [bg, 0.0, 18.0, 18.0], confirm, None);
-    draw.sprite(
-        ICONS,
-        [0.0, 16.0, 16.0, 16.0],
-        [confirm[0] + 1.0, confirm[1] + 1.0, 16.0, 16.0],
-        None,
-    );
+    toggle_button(draw, confirm, [0.0, 16.0], false, inside(confirm, cursor));
     if let Some(k) = Identifier::parse(super::SCHEMATIC)
         .ok()
         .and_then(|i| host.item_key(&i))
@@ -249,9 +235,9 @@ fn confirm() {
     };
     let parse = |s: &str| s.parse::<i32>().ok();
     let anchor = match (
-        parse(&e.fields[0]),
-        parse(&e.fields[1]),
-        parse(&e.fields[2]),
+        parse(e.fields[0].value()),
+        parse(e.fields[1].value()),
+        parse(e.fields[2].value()),
     ) {
         (Some(x), Some(y), Some(z)) => Some([x, y, z]),
         _ => None,
@@ -266,8 +252,11 @@ pub(super) fn screen_mouse_pressed(
     if !ours(host) {
         return Flow::Continue;
     }
+    if event.button != 0 {
+        return Flow::Cancel;
+    }
     let (x, y) = corner(SIZE.get());
-    let (fields, _, _, ok) = areas(x, y);
+    let (_, _, _, ok) = areas(x, y);
     let at = event.screen.mouse;
     if inside(ok, at) {
         host.play_local_sound(
@@ -277,11 +266,13 @@ pub(super) fn screen_mouse_pressed(
         confirm();
         return Flow::Cancel;
     }
-    OPEN.with_borrow_mut(|o| {
-        let Some(e) = o.as_mut() else {
-            return;
-        };
-        e.focus = fields.iter().position(|f| inside(*f, at));
+    text_boxes(&mut |field| {
+        if field.holds(at) {
+            let shift = event.modifiers & 1 != 0;
+            field.click(host, at[0], shift, event.double_click);
+        } else {
+            field.blur();
+        }
     });
     Flow::Cancel
 }
@@ -320,18 +311,18 @@ pub(super) fn screen_key_pressed(
     if !ours(host) {
         return Flow::Continue;
     }
-    // `keyPressed`'s paste: "x,y,z" from the clipboard into the three fields (Create's
-    // `replaceAll(" ", "")` is thrown away, so spaced numbers are not taken).
+    // `keyPressed`'s paste: "x,y,z" from the clipboard into the three fields.
     if event.key == "key.keyboard.v"
         && crate::platform::ClientModifiers::new(event.modifiers).control()
         && let Some(text) = host.clipboard_text()
     {
+        let text = text.replace(' ', "");
         let split: Vec<&str> = text.split(',').collect();
         if split.len() == 3 && split.iter().all(|s| s.parse::<i32>().is_ok()) {
             OPEN.with_borrow_mut(|o| {
                 if let Some(e) = o.as_mut() {
                     for (field, v) in e.fields.iter_mut().zip(&split) {
-                        *field = (*v).to_owned();
+                        field.set(v);
                     }
                 }
             });
@@ -343,30 +334,44 @@ pub(super) fn screen_key_pressed(
             confirm();
             Flow::Cancel
         }
-        "key.keyboard.backspace" => {
-            OPEN.with_borrow_mut(|o| {
-                if let Some(e) = o.as_mut()
-                    && let Some(f) = e.focus
-                {
-                    e.fields[f].pop();
-                }
-            });
-            Flow::Cancel
-        }
+        "key.keyboard.escape" => Flow::Continue,
         "key.keyboard.tab" => {
             OPEN.with_borrow_mut(|o| {
-                if let Some(e) = o.as_mut() {
-                    e.focus = Some(e.focus.map_or(0, |f| (f + 1) % 3));
-                }
+                let Some(e) = o else { return };
+                let (now, back) = (
+                    e.fields.iter().position(TextBox::focused),
+                    event.modifiers & 1,
+                );
+                e.fields.iter_mut().for_each(TextBox::blur);
+                let next = match (now, back) {
+                    (None, 0) => 0,
+                    (None, _) => 2,
+                    (Some(i), 0) => (i + 1) % 3,
+                    (Some(i), _) => (i + 2) % 3,
+                };
+                e.fields[next].focus_all();
             });
             Flow::Cancel
         }
-        "key.keyboard.escape" => Flow::Continue,
-        _ => Flow::Cancel,
+        key => {
+            let mut typing = false;
+            text_boxes(&mut |field| {
+                typing |= field.focused();
+                field.key(host, key, event.modifiers);
+            });
+            if typing { Flow::Cancel } else { Flow::Continue }
+        }
     }
 }
 
-/// The fields take a number (`setFilter`: an integer or a lone minus), six characters at most.
+pub(super) fn text_boxes(each: &mut dyn FnMut(&mut TextBox)) {
+    OPEN.with_borrow_mut(|o| {
+        if let Some(e) = o {
+            e.fields.iter_mut().for_each(each);
+        }
+    });
+}
+
 pub(super) fn screen_char_typed(
     host: &dyn ClientHost,
     event: &mut ScreenCharTypedPreEvent<'_>,
@@ -374,17 +379,9 @@ pub(super) fn screen_char_typed(
     if !ours(host) {
         return Flow::Continue;
     }
-    OPEN.with_borrow_mut(|o| {
-        if let Some(e) = o.as_mut()
-            && let Some(f) = e.focus
-        {
-            let mut next = e.fields[f].clone();
-            next.push(event.c);
-            let ok = next == "-" || next.parse::<i32>().is_ok();
-            if ok && next.chars().count() <= 6 {
-                e.fields[f] = next;
-            }
-        }
+    let c = event.c;
+    text_boxes(&mut |field| {
+        field.typed(c);
     });
     Flow::Cancel
 }

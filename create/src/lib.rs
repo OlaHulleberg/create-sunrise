@@ -531,6 +531,7 @@ impl Hooks for Create {
 
     fn client_tick_post(&self, host: &mut dyn ClientHost, _event: &mut ClientTickPostEvent) {
         glue::lang::install(host);
+        glue::keys::client_tick(host);
         glue::decor::ladders::client_tick(host);
         glue::kinetics::set_client_frozen(host.tick_rate().is_some_and(|t| t.frozen));
         // The level's time still moves once after the game paused.
@@ -1463,6 +1464,7 @@ impl Hooks for Create {
         host: &dyn ClientHost,
         event: &mut crate::platform::ScreenInitPostEvent<'_>,
     ) {
+        glue::trains::gui::mouse_button(None);
         glue::settings_screen::screen_init(host, event);
     }
 
@@ -1478,6 +1480,7 @@ impl Hooks for Create {
         host: &mut dyn ClientHost,
         event: &mut ScreenMouseButtonPressedPreEvent<'_>,
     ) -> Flow {
+        glue::trains::gui::mouse_button(Some(event.button));
         until_cancel(|s| s.screen_mouse_pressed(&*host, event))
     }
 
@@ -1486,7 +1489,16 @@ impl Hooks for Create {
         host: &mut dyn ClientHost,
         event: &mut ScreenMouseButtonReleasedPreEvent<'_>,
     ) -> Flow {
+        glue::trains::gui::mouse_button(None);
         until_cancel(|s| s.screen_mouse_released(&*host, event))
+    }
+
+    fn screen_mouse_dragged_pre(
+        &self,
+        host: &mut dyn ClientHost,
+        event: &mut crate::platform::ScreenMouseDraggedPreEvent<'_>,
+    ) -> Flow {
+        glue::text_box::dragged(&*host, event.button, event.screen.mouse)
     }
 
     fn screen_mouse_scrolled_pre(
@@ -1502,7 +1514,10 @@ impl Hooks for Create {
         host: &mut dyn ClientHost,
         event: &mut ScreenKeyPressedPreEvent<'_>,
     ) -> Flow {
-        until_cancel(|s| s.screen_key_pressed(&*host, event))
+        match until_cancel(|s| s.screen_key_pressed(&*host, event)) {
+            Flow::Continue => glue::keys::inventory_closes(&*host, event.key),
+            taken => taken,
+        }
     }
 
     fn screen_key_released_pre(

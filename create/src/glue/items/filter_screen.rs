@@ -12,10 +12,10 @@
 use super::super::net;
 use crate::glue::logistics::names;
 use crate::glue::owned::OwnedEquipment as _;
+use crate::glue::trains::gui::button;
 use crate::platform::text::TextStyle;
 use crate::platform::{
     ClientHost, DrawContext, Flow, Hand, Host, ItemStack, MenuPart, ScreenKeyPressedPreEvent,
-    ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent,
     ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, ScreenView, SoundPlay, Tag, Text,
 };
 use create_engine::scroll_input::ScrollInput;
@@ -282,7 +282,6 @@ struct Open {
     option: usize,
     /// Whether the reference slot holds an item.
     reference: bool,
-    pressed: bool,
 }
 
 impl Open {
@@ -337,7 +336,6 @@ impl Open {
             options: Vec::new(),
             option: 0,
             reference: false,
-            pressed: false,
         }
     }
 }
@@ -698,30 +696,6 @@ pub(crate) fn screen_render_post(host: &dyn ClientHost, event: &mut ScreenRender
         .gui_draw_item_with(&stack, [x, y], Some(&count.to_string()));
 }
 
-pub(crate) fn screen_mouse_pressed(
-    _host: &dyn ClientHost,
-    event: &mut ScreenMouseButtonPressedPreEvent<'_>,
-) -> Flow {
-    if let Some(attribute) = ours(event.screen.menu) {
-        with_open(attribute, |o| o.pressed = event.button == 0);
-    }
-    Flow::Continue
-}
-
-pub(crate) fn screen_mouse_released(
-    _host: &dyn ClientHost,
-    event: &mut ScreenMouseButtonReleasedPreEvent<'_>,
-) -> Flow {
-    if ours(event.screen.menu).is_some() {
-        OPEN.with_borrow_mut(|o| {
-            if let Some(o) = o.as_mut() {
-                o.pressed = false;
-            }
-        });
-    }
-    Flow::Continue
-}
-
 /// The attribute selector (`ScrollInput.mouseScrolled`, inverted: the wheel up is the option
 /// before).
 pub(crate) fn screen_mouse_scrolled(
@@ -1048,19 +1022,15 @@ fn cut(width: impl Fn(&str) -> f32, text: &str) -> Vec<String> {
     lines
 }
 
-/// Text cut to `width` pixels with "..." (`Label.setTextAndTrim`).
-fn trim(draw: &dyn DrawContext, text: &str, width: f32) -> String {
-    if draw.text_width(text) <= width {
+/// Text cut at its start to `width` pixels with "..." (`Label.setTextAndTrim`).
+fn trim(measure: impl Fn(&str) -> f32, text: &str, width: f32) -> String {
+    if measure(text) <= width {
         return text.to_owned();
     }
-    let mut out = String::new();
-    for ch in text.chars() {
-        if draw.text_width(&format!("{out}{ch}...")) > width {
-            break;
-        }
-        out.push(ch);
-    }
-    out + "..."
+    let mut ends = text
+        .char_indices()
+        .map(|(i, _)| format!("...{}", &text[i..]));
+    ends.find(|t| measure(t) <= width).unwrap_or_default()
 }
 
 /// `AbstractFilterScreen.renderBg` and the widgets, under the slots.
@@ -1115,25 +1085,7 @@ fn draw(host: &dyn ClientHost, draw: &mut dyn DrawContext, o: &Open, c: [f32; 2]
     }
     for (b, r) in buttons(o, c) {
         let hovered = inside(r, mouse);
-        let u = if !active(o, b) {
-            90.0
-        } else if hovered && o.pressed {
-            36.0
-        } else if hovered {
-            18.0
-        } else if green(o, b) {
-            72.0
-        } else {
-            0.0
-        };
-        draw.sprite("create:gui/widgets", [u, 0.0, 18.0, 18.0], r, None);
-        let i = icon(b);
-        draw.sprite(
-            "create:gui/icons",
-            [i[0], i[1], 16.0, 16.0],
-            [r[0] + 1.0, r[1] + 1.0, 16.0, 16.0],
-            None,
-        );
+        button(draw, r, icon(b), [active(o, b), green(o, b)], hovered);
     }
     if o.attribute {
         // The selector's label (`attributeSelectorLabel`).
@@ -1146,7 +1098,7 @@ fn draw(host: &dyn ClientHost, draw: &mut dyn DrawContext, o: &Open, c: [f32; 2]
                 true,
             );
         } else if let Some(a) = o.options().get(o.option) {
-            let text = trim(draw, &format(host, a, false), 112.0);
+            let text = trim(|s| draw.text_width(s), &format(host, a, false), 112.0);
             draw.text(&text, label_at, 0xFFF3_EBDE, true);
         }
     }
@@ -1204,6 +1156,14 @@ fn window(n: usize, state: usize) -> (usize, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `Label.setTextAndTrim(.., true, ..)`: a long attribute shows its end.
+    #[test]
+    fn a_long_attribute_is_cut_at_its_start() {
+        let width = |s: &str| 6.0 * s.chars().count() as f32;
+        assert_eq!(trim(width, "is a block", 60.0), "is a block");
+        assert_eq!(trim(width, "is tagged minecraft:logs", 60.0), "...ft:logs");
+    }
 
     #[test]
     fn a_filter_s_big_item_is_kept() {

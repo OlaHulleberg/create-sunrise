@@ -7,14 +7,16 @@
 
 use super::super::net;
 use super::super::server::ServerLevel;
+use super::address_box::{ADDRESS_MAX, AddressBox};
 use super::keeper::{Reader, put_i32, put_named, put_stack, put_str};
 use super::{Key, categories::styled, with};
 use crate::glue::logistics::names;
 use crate::glue::owned::OwnedInventory as _;
+use crate::glue::trains::gui::toggle_button;
 use crate::platform::{
-    ClientHost, DrawContext, Flow, ItemStack, PlayerRef, ScreenCharTypedPreEvent,
-    ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent, ScreenMouseScrolledPreEvent,
-    ScreenRenderPostEvent, ScreenView, ServerHost, SoundPlay, Text,
+    ClientHost, Flow, ItemStack, PlayerRef, ScreenCharTypedPreEvent, ScreenKeyPressedPreEvent,
+    ScreenMouseButtonPressedPreEvent, ScreenMouseScrolledPreEvent, ScreenRenderPostEvent,
+    ScreenView, ServerHost, SoundPlay, Text,
 };
 use std::cell::RefCell;
 
@@ -22,8 +24,6 @@ use std::cell::RefCell;
 pub(super) const CHANNEL: &str = "create:redstone_requester";
 const MOD: &str = "create";
 const SLOTS: usize = 9;
-/// `AddressEditBox`'s `setMaxLength`.
-const ADDRESS_MAX: usize = 25;
 
 // ---------------------------------------------------------------------------------------------
 // Server
@@ -91,7 +91,7 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
     }
     with(dim, |net| {
         if let Some(q) = net.requesters.get_mut(&pos) {
-            q.r.address = address;
+            q.r.address = crate::glue::text_box::cut(&address, ADDRESS_MAX);
             q.r.allow_partial = partial != 0;
             q.r.order = q.r.order.with_stacks(stacks);
             net.unsaved.push((pos[0] >> 4, pos[2] >> 4));
@@ -104,10 +104,7 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
 
 struct Open {
     pos: [i32; 3],
-    address: String,
-    editing: bool,
-    /// The address suggestion picked (`DestinationSuggestions`).
-    suggestion: usize,
+    address: AddressBox,
     partial: bool,
     slots: [Option<ItemStack>; SLOTS],
     amounts: [u32; SLOTS],
@@ -161,9 +158,7 @@ pub(super) fn server_message(host: &mut dyn ClientHost, channel: &str, data: &[u
     OPEN.with_borrow_mut(|o| {
         *o = Some(Open {
             pos,
-            address: address.chars().take(ADDRESS_MAX).collect(),
-            editing: false,
-            suggestion: 0,
+            address: AddressBox::new(&address, 0xFF55_5555, false),
             partial: partial != 0,
             slots,
             amounts,
@@ -183,7 +178,7 @@ fn settings(host: &dyn ClientHost, o: &Open) -> Vec<u8> {
     for v in o.pos {
         put_i32(&mut m, v);
     }
-    put_str(&mut m, &o.address);
+    put_str(&mut m, o.address.value());
     m.push(u8::from(o.partial));
     let filled: Vec<(usize, &ItemStack)> = o
         .slots
@@ -264,46 +259,11 @@ fn partial_rect(x: f32, y: f32, full: bool) -> [f32; 4] {
 }
 
 fn address_rect(x: f32, y: f32) -> [f32; 4] {
-    [x + 55.0, y + 66.0, 110.0, 12.0]
-}
-
-/// The addresses offered under the box while it is edited, and where their list starts.
-fn suggestions(host: &dyn ClientHost, o: &Open, x: f32, y: f32) -> (Vec<String>, [f32; 2]) {
-    let a = address_rect(x, y);
-    let typed = o.address.to_lowercase();
-    let mut all = Vec::new();
-    if o.editing {
-        all = super::keeper::addresses(host);
-        all.retain(|a| *a != o.address && a.to_lowercase().starts_with(&typed));
-    }
-    (all, [a[0], a[1] + a[3]])
+    [x + 55.0, y + 68.0, 110.0, 10.0]
 }
 
 fn player_stacks(o: &Open) -> Vec<(u32, ItemStack)> {
     o.inventory.clone()
-}
-
-fn icon_button(
-    draw: &mut dyn DrawContext,
-    r: [f32; 4],
-    icon: [f32; 2],
-    green: bool,
-    hovered: bool,
-) {
-    let u = if hovered {
-        18.0
-    } else if green {
-        72.0
-    } else {
-        0.0
-    };
-    draw.sprite("create:gui/widgets", [u, 0.0, 18.0, 18.0], r, None);
-    draw.sprite(
-        "create:gui/icons",
-        [icon[0], icon[1], 16.0, 16.0],
-        [r[0] + 1.0, r[1] + 1.0, 16.0, 16.0],
-        None,
-    );
 }
 
 pub(super) fn screen_render_post(host: &dyn ClientHost, event: &mut ScreenRenderPostEvent<'_>) {
@@ -359,27 +319,14 @@ pub(super) fn screen_render_post(host: &dyn ClientHost, event: &mut ScreenRender
         }
         // The address box.
         let a = address_rect(x, y);
-        let mut text = o.address.clone();
-        if o.editing && blink() {
-            text.push('_');
-        }
-        draw.text(&text, [a[0], a[1] + 2.0], 0xFF55_5555, false);
-        let clipboard = [a[0] + a[2] + 4.0, a[1] - 2.0, 16.0, 16.0];
-        let untold = super::keeper::addresses(host).is_empty();
-        if untold
-            && let Some(item) = crate::platform::Identifier::parse("create:clipboard")
-                .ok()
-                .and_then(|i| host.item_key(&i))
-        {
-            draw.item(item, [clipboard[0], clipboard[1]], 16.0);
-        }
+        o.address.draw(host, draw, a);
         // Partial or full orders, and confirm.
         let pr = partial_rect(x, y, false);
         let fr = partial_rect(x, y, true);
-        icon_button(draw, pr, [32.0, 192.0], o.partial, inside(pr, mouse));
-        icon_button(draw, fr, [48.0, 192.0], !o.partial, inside(fr, mouse));
+        toggle_button(draw, pr, [32.0, 192.0], o.partial, inside(pr, mouse));
+        toggle_button(draw, fr, [48.0, 192.0], !o.partial, inside(fr, mouse));
         let cr = confirm_rect(x, y);
-        icon_button(draw, cr, [0.0, 16.0], false, inside(cr, mouse));
+        toggle_button(draw, cr, [0.0, 16.0], false, inside(cr, mouse));
         // The player's inventory, and the ghost picked up at the cursor.
         for (i, r) in inventory_slots(x, y) {
             if let Some((_, s)) = player_stacks(o).into_iter().find(|(k, _)| *k == i) {
@@ -397,10 +344,7 @@ pub(super) fn screen_render_post(host: &dyn ClientHost, event: &mut ScreenRender
         let header = |k: &str, f: &str| styled(tr(host, k, f), "#5391E1", false);
         let gray = |k: &str, f: &str| styled(tr(host, k, f), "gray", false);
         let dark = |k: &str, f: &str| styled(tr(host, k, f), "dark_gray", true);
-        let (suggested, list_at) = suggestions(host, o, x, y);
-        if !suggested.is_empty() {
-            super::keeper::draw_suggestions(draw, list_at, &suggested, o.suggestion);
-        }
+        let clipboard = o.address.draw_list(host, draw, mouse);
         let tip: Option<Vec<Text>> = (0..SLOTS)
             .find(|&i| inside(slot_rect(x, y, i), mouse))
             .and_then(|i| o.slots[i].as_ref().map(|s| (i, s)))
@@ -440,8 +384,8 @@ pub(super) fn screen_render_post(host: &dyn ClientHost, event: &mut ScreenRender
                 })
             })
             .or_else(|| {
-                (inside(a, mouse) && !o.editing).then(|| {
-                    if o.address.trim().is_empty() {
+                (inside(a, mouse) && !o.address.focused()).then(|| {
+                    if o.address.is_blank() {
                         vec![
                             header(
                                 "create.gui.redstone_requester.requester_address",
@@ -463,14 +407,12 @@ pub(super) fn screen_render_post(host: &dyn ClientHost, event: &mut ScreenRender
                                 "create.gui.redstone_requester.requester_address_given",
                                 "Sending order to",
                             ),
-                            styled(format!("'{}'", o.address), "gray", false),
+                            styled(format!("'{}'", o.address.value()), "gray", false),
                         ]
                     }
                 })
             })
-            .or_else(|| {
-                (untold && inside(clipboard, mouse)).then(|| super::keeper::clipboard_tip(host))
-            })
+            .or(clipboard)
             .or_else(|| {
                 let slots = inventory_slots(x, y);
                 let (i, _) = slots.iter().find(|(_, r)| inside(*r, mouse))?;
@@ -483,14 +425,6 @@ pub(super) fn screen_render_post(host: &dyn ClientHost, event: &mut ScreenRender
             let _ = draw.gui_tooltip(&lines, mouse);
         }
     });
-}
-
-fn blink() -> bool {
-    (std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis())
-        / 300)
-        .is_multiple_of(2)
 }
 
 fn click(host: &dyn ClientHost) {
@@ -514,17 +448,13 @@ pub(super) fn screen_mouse_pressed(
             return;
         };
         let (x, y) = corner(o.size);
-        let (suggested, at) = suggestions(host, o, x, y);
-        if let Some(s) = super::keeper::suggestion_at(host, at, &suggested, mouse) {
-            o.address = s.clone();
-            return;
-        }
-        o.editing = inside(address_rect(x, y), mouse);
-        if o.editing {
-            o.suggestion = 0;
-            if event.button == 1 {
-                o.address.clear();
-            }
+        if (o.address).click(
+            host,
+            mouse,
+            event.button,
+            event.modifiers,
+            event.double_click,
+        ) {
             return;
         }
         // A slot takes the left and the right button, the others the left one.
@@ -597,9 +527,7 @@ pub(super) fn screen_mouse_scrolled(
             return;
         };
         let (x, y) = corner(o.size);
-        let n = suggestions(host, o, x, y).0.len();
-        if n > 0 {
-            o.suggestion = (o.suggestion % n + if up { n - 1 } else { 1 }) % n;
+        if o.address.wheel(host, mouse, up) {
             return;
         }
         if let Some(i) = (0..SLOTS).find(|&i| inside(slot_rect(x, y, i), mouse))
@@ -619,46 +547,23 @@ pub(super) fn screen_key_pressed(
     if !ours(host) {
         return Flow::Continue;
     }
-    let editing = OPEN.with_borrow(|o| o.as_ref().is_some_and(|o| o.editing));
-    if !editing {
-        return if crate::glue::keys::is(host, "key.inventory", event.key) {
-            LATER.with_borrow_mut(|l| l.1 = true);
-            Flow::Cancel
-        } else {
-            Flow::Continue
+    OPEN.with_borrow_mut(|o| {
+        let Some(o) = o.as_mut() else {
+            return Flow::Continue;
         };
-    }
-    match event.key {
-        "key.keyboard.backspace" => OPEN.with_borrow_mut(|o| {
-            if let Some(o) = o.as_mut() {
-                o.address.pop();
-                o.suggestion = 0;
-            }
-        }),
-        "key.keyboard.tab" | "key.keyboard.up" | "key.keyboard.down" => {
-            OPEN.with_borrow_mut(|o| {
-                let Some(o) = o.as_mut() else { return };
-                let (x, y) = corner(o.size);
-                let (suggested, _) = suggestions(host, o, x, y);
-                let n = suggested.len();
-                match event.key {
-                    "key.keyboard.tab" if n == 0 => o.editing = false,
-                    _ if n == 0 => {}
-                    "key.keyboard.tab" => o.address = suggested[o.suggestion % n].clone(),
-                    "key.keyboard.up" => o.suggestion = (o.suggestion % n + n - 1) % n,
-                    _ => o.suggestion = (o.suggestion + 1) % n,
-                }
-            });
+        if event.key == "key.keyboard.escape" {
+            return Flow::Continue;
         }
-        "key.keyboard.enter" | "key.keyboard.keypad.enter" => OPEN.with_borrow_mut(|o| {
-            if let Some(o) = o.as_mut() {
-                o.editing = false;
-            }
-        }),
-        "key.keyboard.escape" => return Flow::Continue,
-        _ => {}
-    }
-    Flow::Cancel
+        if o.address.focused() {
+            o.address.key(host, event.key, event.modifiers);
+            return Flow::Cancel;
+        }
+        if crate::glue::keys::is(host, "key.inventory", event.key) {
+            LATER.with_borrow_mut(|l| l.1 = true);
+            return Flow::Cancel;
+        }
+        Flow::Continue
+    })
 }
 
 pub(super) fn screen_char_typed(
@@ -669,19 +574,20 @@ pub(super) fn screen_char_typed(
         return Flow::Continue;
     }
     let c = event.c;
-    if c == '\u{a7}' || c < ' ' || c == '\u{7f}' {
-        return Flow::Cancel;
-    }
     OPEN.with_borrow_mut(|o| {
-        if let Some(o) = o.as_mut()
-            && o.editing
-            && o.address.chars().count() < ADDRESS_MAX
-        {
-            o.address.push(c);
-            o.suggestion = 0;
+        if let Some(o) = o.as_mut() {
+            o.address.typed(c);
         }
     });
     Flow::Cancel
+}
+
+pub(super) fn text_boxes(each: &mut dyn FnMut(&mut crate::glue::text_box::TextBox)) {
+    OPEN.with_borrow_mut(|o| {
+        if let Some(o) = o {
+            each(o.address.text());
+        }
+    });
 }
 
 /// `removed`: the settings go to the server at the next tick.
@@ -713,7 +619,8 @@ mod tests {
                 put_str(&mut m, long);
                 m.extend([0, 0, 0]);
                 assert!(server_message(&mut s, CHANNEL, &m));
-                let address = || OPEN.with_borrow(|o| o.as_ref().unwrap().address.clone());
+                let address =
+                    || OPEN.with_borrow(|o| o.as_ref().unwrap().address.value().to_owned());
                 assert_eq!(address(), long[..25]);
                 let view: ScreenView = crate::platform::__private::built::ScreenView {
                     id: "mod",
@@ -734,10 +641,12 @@ mod tests {
                         &mut s, &view, c, 0, none, &mut false,
                     );
                 };
-                edit(|o| o.editing = true);
+                edit(|o| o.address.text().focus());
                 types('!');
                 assert_eq!(address(), long[..25]);
-                edit(|o| o.address.truncate(24));
+                edit(|o| {
+                    o.address.text().change(|t| t.delete_chars(-1));
+                });
                 types('!');
                 types('!');
                 assert_eq!(address(), format!("{}!", &long[..24]));

@@ -1095,6 +1095,9 @@ pub(super) mod tests {
         }
     }
     impl ClientInputClientHost for TestClient {
+        fn modifiers(&self) -> crate::platform::ClientModifiers {
+            crate::platform::ClientModifiers::default()
+        }
         fn vanilla_key_mapping(
             &self,
             _: &str,

@@ -12,6 +12,7 @@
 use super::block_at;
 use crate::glue::net;
 use crate::glue::server::ServerLevel;
+use crate::glue::trains::gui::toggle_button;
 use crate::platform::text::TextStyle;
 use crate::platform::{
     ClientHost, DrawContext, Flow, PlayerRef, SceneBlock, SceneView,
@@ -29,8 +30,6 @@ pub(super) const CHANNEL: &str = "create:threshold_switch";
 const MOD: &str = "create";
 
 const TEXTURE: &str = "create:gui/threshold_switch";
-const WIDGETS: &str = "create:gui/widgets";
-const ICONS: &str = "create:gui/icons";
 /// `AllGuiTextures.THRESHOLD_SWITCH`, and `setWindowOffset(-20, 0)`.
 const SIZE: [f32; 2] = [182.0, 103.0];
 const OFFSET_X: i32 = -20;
@@ -622,6 +621,7 @@ pub(super) fn screen_render_post(host: &dyn ClientHost, event: &mut ScreenRender
     OPEN.with_borrow_mut(|o| {
         if let Some(open) = o.as_mut() {
             open.size = event.draw.size();
+            crate::glue::items::gadget_gui::dim(host, event.draw);
             draw(host, event.draw, mouse, open);
         }
     });
@@ -653,18 +653,6 @@ fn item_key(host: &dyn ClientHost, id: &str) -> Option<crate::platform::ItemKey>
     crate::platform::Identifier::parse(id)
         .ok()
         .and_then(|i| host.item_key(&i))
-}
-
-/// An `IconButton`: the button, hovered or not, and its icon at `icon` of the icon atlas.
-fn icon_button(draw: &mut dyn DrawContext, r: [f32; 4], icon: [f32; 2], mouse: [f32; 2]) {
-    let u = if inside(r, mouse) { 18.0 } else { 0.0 };
-    draw.sprite(WIDGETS, [u, 0.0, 18.0, 18.0], r, None);
-    draw.sprite(
-        ICONS,
-        [icon[0], icon[1], 16.0, 16.0],
-        [r[0] + 1.0, r[1] + 1.0, 16.0, 16.0],
-        None,
-    );
 }
 
 /// `renderWindow`, the buttons and the hovered widget's tooltip.
@@ -770,8 +758,20 @@ fn draw(host: &dyn ClientHost, draw: &mut dyn DrawContext, mouse: [f32; 2], open
     }
 
     // The buttons (`I_FLIP`, `I_CONFIRM`).
-    icon_button(draw, flip_button(x, y), [128.0, 64.0], mouse);
-    icon_button(draw, confirm_button(x, y), [0.0, 16.0], mouse);
+    toggle_button(
+        draw,
+        flip_button(x, y),
+        [128.0, 64.0],
+        false,
+        inside(flip_button(x, y), mouse),
+    );
+    toggle_button(
+        draw,
+        confirm_button(x, y),
+        [0.0, 16.0],
+        false,
+        inside(confirm_button(x, y), mouse),
+    );
 
     // Tooltips: the block it reads, the torches, then the hovered widget's.
     let mut lines: Vec<Text> = Vec::new();

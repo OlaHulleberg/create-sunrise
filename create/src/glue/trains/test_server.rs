@@ -4365,6 +4365,9 @@ impl crate::platform::prelude::ScreensClientHost for TestServer {
 
 /// Create's own keys, all bound to one, and the game's, down with `sprint`.
 impl crate::platform::prelude::ClientInputClientHost for TestServer {
+    fn modifiers(&self) -> crate::platform::ClientModifiers {
+        crate::platform::ClientModifiers::default()
+    }
     fn vanilla_key_mapping(
         &self,
         _: &str,

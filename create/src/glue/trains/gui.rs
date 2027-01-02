@@ -1,7 +1,7 @@
 //! What the trains' screens (the station's, the schedule's) share: their wire encoding, Create's
 //! translated text, its buttons (`IconButton`, `WideIconButton`) and word wrapping.
 
-use crate::platform::{ClientHost, DrawContext, SoundPlay, Text};
+use crate::platform::{ClientHost, DrawContext, Scene, SceneBlock, SceneView, SoundPlay, Text};
 
 pub fn put_i32(out: &mut Vec<u8>, v: i32) {
     out.extend_from_slice(&v.to_le_bytes());
@@ -84,37 +84,68 @@ pub fn click_sound(host: &dyn ClientHost) {
     );
 }
 
-/// `AllGuiTextures.BUTTON*` in `widgets.png`: the button's background for its state.
-fn button_src(active: bool, hovered: bool) -> [f32; 2] {
-    match (active, hovered) {
-        (false, _) => [90.0, 0.0],
-        (true, true) => [18.0, 0.0],
-        (true, false) => [0.0, 0.0],
-    }
+thread_local! {
+    /// The left mouse button is down on a screen (`AllKeys.isMouseButtonDown(0)`).
+    static LEFT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// `IconButton` at `at` (18 px square) with `AllIcons` icon `icon` (its `[x, y]` in
+/// A mouse button went down on the screen, or none is down on it any more.
+pub(crate) fn mouse_button(down: Option<i32>) {
+    LEFT.set(down == Some(0));
+}
+
+/// `AllGuiTextures.BUTTON*` in `widgets.png`: the button's background for its state.
+fn button_src(active: bool, green: bool, hovered: bool) -> [f32; 2] {
+    let u = match (active, hovered) {
+        (false, _) => 90.0,
+        (true, true) if LEFT.get() => 36.0,
+        (true, true) => 18.0,
+        (true, false) if green => 72.0,
+        (true, false) => 0.0,
+    };
+    [u, 0.0]
+}
+
+/// `IconButton` at `r` (18 px square) with `AllIcons` icon `icon` (its `[x, y]` in
 /// `icons.png`).
+pub(crate) fn button(
+    draw: &mut dyn DrawContext,
+    r: [f32; 4],
+    icon: [f32; 2],
+    [active, green]: [bool; 2],
+    hovered: bool,
+) {
+    let b = button_src(active, green, hovered);
+    let at = [r[0], r[1], 18.0, 18.0];
+    draw.sprite("create:gui/widgets", [b[0], b[1], 18.0, 18.0], at, None);
+    draw.sprite(
+        "create:gui/icons",
+        [icon[0], icon[1], 16.0, 16.0],
+        [r[0] + 1.0, r[1] + 1.0, 16.0, 16.0],
+        None,
+    );
+}
+
+/// An `IconButton` that may be off.
 pub fn icon_button(
     draw: &mut dyn DrawContext,
-    at: [f32; 2],
+    [x, y]: [f32; 2],
     icon: [f32; 2],
     active: bool,
     hovered: bool,
 ) {
-    let b = button_src(active, hovered);
-    draw.sprite(
-        "create:gui/widgets",
-        [b[0], b[1], 18.0, 18.0],
-        [at[0], at[1], 18.0, 18.0],
-        None,
-    );
-    draw.sprite(
-        "create:gui/icons",
-        [icon[0], icon[1], 16.0, 16.0],
-        [at[0] + 1.0, at[1] + 1.0, 16.0, 16.0],
-        None,
-    );
+    button(draw, [x, y, 18.0, 18.0], icon, [active, false], hovered);
+}
+
+/// An `IconButton` that shows `green`.
+pub(crate) fn toggle_button(
+    draw: &mut dyn DrawContext,
+    r: [f32; 4],
+    icon: [f32; 2],
+    green: bool,
+    hovered: bool,
+) {
+    button(draw, r, icon, [true, green], hovered);
 }
 
 /// `WideIconButton` at `at` (26 by 18) with icon `src` (`[x, y, w, h]` of `sheet`).
@@ -126,7 +157,7 @@ pub fn wide_button(
     active: bool,
     hovered: bool,
 ) {
-    let b = button_src(active, hovered);
+    let b = button_src(active, false, hovered);
     draw.sprite(
         "create:gui/widgets",
         [b[0], b[1], 18.0, 18.0],
@@ -194,9 +225,30 @@ pub fn millis() -> u128 {
         .unwrap_or(0)
 }
 
-/// Whether a typed character may go in a text box (`StringUtil.isAllowedChatCharacter`).
-pub fn allowed(c: char) -> bool {
-    c != '\u{a7}' && c >= ' ' && c != '\u{7f}'
+/// `ModularGuiLine.box`: the background of a line's input, `width` wide, the first of a line that speaks with
+/// a bubble's tail.
+pub fn data_area(draw: &mut dyn DrawContext, [x, y]: [f32; 2], width: f32, speech: bool) {
+    let mut part = |src: [f32; 4], x: f32, w: f32| {
+        draw.sprite("create:gui/display_link", src, [x, y, w, 18.0], None);
+    };
+    part([3.0, 163.0, 1.0, 18.0], x, width);
+    if speech {
+        part([8.0, 163.0, 5.0, 18.0], x - 3.0, 5.0);
+    } else {
+        part([0.0, 163.0, 2.0, 18.0], x, 2.0);
+    }
+    part([5.0, 163.0, 2.0, 18.0], x + width - 2.0, 2.0);
+}
+
+/// The block beside a screen (`GuiGameElement` at 40 a block, turned -22 and 63 degrees), its corner at `corner`.
+pub fn block_beside(draw: &mut dyn DrawContext, block: SceneBlock, corner: [f32; 2]) {
+    const REACH: f32 = 80.0;
+    let [x, y] = corner;
+    let _ = draw.draw_scene(
+        [x - REACH, y - REACH, x + REACH, y + REACH],
+        &Scene::new(vec![block]),
+        SceneView::new([0.0; 3], 63.0 + 180.0, 22.0, 40.0),
+    );
 }
 
 #[cfg(test)]

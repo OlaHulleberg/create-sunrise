@@ -67,9 +67,8 @@ use crate::glue::subsystem::Placed;
 use crate::platform::{
     AttackEntityEvent, BreakBlockEvent, ClientHost, Compound, Flow, Hand, Host, ItemKey, ItemStack,
     LeftClickBlockEvent, PlayerRef, Registrar, RegistrationContext, ScreenKeyPressedPreEvent,
-    ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent,
-    ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, ScreenView, ServerHost,
-    SubmitCustomGeometryEvent, Tag, Text,
+    ScreenMouseButtonPressedPreEvent, ScreenMouseScrolledPreEvent, ScreenRenderPostEvent,
+    ScreenView, ServerHost, SubmitCustomGeometryEvent, Tag, Text,
 };
 use std::sync::OnceLock;
 
@@ -761,35 +760,10 @@ impl Subsystem for Items {
         let screens: [for<'e> fn(
             &dyn ClientHost,
             &mut ScreenMouseButtonPressedPreEvent<'e>,
-        ) -> Flow; 6] = [
+        ) -> Flow; 3] = [
             symmetry_screen::screen_mouse_pressed,
             worldshaper_screen::screen_mouse_pressed,
-            filter_screen::screen_mouse_pressed,
-            controller_screen::screen_mouse_pressed,
-            blueprint::screen::screen_mouse_pressed,
             wrench_wheel::screen_mouse_pressed,
-        ];
-        screens
-            .iter()
-            .map(|screen| screen(host, event))
-            .find(|flow| *flow != Flow::Continue)
-            .unwrap_or(Flow::Continue)
-    }
-
-    fn screen_mouse_released(
-        &self,
-        host: &dyn ClientHost,
-        event: &mut ScreenMouseButtonReleasedPreEvent<'_>,
-    ) -> Flow {
-        let screens: [for<'e> fn(
-            &dyn ClientHost,
-            &mut ScreenMouseButtonReleasedPreEvent<'e>,
-        ) -> Flow; 5] = [
-            symmetry_screen::screen_mouse_released,
-            worldshaper_screen::screen_mouse_released,
-            filter_screen::screen_mouse_released,
-            controller_screen::screen_mouse_released,
-            blueprint::screen::screen_mouse_released,
         ];
         screens
             .iter()

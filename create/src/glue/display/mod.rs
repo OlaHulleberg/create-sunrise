@@ -328,6 +328,11 @@ impl Subsystem for Display {
         clipboard::screen_mouse_released(host, event)
     }
 
+    fn text_boxes(&self, each: &mut dyn FnMut(&mut super::text_box::TextBox)) {
+        link_screen::text_boxes(each);
+        contact_screen::text_boxes(each);
+    }
+
     fn screen_mouse_scrolled(
         &self,
         host: &dyn ClientHost,

@@ -678,6 +678,11 @@ impl Subsystem for Trains {
         super::schedule_screen::screen_mouse_pressed(host, event)
     }
 
+    fn text_boxes(&self, each: &mut dyn FnMut(&mut super::super::text_box::TextBox)) {
+        super::station_screen::text_boxes(each);
+        super::schedule_screen::text_boxes(each);
+    }
+
     fn screen_mouse_scrolled(
         &self,
         host: &dyn ClientHost,

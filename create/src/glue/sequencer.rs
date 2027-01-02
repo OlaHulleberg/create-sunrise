@@ -15,6 +15,7 @@ use super::server::ServerLevel;
 use super::states;
 use super::world::{level_index, with_world};
 use crate::glue::names::Named as _;
+use crate::glue::trains::gui::toggle_button;
 use crate::platform::text::TextStyle;
 use crate::platform::{
     BlockEntityRef, ClientHost, Compound, DrawContext, Flow, Host, HostSide, InteractionResult,
@@ -36,8 +37,6 @@ const MOD: &str = "create";
 const INSTRUCTIONS: &str = "Instructions";
 
 const TEXTURE: &str = "create:gui/sequencer";
-const WIDGETS: &str = "create:gui/widgets";
-const ICONS: &str = "create:gui/icons";
 /// `AllGuiTextures.SEQUENCER`'s size, and the window's offset (`setWindowOffset(-20, 0)`).
 const SIZE: [f32; 2] = [173.0, 161.0];
 const OFFSET_X: i32 = -20;
@@ -426,6 +425,7 @@ pub fn screen_render_post(host: &dyn ClientHost, event: &mut ScreenRenderPostEve
     OPEN.with_borrow_mut(|o| {
         if let Some(open) = o {
             open.size = event.draw.size();
+            crate::glue::items::gadget_gui::dim(host, event.draw);
             draw(host, event.draw, event.screen.mouse, open);
         }
     });
@@ -456,12 +456,7 @@ fn draw(host: &dyn ClientHost, draw: &mut dyn DrawContext, mouse: [f32; 2], open
         };
         let y_offset = ROW * row as f32;
         let label = |draw: &mut dyn DrawContext, dx: f32, text: &str| {
-            draw.text(
-                text,
-                [x + dx, y + 26.0 + y_offset - 1.0],
-                0xFFFF_FFEE,
-                false,
-            );
+            draw.text(text, [x + dx, y + 26.0 + y_offset - 1.0], 0xFFFF_FFEE, true);
         };
         let name = tr(
             host,
@@ -483,14 +478,7 @@ fn draw(host: &dyn ClientHost, draw: &mut dyn DrawContext, mouse: [f32; 2], open
     draw.text(&title, [tx, y + 4.0], 0xFF59_2424, false);
     // The confirm button (`IconButton`, `I_CONFIRM`).
     let c = confirm(x, y);
-    let u = if inside(c, mouse) { 18.0 } else { 0.0 };
-    draw.sprite(WIDGETS, [u, 0.0, 18.0, 18.0], c, None);
-    draw.sprite(
-        ICONS,
-        [0.0, 16.0, 16.0, 16.0],
-        [c[0] + 1.0, c[1] + 1.0, 16.0, 16.0],
-        None,
-    );
+    toggle_button(draw, c, [0.0, 16.0], false, inside(c, mouse));
     // `renderAdditional`: the block's item, five times its size, right of the window.
     if let Some(key) = crate::platform::Identifier::parse("create:sequenced_gearshift")
         .ok()
