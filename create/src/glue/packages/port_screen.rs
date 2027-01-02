@@ -89,25 +89,9 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
     let Some((pos, filter, accepts)) = read_settings(data) else {
         return;
     };
-    // `BlockEntityConfigurationPacket.handle`: not a spectator or an adventure player.
-    if matches!(
-        player.game_mode(&*host),
-        Some(crate::platform::GameMode::Spectator | crate::platform::GameMode::Adventure)
-    ) {
-        return;
-    }
-    let Some(dimension) = player.dimension(&*host).map(|d| d.to_string()) else {
+    let Some(dimension) = crate::glue::net::configurable(&*host, player, pos, 20.0) else {
         return;
     };
-    let Some(at) = player.entity().position(&*host) else {
-        return;
-    };
-    let d2: f64 = (0..3)
-        .map(|i| (at[i] - f64::from(pos[i]) - 0.5).powi(2))
-        .sum();
-    if d2 > 20.0 * 20.0 {
-        return;
-    }
     let Some(lv) = ServerLevel::new(host, &dimension) else {
         return;
     };

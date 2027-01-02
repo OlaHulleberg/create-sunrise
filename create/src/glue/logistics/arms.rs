@@ -329,17 +329,10 @@ impl Subsystem for Arms {
         if channel != super::client::EJECTOR_TRIGGER {
             return false;
         }
-        let (Some([x, y, z]), Some(at)) =
-            (ejector_trigger_pos(data), player.entity().position(&*host))
-        else {
+        let Some([x, y, z]) = ejector_trigger_pos(data) else {
             return true;
         };
-        let d2 = (at[0] - f64::from(x) - 0.5).powi(2)
-            + (at[1] - f64::from(y) - 1.0).powi(2)
-            + (at[2] - f64::from(z) - 0.5).powi(2);
-        let dimension = player.dimension(&*host).map(|d| d.to_string());
-        if let Some(dimension) = dimension
-            && d2 < 4.0
+        if let Some(dimension) = crate::glue::net::configurable(&*host, player, [x, y, z], 20.0)
             && let Some(mut lv) = ServerLevel::new(host, &dimension)
         {
             trigger_ejector(&mut lv, [x, y, z]);

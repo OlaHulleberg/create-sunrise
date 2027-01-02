@@ -2549,9 +2549,19 @@ impl ItemPart for StockItem {
         event: &mut crate::platform::UseItemEvent<'_>,
     ) -> Option<InteractionResult> {
         tuned(event.stack)?;
-        if let crate::platform::HostSide::Server(host) = host
-            && let Some(player) = crate::glue::player_of(&*host, event.player)
-        {
+        let host = match host {
+            crate::platform::HostSide::Client(host) => {
+                let at = host.player(event.player)?.entity().position(&*host)?;
+                let at = at.map(|v| v.floor() + 0.5);
+                let id = "minecraft:entity.item_frame.remove_item";
+                let sound =
+                    crate::platform::SoundPlay::at(id, crate::platform::SoundSource::Blocks, at);
+                host.play_local_sound(&sound.with_volume(0.75), 0);
+                return Some(InteractionResult::Success);
+            }
+            crate::platform::HostSide::Server(host) => host,
+        };
+        if let Some(player) = crate::glue::player_of(&*host, event.player) {
             let mut stack = event.stack.clone();
             super::items::set_custom(&mut stack, &[(FREQ, None)]);
             stack.remove(&Glint);

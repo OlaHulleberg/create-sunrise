@@ -701,7 +701,6 @@ impl Railway {
             if !self.trains[i].train.bound || self.trains[i].train.crashed {
                 continue;
             }
-            self.trains[i].idle = self.trains[i].idle.saturating_add(1);
             let Some(schedule) = self.trains[i].schedule.take() else {
                 continue;
             };
@@ -725,6 +724,8 @@ impl Railway {
                     .tick_with(&schedule, t.train.nav.is_some(), inputs, &probes, known)
             };
             t.probes = probes;
+            // `tickIdleCargoTracker`, once the conditions have looked.
+            t.idle = t.idle.saturating_add(1);
             // Whoever holds the throttle drives, also with the schedule resumed by somebody else: it
             // looks for its way once they let go. (Create's sets off each tick and pulls against them.)
             let order = match order {

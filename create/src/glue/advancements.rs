@@ -63,8 +63,6 @@ thread_local! {
     static LATER: RefCell<Vec<(usize, [i32; 3], &'static str)>> = const { RefCell::new(Vec::new()) };
     /// Awards for players heard of where no host was at hand: (player, advancement).
     static PLAYER_LATER: RefCell<Vec<(u128, &'static str)>> = const { RefCell::new(Vec::new()) };
-    /// The section each train's front was in at the last tick, by level and train.
-    static LEAD_SECTIONS: RefCell<HashMap<(usize, u32), usize>> = RefCell::new(HashMap::new());
 }
 
 /// A block's owner, and what its awards count toward (kept only while it has one, as Create
@@ -766,34 +764,22 @@ pub(crate) fn train_assembled(
     }
 }
 
-/// `Train.tick`'s signal passing: a train driven by hand (no schedule, or one paused) whose
-/// front enters a section held by another train gives its drivers `RED_SIGNAL`.
+/// `Train.frontSignalListener`: a train driven by hand (no schedule, or one paused) whose front
+/// passed a signal into a section held by another train gives its drivers `RED_SIGNAL`.
 fn red_signals(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     let entered: Vec<u32> = super::world::with_world(|w| {
-        let r = &w.railway;
+        let r = &mut w.railway;
+        if r.trains.iter().all(|t| !t.train.ran_red) {
+            return Vec::new();
+        }
+        let here: Vec<u32> = r.homed_in(dim).map(|t| t.id).collect();
         let mut out = Vec::new();
-        LEAD_SECTIONS.with_borrow_mut(|leads| {
-            leads.retain(|(d, id), _| *d != dim || r.trains.iter().any(|t| t.id == *id));
-            if r.net.signals.is_empty() {
-                return;
+        for t in r.trains.iter_mut().filter(|t| here.contains(&t.id)) {
+            if std::mem::take(&mut t.train.ran_red) && t.paused() {
+                out.push(t.id);
             }
-            for t in r
-                .homed_in(dim)
-                .filter(|t| t.train.bound && !t.train.points.is_empty())
-            {
-                let lead = t.train.leading(&r.net.graph, t.train.speed >= 0.0);
-                let section = r.net.section(lead.edge, lead.position);
-                let was = leads.insert((dim, t.id), section);
-                let by_hand = t.schedule.is_none() || t.runtime.paused;
-                if was.is_some_and(|s| s != section)
-                    && by_hand
-                    && r.occupancy.occupied_unless(section, t.id)
-                {
-                    out.push(t.id);
-                }
-            }
-        });
+        }
         out
     })
     .unwrap_or_default();
@@ -842,7 +828,6 @@ impl Subsystem for Owners {
         PLAYER_LATER.with_borrow_mut(Vec::clear);
         PUMP_SPEEDS.with_borrow_mut(HashMap::clear);
         BOILER_WHISTLES.with_borrow_mut(HashMap::clear);
-        LEAD_SECTIONS.with_borrow_mut(HashMap::clear);
     }
 
     /// `AdvancementBehaviour.setPlacedBy`: a player places a block (taken when it is written).

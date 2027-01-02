@@ -444,6 +444,15 @@ fn use_track(
             return true;
         }
         mark_selection(lv, player, Hand::Main, Some(End::select(pos, shape, look)));
+        let _ = lv.level.play_sound(
+            &mut *lv.host,
+            "minecraft:entity.item_frame.add_item",
+            pos.map(|v| f64::from(v) + 0.5),
+            crate::platform::SoundSource::Blocks,
+            0.75,
+            1.0,
+            None,
+        );
         return true;
     };
     if entity.is_shift_key_down(&*lv.host) == Some(true) {
@@ -485,8 +494,24 @@ fn use_track(
     if let Ok(Some(m)) | Err(Some(m)) = laid {
         say(lv, player, &format!("track.{}", m.key()), None);
     }
-    if laid.is_ok() {
-        mark_selection(lv, player, Hand::Main, None);
+    if laid.is_err() {
+        if let Some(at) = entity.position(&*lv.host) {
+            deny_sound(lv, at.map(|v| v.floor() as i32), 1.0);
+        }
+        return true;
+    }
+    mark_selection(lv, player, Hand::Main, None);
+    let sound = HostBlockStates::block_states(&*lv.host).sound(state2);
+    if let Some(s) = sound {
+        lv.level.play_sound(
+            &mut *lv.host,
+            s.place.as_str(),
+            pos2.map(|v| f64::from(v) + 0.5),
+            crate::platform::SoundSource::Blocks,
+            (s.volume + 1.0) / 2.0,
+            s.pitch * 0.8,
+            None,
+        );
     }
     true
 }
@@ -989,6 +1014,9 @@ fn pay_item(
 /// its watchdog stops the server (`API_GAPS.md`). The curves past it drop whole stacks.
 const MOST_LOOSE: u32 = 1024;
 
+/// The most curves taken up with their tracks in one tick that show their particles.
+const MOST_SHOWN: usize = 64;
+
 /// `BezierConnection.spawnItems` for curves taken up with their track: a track at every other
 /// sleeper segment but the last, and two metal girders beside it on a girder curve.
 pub(super) fn drop_curves(lv: &mut ServerLevel<'_>) -> bool {
@@ -1003,6 +1031,9 @@ pub(super) fn drop_curves(lv: &mut ServerLevel<'_>) -> bool {
     })
     .unwrap_or_default();
     let any = !dropped.is_empty();
+    for s in dropped.iter().chain(&taken).take(MOST_SHOWN) {
+        send_destroy_particles(lv, s);
+    }
     for s in taken {
         take_up_both_ends(lv, &s);
     }
@@ -1042,6 +1073,7 @@ pub(crate) fn give_curves_of(
     for s in gone {
         take_up_both_ends(lv, &s);
         give_curve_items(lv, player, &s);
+        send_destroy_particles(lv, &s);
     }
 }
 
@@ -1976,7 +2008,7 @@ fn click_sound(lv: &mut ServerLevel<'_>, pos: [i32; 3], pitch: f32) {
     crate::glue::processing::play_entry(&mut *lv.host, lv.level, at, source, entry, 1.0, pitch);
 }
 
-fn deny_sound(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
+fn deny_sound(lv: &mut ServerLevel<'_>, pos: [i32; 3], volume: f32) {
     let at = pos.map(|v| f64::from(v) + 0.5);
     let source = crate::platform::SoundSource::Players;
     crate::glue::processing::play_entry(
@@ -1985,7 +2017,7 @@ fn deny_sound(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         at,
         source,
         &create_engine::sound::DENY,
-        0.5,
+        volume,
         1.0,
     );
 }
@@ -2080,7 +2112,7 @@ fn use_targeting(
         match check_pick(lv, kind, Target::pick(pos, shape, look)) {
             Err(key) => {
                 say_target(lv, player, key, Some("red"));
-                deny_sound(lv, pos);
+                deny_sound(lv, pos, 0.5);
                 return Some(InteractionResult::Fail);
             }
             Ok(target) => {
@@ -2204,7 +2236,7 @@ pub fn curve_pick_message(
     match check_pick(&lv, kind, Some(target)) {
         Err(key) => {
             say_target(&mut lv, player, key, Some("red"));
-            deny_sound(&mut lv, pos);
+            deny_sound(&mut lv, pos, 0.5);
         }
         Ok(target) => {
             set_stack_pick(&mut lv, player, Hand::Main, stack, Some(target));
@@ -2415,7 +2447,8 @@ pub fn curve_destroy_message(
     );
 }
 
-/// `spawnDestroyParticles`: the points, to the players within 32 blocks of the curve's start.
+/// `spawnDestroyParticles`: the points, to the players within 32 blocks of the curve's start, and
+/// an end still standing, which shows the track's look.
 fn send_destroy_particles(lv: &mut ServerLevel<'_>, s: &Saved) {
     let (track, girders) =
         create_engine::track_target::destroy_particle_points(&s.curve(), s.girder);
@@ -2434,7 +2467,10 @@ fn send_destroy_particles(lv: &mut ServerLevel<'_>, s: &Saved) {
     }
     let flat = |v: &[[f64; 3]]| v.iter().flatten().copied().collect::<Vec<f64>>();
     let mut w = crate::platform::wire::Writer::new();
-    w.put(&s.from);
+    let stands = |p: &[i32; 3]| {
+        (lv.block_state(*p)).is_some_and(|state| shape_of(&*lv.host, state).is_some())
+    };
+    w.put(&[s.from, s.to].into_iter().find(stands).unwrap_or(s.from));
     w.put(&flat(&track));
     w.put(&flat(&girders));
     crate::glue::net::send_to_players(lv.host, &near, CURVE_PARTICLES, &w.into_bytes());
@@ -3737,6 +3773,108 @@ mod tests {
         let asked = super::join(&*lv.host, lv.level, from, &second, 32).unwrap();
         assert_eq!(super::lay_track(&mut lv, from, &second), Ok(None));
         (asked.tracks, 64 - s.carried(PLAYER)[0].1)
+    }
+
+    /// `getBlockPathType` and `isPathfindable` (`create_engine::mob_paths`).
+    #[test]
+    fn mobs_keep_off_tracks_and_look_for_no_way_through_a_basin() {
+        run(
+            "glue::trains::tracks::tests::mobs_keep_off_tracks_and_look_for_no_way_through_a_basin",
+            TRACKS,
+            &[],
+            |_| {
+                let parts = crate::glue::trains::test_server::block_parts();
+                let has = |part: &str, block: &str| {
+                    let end = format!("to block {block}");
+                    (parts.iter()).any(|p| p.contains(part) && p.ends_with(&end))
+                };
+                for block in ["create:track", "create:belt", "create:red_seat"] {
+                    assert!(has("MobsWay", block), "{block}");
+                }
+                assert!(has("NoWayThrough", "create:basin"));
+                assert!(!has("NoWayThrough", "create:andesite_casing"));
+            },
+        );
+    }
+
+    /// `TrackBlockItem.useOn`'s sounds: the first track picked, a join refused, the track laid.
+    #[test]
+    fn a_track_picked_refused_and_laid_is_heard() {
+        run(
+            "glue::trains::tracks::tests::a_track_picked_refused_and_laid_is_heard",
+            TRACKS,
+            &[TRACK],
+            |s| {
+                let (first, second) = ([10, 64, 0], [16, 64, 0]);
+                place(s, first, &track("xo", false));
+                place(s, second, &track("xo", false));
+                place(s, [12, 64, 0], &track("zo", false));
+                let player = s.player(PLAYER).unwrap();
+                let stack = s.stack(TRACK, 64);
+                s.act(PLAYER, Some(&stack));
+                let click = |s: &mut TestServer, pos: [i32; 3]| {
+                    let hand = crate::platform::Hand::Main;
+                    let stack = crate::glue::items::held(&*s, player, hand).unwrap();
+                    s.sounds.clear();
+                    s.sounds_volume.clear();
+                    let up = [0, 1, 0];
+                    assert!(super::use_track(&mut s.level(), player, pos, up, &stack));
+                    let heard = s.sounds.iter().map(|n| format!("{n:?}"));
+                    (heard.collect::<Vec<_>>(), s.sounds_volume.clone())
+                };
+                let (heard, volume) = click(s, first);
+                assert!(heard[0].contains("item_frame.add_item"), "{heard:?}");
+                assert_eq!((heard.len(), volume[0]), (1, (0.75, 1.0)));
+                let (heard, volume) = click(s, [12, 64, 0]);
+                assert!(heard[0].contains("create:deny"), "{heard:?}");
+                assert_eq!(volume[0].0, 1.0, "{volume:?}");
+                let event = |n: &str| {
+                    crate::platform::SoundEventKey::parse(&format!("minecraft:block.metal.{n}"))
+                        .unwrap()
+                };
+                s.block_sound = Some(crate::platform::BlockSoundType {
+                    identity: crate::platform::BlockSoundTypeIdentity::Other,
+                    volume: 1.0,
+                    pitch: 1.0,
+                    break_sound: event("break"),
+                    step: event("step"),
+                    place: event("place"),
+                    hit: event("hit"),
+                    fall: event("fall"),
+                });
+                let (heard, volume) = click(s, second);
+                assert_eq!(heard.len(), 1, "{heard:?}");
+                assert!(heard[0].contains("place"), "{heard:?}");
+                assert_eq!(volume[0], (1.0, 0.8));
+            },
+        );
+    }
+
+    /// `TrackBlockEntity.removeInboundConnections`: a curve goes with its track as it does broken
+    /// by hand, its particles along it.
+    #[test]
+    fn a_curve_shows_its_particles_as_its_track_is_taken_up() {
+        run(
+            "glue::trains::tracks::tests::a_curve_shows_its_particles_as_its_track_is_taken_up",
+            TRACKS,
+            &[TRACK],
+            |s| {
+                let (from, to) = ([10, 64, 0], [38, 64, 5]);
+                place(s, from, &track("xo", false));
+                place(s, to, &track("xo", false));
+                let east = [1.0, 0.0, 0.0];
+                lay(s, (from, TrackShape::Xo), (to, &track("xo", false)), east);
+                let end = with_world(|w| w.dims[0].track_curves.at.keys().next().copied());
+                let end = end.flatten().unwrap();
+                s.sent.clear();
+                s.online = vec![PLAYER];
+                s.standing = vec![(PLAYER, [24.0, 65.0, 2.0])];
+                with_world(|w| w.dims[0].track_curves.remove_at(end));
+                super::drop_curves(&mut s.level());
+                let sent = s.sent.iter().filter(|m| m.1 == super::CURVE_PARTICLES);
+                assert_eq!(sent.count(), 1);
+            },
+        );
     }
 
     fn shape_at(s: &TestServer, pos: [i32; 3]) -> Option<TrackShape> {

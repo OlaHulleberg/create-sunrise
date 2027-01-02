@@ -398,7 +398,6 @@ impl crate::platform::ItemPart for TankItem {
 /// The tank layers asked for in this level: each free place takes a tank (`super.place` with
 /// the tank sound silenced), the player's stack one each outside creative.
 pub(super) fn tick_layers(lv: &mut super::ServerLevel<'_>) {
-    use super::super::items;
     let dim = lv.dim;
     let layers: Vec<Layer> = LAYERS.with_borrow_mut(|l| {
         if l.is_empty() {
@@ -412,26 +411,8 @@ pub(super) fn tick_layers(lv: &mut super::ServerLevel<'_>) {
         let Some(state) = super::state_with(lv, "create:fluid_tank", &[]) else {
             continue;
         };
-        let creative = items::creative(&*lv.host, player);
-        for p in free {
-            if !super::replaceable(lv, p) {
-                continue;
-            }
-            if !creative {
-                let has = items::held(&*lv.host, player, hand).is_some_and(|s| {
-                    super::machines::item_name(&*lv.host, &s) == "create:fluid_tank"
-                });
-                if !has {
-                    break;
-                }
-            }
-            if !lv.set_state(p, state, super::all()) {
-                continue;
-            }
-            if !items::use_one(lv.host, player, hand) {
-                break;
-            }
-        }
+        let by = (player, hand);
+        crate::glue::logistics::placement::fill_layer(lv, by, "create:fluid_tank", state, free);
     }
 }
 

@@ -585,6 +585,21 @@ fn read_data(jar: &mut zip::ZipArchive<fs::File>) -> Result<BTreeMap<String, Vec
         .collect()
 }
 
+/// The one file of Create 6.0.11's data that asks for something else than the jar's (6.0.10): a
+/// mechanical crafter is made of any crafting table (`PLAYER_WORKSTATIONS_CRAFTING_TABLES`).
+fn as_in_6_0_11(data: &mut BTreeMap<String, Vec<u8>>) -> Result<(), String> {
+    const CRAFTER: &str = "data/create/recipe/crafting/kinetics/mechanical_crafter.json";
+    let bytes = data.get_mut(CRAFTER).ok_or(CRAFTER)?;
+    let mut doc: Value = serde_json::from_slice(bytes).map_err(|e| format!("{CRAFTER}: {e}"))?;
+    let table = &mut doc["key"]["R"];
+    if *table != json!({ "item": "minecraft:crafting_table" }) {
+        return Err(format!("{CRAFTER}: no crafting table in its key"));
+    }
+    *table = json!({ "tag": "c:player_workstations/crafting_tables" });
+    *bytes = crate::pretty(&doc);
+    Ok(())
+}
+
 /// The files under `dir`, by their paths from `root`.
 fn walk(root: &Path, dir: &Path, out: &mut BTreeMap<String, Vec<u8>>) -> Result<(), String> {
     for e in fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))? {
@@ -716,7 +731,7 @@ pub fn generate(
     }
     let tree = generated_tree(tree_path)?;
     let mut jar = open_jar(jar_path)?;
-    let data = read_data(&mut jar)?;
+    let mut data = read_data(&mut jar)?;
     for (path, bytes) in &data {
         if tree.get(path) != Some(&git_blob(bytes)) {
             return Err(format!(
@@ -724,6 +739,7 @@ pub fn generate(
             ));
         }
     }
+    as_in_6_0_11(&mut data)?;
     let mut output = data_overlays(&data)?;
     let data_count = output.len();
 
@@ -977,6 +993,23 @@ mod tests {
         // An item-only tag has no block members.
         assert!(get("ingots/iron").is_none());
         assert!(c_tag_files(&files, false).is_empty());
+    }
+
+    #[test]
+    fn a_mechanical_crafter_takes_any_crafting_table() {
+        let path = "data/create/recipe/crafting/kinetics/mechanical_crafter.json";
+        let recipe = br#"{"type": "minecraft:crafting_shaped", "pattern": ["R"],
+            "key": {"R": {"item": "minecraft:crafting_table"}},
+            "result": {"id": "create:mechanical_crafter", "count": 3}}"#;
+        let mut files = BTreeMap::from([(path.to_owned(), recipe.to_vec())]);
+        as_in_6_0_11(&mut files).unwrap();
+        let out = data_overlays(&files).unwrap();
+        let doc = |p: &str| serde_json::from_slice::<Value>(&out[p]).unwrap();
+        let tag = "c:player_workstations/crafting_tables";
+        assert_eq!(doc(path)["key"]["R"], format!("#{tag}"));
+        let members = doc("data/c/tags/item/player_workstations/crafting_tables.json");
+        assert_eq!(members["values"], json!(["minecraft:crafting_table"]));
+        assert!(as_in_6_0_11(&mut files).is_err());
     }
 
     #[test]

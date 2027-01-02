@@ -11,9 +11,9 @@
 
 use super::subsystem::Subsystem;
 use crate::platform::{
-    ClientHost, HandlerThread, IPayloadContext, IPayloadHandler, PayloadBytes, PayloadDirection,
-    PayloadHandleError, PayloadId, PayloadSendError, PayloadWork, PlayerRef, Registrar, ServerHost,
-    Text,
+    ClientHost, HandlerThread, Host, IPayloadContext, IPayloadHandler, PayloadBytes,
+    PayloadDirection, PayloadHandleError, PayloadId, PayloadSendError, PayloadWork, PlayerRef,
+    Registrar, ServerHost, Text,
     wire::{Reader, Writer},
 };
 use std::cell::RefCell;
@@ -433,17 +433,36 @@ pub fn configurable(
     if player.is_spectator(host) != Some(false) || player.may_build(host) != Some(true) {
         return None;
     }
+    reaches(host, player, pos, max_range)
+}
+
+/// The player's level, when the block at `pos` is loaded there and its box within the player's
+/// block reach and `max_range` more of its eyes (`canInteractWithBlock`).
+pub fn reaches(
+    host: &dyn ServerHost,
+    player: PlayerRef,
+    pos: [i32; 3],
+    max_range: f64,
+) -> Option<String> {
     let dimension = player.dimension(host)?.to_string();
     if !host.level(&dimension)?.is_loaded(host, pos) {
         return None;
     }
+    within_reach(host, player, pos, max_range).then_some(dimension)
+}
+
+/// `Player.canInteractWithBlock`: the block's box within the player's block reach and `max_range`
+/// more of its eyes.
+pub fn within_reach(host: &dyn Host, player: PlayerRef, pos: [i32; 3], max_range: f64) -> bool {
     let entity = player.entity();
     let range = host
         .living(entity)
         .and_then(|l| l.attribute_value(host, "minecraft:block_interaction_range"))
         .unwrap_or(4.5)
         + max_range;
-    let eye = entity.eye_position(host)?;
+    let Some(eye) = entity.eye_position(host) else {
+        return false;
+    };
     let d: f64 = (0..3)
         .map(|i| {
             let lo = f64::from(pos[i]);
@@ -451,7 +470,7 @@ pub fn configurable(
             (eye[i] - c).powi(2)
         })
         .sum();
-    (d < range * range).then_some(dimension)
+    d < range * range
 }
 
 #[cfg(test)]
@@ -714,5 +733,35 @@ mod tests {
         send_to_player(&mut host, players[0], "create:b", &whole);
         flush(&mut host);
         assert!(host.delivered == [(1, "create:b".to_owned(), whole)]);
+    }
+
+    /// `BlockEntityConfigurationPacket.handle` refuses an adventure player; a question is anyone's.
+    #[test]
+    fn a_settings_message_counts_by_mode_and_reach() {
+        use crate::platform::GameMode;
+        crate::glue::deployer_clicks::run(
+            "glue::net::tests::a_settings_message_counts_by_mode_and_reach",
+            &[],
+            &[],
+            |s| {
+                const PLAYER: u128 = crate::glue::deployer_clicks::PLAYER;
+                s.act(PLAYER, None);
+                let player = s.player(PLAYER).unwrap();
+                for (mode, may) in [
+                    (GameMode::Survival, true),
+                    (GameMode::Creative, true),
+                    (GameMode::Adventure, false),
+                    (GameMode::Spectator, false),
+                ] {
+                    s.set_game_mode(PLAYER, mode);
+                    if mode == GameMode::Spectator {
+                        s.spectators = vec![player.entity()];
+                    }
+                    assert_eq!(configurable(s, player, [20, 0, 0], 20.0).is_some(), may);
+                    assert!(reaches(s, player, [20, 0, 0], 20.0).is_some(), "{mode:?}");
+                    assert!(reaches(s, player, [30, 0, 0], 20.0).is_none(), "{mode:?}");
+                }
+            },
+        );
     }
 }

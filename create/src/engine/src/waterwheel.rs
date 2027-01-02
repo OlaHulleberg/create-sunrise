@@ -193,9 +193,9 @@ pub fn generated_speed(score: i32, size: i32) -> f32 {
 
 /// The woods a wheel can be made of (`create:water_wheel_planks`: `#minecraft:planks`), sorted;
 /// each has a partial of its own for each wheel model (`part_<wheel>_<wood>`).
-pub const WOODS: [&str; 12] = [
+pub const WOODS: [&str; 13] = [
     "acacia", "bamboo", "birch", "cherry", "crimson", "dark_oak", "jungle", "mangrove", "oak",
-    "pale_oak", "spruce", "warped",
+    "pale_oak", "poplar", "spruce", "warped",
 ];
 
 /// A new wheel's material (`material = Blocks.SPRUCE_PLANKS.defaultBlockState()`).
@@ -240,6 +240,7 @@ mod tests {
     #[test]
     fn wheels_take_vanilla_planks_only() {
         assert_eq!(wood_of_planks("minecraft:oak_planks"), Some("oak"));
+        assert_eq!(wood_of_planks("minecraft:poplar_planks"), Some("poplar"));
         assert_eq!(
             wood_of_planks("minecraft:pale_oak_planks"),
             Some("pale_oak")

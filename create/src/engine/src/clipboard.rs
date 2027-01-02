@@ -626,6 +626,25 @@ impl Editor {
         })
     }
 
+    /// `ClipboardScreen.send` while it is open: the pages as they stand.
+    pub fn current(&self) -> Content {
+        Content {
+            kind: Kind::Written,
+            pages: self.pages.clone(),
+            ..self.content.clone()
+        }
+    }
+
+    /// `reopenWith` while it is open: another player's pages, on the page shown here.
+    pub fn reopen(&mut self, content: Content) {
+        let previously_opened_page = self.page as i32;
+        *self = Editor::open(Content {
+            previously_opened_page,
+            ..content.clone()
+        });
+        self.content = content;
+    }
+
     /// The edited entry's text without an address's `#` and leading blanks, and how many
     /// characters that took off (`rebuildDisplayCache`).
     pub fn display_text(&self) -> (Vec<char>, usize) {
@@ -837,16 +856,34 @@ fn read_target(r: &mut Reader<'_>) -> Option<(u8, Option<[i32; 3]>)> {
     Some((slot, pos))
 }
 
+/// What another player wrote on the placed clipboard a message is for (`lastEdit`), for the
+/// screen open on it.
+const WRITTEN_BY_ANOTHER: u8 = 2;
+
 impl Open {
     pub fn encode(&self) -> Vec<u8> {
-        let mut out = vec![0];
+        self.encode_as(0)
+    }
+    /// As another player's writing.
+    pub fn encode_written(&self) -> Vec<u8> {
+        self.encode_as(WRITTEN_BY_ANOTHER)
+    }
+    fn encode_as(&self, kind: u8) -> Vec<u8> {
+        let mut out = vec![kind];
         put_target(&mut out, self.slot, self.pos);
         self.content.encode(&mut out);
         out
     }
     pub fn decode(data: &[u8]) -> Option<Open> {
+        Open::decode_as(0, data)
+    }
+    /// Another player's writing, none for any other message.
+    pub fn decode_written(data: &[u8]) -> Option<Open> {
+        Open::decode_as(WRITTEN_BY_ANOTHER, data)
+    }
+    fn decode_as(kind: u8, data: &[u8]) -> Option<Open> {
         let mut r = Reader(data);
-        (r.u8()? == 0).then_some(())?;
+        (r.u8()? == kind).then_some(())?;
         let (slot, pos) = read_target(&mut r)?;
         let content = Content::decode_from(&mut r)?;
         Some(Open { slot, pos, content })
@@ -889,6 +926,37 @@ mod tests {
 
     fn typed(e: &mut Editor, s: &str) {
         e.insert(s, &six);
+    }
+
+    /// `reopenWith`: the page shown stays, and what was typed gives way to the other's pages.
+    #[test]
+    fn another_player_s_pages_show_on_the_page_open() {
+        let page = |t: &str| {
+            vec![Entry {
+                text: t.into(),
+                ..Entry::default()
+            }]
+        };
+        let pages = |a: &str, b: &str| Content {
+            kind: Kind::Written,
+            pages: vec![page(a), page(b)],
+            ..Content::default()
+        };
+        let mut e = Editor::open(pages("one", "two"));
+        e.change_page(true);
+        e.click_entry(Some((0, false)), &six);
+        typed(&mut e, "!");
+        assert_eq!(e.current(), pages("one", "two!"));
+        let open = Open {
+            slot: 0,
+            pos: Some([1, 2, 3]),
+            content: pages("one", "deux"),
+        };
+        let sent = open.encode_written();
+        assert_eq!(Open::decode(&sent), None);
+        e.reopen(Open::decode_written(&sent).unwrap().content);
+        assert_eq!((e.page, e.editing), (1, None));
+        assert_eq!(e.entries()[0].text, "deux");
     }
 
     #[test]

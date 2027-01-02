@@ -147,9 +147,9 @@ impl BlockPart for Placement {
             return Some(Some(set(default, "axis", axis_name(axis))));
         }
         if create_engine::dye::is_nixie_tube(block) {
-            // NixieTubeBlock.getStateForPlacement: its face from the clicked face, its facing
-            // from the player.
-            let (face, facing) = create_engine::place::nixie(ctx);
+            // NixieTubeBlock.getStateForPlacement: its face from the clicked face (in a
+            // block it replaces, from the look), its facing from the player.
+            let (face, facing) = create_engine::place::nixie(ctx, c.replace_clicked);
             let s = set(default, "double_face", face.name());
             return Some(Some(set(
                 s,
@@ -630,7 +630,6 @@ impl crate::platform::ItemPart for VaultItem {
 /// The vault layers asked for in this level: each free place takes a vault of the layer's
 /// axis, the player's stack one each outside creative.
 pub fn tick_vault_layers(lv: &mut super::super::server::ServerLevel<'_>) {
-    use super::super::items as player_items;
     let dim = lv.dim;
     let layers: Vec<Layer> = LAYERS.with_borrow_mut(|l| {
         if l.is_empty() {
@@ -655,30 +654,54 @@ pub fn tick_vault_layers(lv: &mut super::super::server::ServerLevel<'_>) {
         ) else {
             continue;
         };
-        let creative = player_items::creative(&*lv.host, player);
-        for p in free {
-            let replaceable = lv
-                .block_state(p)
-                .and_then(|s| {
-                    crate::platform::HostBlockStates::block_states(&*lv.host).replaceable(s)
-                })
-                .unwrap_or(false);
-            if !replaceable {
-                continue;
-            }
-            if !creative {
-                let has = player_items::held(&*lv.host, player, hand)
-                    .is_some_and(|s| s.item().name(&*lv.host) == "create:item_vault");
-                if !has {
-                    break;
-                }
-            }
-            if !lv.set_state(p, state, super::super::server::update_all()) {
-                continue;
-            }
-            if !player_items::use_one(lv.host, player, hand) {
-                break;
-            }
+        fill_layer(lv, (player, hand), "create:item_vault", state, free);
+    }
+}
+
+/// `super.place` at each of `free` a block of `item` still goes to, one each from the player's
+/// `hand` outside creative, with the sound of a silenced vault or tank (`SILENCED_METAL`).
+pub(in crate::glue) fn fill_layer(
+    lv: &mut super::super::server::ServerLevel<'_>,
+    (player, hand): (crate::platform::PlayerRef, crate::platform::Hand),
+    item: &str,
+    state: BlockState,
+    free: Vec<[i32; 3]>,
+) {
+    use super::super::items as player_items;
+    let creative = player_items::creative(&*lv.host, player);
+    let sound = if item == "create:item_vault" {
+        "minecraft:block.netherite_block.place"
+    } else {
+        "minecraft:block.metal.place"
+    };
+    for p in free {
+        let replaceable = lv
+            .block_state(p)
+            .and_then(|s| crate::platform::HostBlockStates::block_states(&*lv.host).replaceable(s))
+            .unwrap_or(false);
+        // `BlockItem.canPlace`: nobody stands there.
+        if !replaceable || player_items::obstructed(lv, state, p) {
+            continue;
+        }
+        let has = player_items::held(&*lv.host, player, hand)
+            .is_some_and(|s| s.item().name(&*lv.host) == item);
+        if !creative && !has {
+            break;
+        }
+        if !lv.set_state(p, state, super::super::server::update_all()) {
+            continue;
+        }
+        let _ = lv.level.play_sound(
+            &mut *lv.host,
+            sound,
+            p.map(|v| f64::from(v) + 0.5),
+            crate::platform::SoundSource::Blocks,
+            (0.1 + 1.0) / 2.0,
+            1.5 * 0.8,
+            None,
+        );
+        if !player_items::use_one(lv.host, player, hand) {
+            break;
         }
     }
 }
@@ -746,6 +769,31 @@ mod tests {
                     }
                     let left = [(VAULT.to_owned(), 2), (WAND.to_owned(), 1)];
                     assert_eq!(s.carried(PLAYER), left);
+                    let placed = (
+                        "minecraft:block.netherite_block.place".to_owned(),
+                        (0.55, 1.2),
+                    );
+                    let heard = s.sounds.iter().cloned().zip(s.sounds_volume.clone());
+                    assert_eq!(heard.collect::<Vec<_>>(), vec![placed; 3]);
+
+                    // None goes where somebody stands.
+                    for p in &next[1..] {
+                        s.blocks.remove(p);
+                    }
+                    s.act(PLAYER, Some(&stack));
+                    s.in_the_way.insert(next[2]);
+                    let player = placer.unwrap();
+                    let hand = crate::platform::Hand::Main;
+                    fill_layer(
+                        &mut s.level(),
+                        (player, hand),
+                        VAULT,
+                        state,
+                        next[1..].into(),
+                    );
+                    let stands = next.map(|p| s.blocks.contains_key(&p));
+                    assert_eq!(stands, [true, true, false, true]);
+                    assert_eq!(s.carried(PLAYER)[0], (VAULT.to_owned(), 3));
                 });
             },
         );

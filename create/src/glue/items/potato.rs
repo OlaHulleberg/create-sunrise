@@ -301,7 +301,7 @@ impl Subsystem for PotatoCannon {
         let _ = PICKABLE_TYPES.set(
             [
                 "acacia", "birch", "cherry", "dark_oak", "jungle", "mangrove", "oak", "pale_oak",
-                "spruce",
+                "poplar", "spruce",
             ]
             .into_iter()
             .flat_map(|wood| {

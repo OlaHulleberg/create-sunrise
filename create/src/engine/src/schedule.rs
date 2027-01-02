@@ -1429,25 +1429,11 @@ fn java_int(d: f64) -> i32 {
     if d.is_nan() { 0 } else { d as i32 }
 }
 
-/// A station name filter as Create's schedule offers it ("Use * as a text wildcard"): `*`
-/// stands for any text, everything else matches itself.
+/// Whether a schedule's or a display's `filter` names the station `name` (`Glob.toRegexPattern`).
+/// One written as the station's name always does, also where that name has brackets, which Create
+/// reads as a set of letters.
 pub fn station_matches(filter: &str, name: &str) -> bool {
-    let parts: Vec<&str> = filter.split('*').collect();
-    if parts.len() == 1 {
-        return filter == name;
-    }
-    let (first, last) = (parts[0], parts[parts.len() - 1]);
-    if !name.starts_with(first) || name.len() < first.len() + last.len() || !name.ends_with(last) {
-        return false;
-    }
-    let mut rest = &name[first.len()..name.len() - last.len()];
-    for part in &parts[1..parts.len() - 1] {
-        match rest.find(part) {
-            Some(i) => rest = &rest[i + part.len()..],
-            None => return false,
-        }
-    }
-    true
+    filter == name || crate::package::Glob::new(filter).matches(name)
 }
 
 /// A station as the schedule's editor knows it: its name, how far it is from the player, and the
@@ -2056,6 +2042,11 @@ mod tests {
         assert!(!station_matches("Depot", "Depot 2"));
         assert!(!station_matches("Mine*2", "Mine 3"));
         assert!(station_matches("a*b*c", "a-b-b-c"));
+        assert!(station_matches("Mine ?", "Mine 3"));
+        assert!(!station_matches("Mine ?", "Mine 12"));
+        assert!(station_matches("{Mine,Depot} [1-3]", "Depot 2"));
+        assert!(!station_matches("{Mine,Depot} [1-3]", "Depot 4"));
+        assert!(station_matches("Mine [A]", "Mine [A]"));
     }
 
     fn delay(seconds: i32) -> Vec<Vec<Condition>> {
