@@ -437,6 +437,7 @@ pub(in crate::glue) struct TestServer {
     pub(in crate::glue) own_screen: bool,
     /// The sounds its client heard alone, with their pitch.
     pub(in crate::glue) heard: std::cell::RefCell<Vec<(String, f32)>>,
+    pub(in crate::glue) heard_volume: std::cell::RefCell<Vec<f32>>,
     /// The players who died and have not respawned.
     pub(in crate::glue) dead: Vec<EntityRef>,
     pub(super) carts: Vec<FakeCart>,
@@ -786,6 +787,7 @@ impl TestServer {
             screen_slots: std::cell::RefCell::default(),
             own_screen: false,
             heard: std::cell::RefCell::default(),
+            heard_volume: std::cell::RefCell::default(),
             dead: Vec::new(),
             carts: Vec::new(),
             portal_waits: Vec::new(),
@@ -4443,6 +4445,7 @@ impl crate::platform::prelude::EffectsClientHost for TestServer {
     ) -> Option<crate::platform::SoundRef> {
         let heard = (sound.identifier.to_string(), sound.pitch);
         self.heard.borrow_mut().push(heard);
+        self.heard_volume.borrow_mut().push(sound.volume);
         None
     }
 }

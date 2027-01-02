@@ -931,7 +931,7 @@ pub(super) fn screen_mouse_scrolled(
     });
     if let Some((state, min, max)) = moved {
         let pitch = 1.5 + 0.1 * (state - min) as f32 / (max - min).max(1) as f32;
-        host.play_local_sound(&SoundPlay::ui("create:scroll_value").with_pitch(pitch), 0);
+        crate::glue::items::gadget_gui::scroll_sound(host, pitch);
     }
     Flow::Cancel
 }

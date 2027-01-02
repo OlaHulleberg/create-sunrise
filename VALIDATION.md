@@ -21,7 +21,10 @@ with 20 health and no effects, and in adventure where it says so. Both modes gav
 | A threshold switch and a sequenced gearshift set from their screens in adventure | both change | neither does; in survival both do |
 | A creative motor's value box held from eleven blocks, the reach raised to 14 | stays 16 | 52, as picked |
 | A speed controller's board let go at the speed it has (single player only) | gives the advancement | doesn't; another speed does |
-| Copper backtank, helmet and boots put on with a click | worn | worn, with the sound named in the item as `create:copper_armor_equip` |
+| A speed controller above a server's `maxRotationSpeed` of 64 (single player) | goes to 256 | stops at 64 |
+| A station's name, a requester and an elevator contact set in adventure (server) | taken | refused; in survival taken |
+| A train on the way driven by hand (server) | another train goes round | another train goes past it, also when only A or D is held |
+| Scroll tick, value board and confirm button in a screen | volume 1 | 0.25 |
 
 Compared with Create's source in what the running game had loaded, single player: its 102 advancements (parents, titles, texts, frames, flags; icons by file), every tag, 1881 recipes,
 351 machine recipes as the recipe book shows them, 640 loot tables, fuels, damage types. Only the two missing tags and the four foods were wrong.
@@ -29,11 +32,14 @@ Compared with Create's source in what the running game had loaded, single player
 Advancements given by doing the thing in survival, checked not to be there before: 56 of 102, and `root`. 51 of them in single player and 49 on the server by the
 same scenes, five more in single player only. The other 45 were compared by their rules alone, most of them about trains, arms, steam and packages.
 
-Held by tests only: volumes, pitches and parts of Create's sounds, a requester and an elevator contact in adventure, the speed controller's `maxRotationSpeed`,
-and what a train driven by hand, or one near its signal, weighs on another's route (200 and 50, as in Create; 700 and 25 before).
-Without a test: the same rule for stock keeper categories, station and factory gauge screens.
+Over 30 of Create's sounds were logged as the game played them, each once with the event, volume and pitch of Create's (single player, most on the server too): wrench, bearing, placard, saw,
+press, funnel, packager, controller, backtank, potato cannon, bells, crafter and more. The copper backtank, helmet and boots keep gold's sound: the game plays its plain
+one for Create's own event, as that isn't registered.
 
-Not played: the sounds by ear and their subtitles (the test machine has neither).
+Held by tests only: what a train near its signal weighs on another's route (50, as in Create; 25 before), and the sounds of piston, schematicannon, frogport,
+flap display, gauge, conductor and elevator in part. Without a test or play: stock keeper categories and factory gauge screens in adventure.
+
+Not played: the sounds by ear (the test machine has none).
 
 ## What machines do each tick, second round (branch `fix/machine-ticks-2`, #906), in game on Dev `814d486`
 

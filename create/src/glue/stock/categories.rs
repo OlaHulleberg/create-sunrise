@@ -21,7 +21,7 @@ use crate::glue::owned::OwnedInventory as _;
 use crate::platform::{
     ClientHost, DrawContext, Flow, Host, ItemStack, PlayerRef, ScreenCharTypedPreEvent,
     ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent, ScreenMouseScrolledPreEvent,
-    ScreenRenderPostEvent, ScreenView, ServerHost, SoundPlay, Tag, Text,
+    ScreenRenderPostEvent, ScreenView, ServerHost, Tag, Text,
 };
 use std::cell::RefCell;
 
@@ -817,7 +817,10 @@ fn blink() -> bool {
 }
 
 fn click_sound(host: &dyn ClientHost) {
-    host.play_local_sound(&SoundPlay::ui("minecraft:ui.button.click"), 0);
+    host.play_local_sound(
+        &crate::glue::items::gadget_gui::ui_sound("minecraft:ui.button.click", 1.0, 1.0),
+        0,
+    );
 }
 
 /// `startEditing`: the card's name in the box (a new card's "New Category").

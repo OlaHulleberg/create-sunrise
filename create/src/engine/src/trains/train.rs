@@ -1018,9 +1018,9 @@ impl TrainOnTrack {
         self.schedule.is_none() || self.runtime.paused
     }
 
-    /// `Train.getNavigationPenalty`.
+    /// `Train.getNavigationPenalty`; any held key makes a `manualTick`.
     pub fn navigation_penalty(&self) -> i32 {
-        if self.train.manual.is_some_and(|m| m.throttle != 0.0) {
+        if (self.train.manual).is_some_and(|m| m.throttle != 0.0 || m.steer != 0) {
             return MANUAL_TRAIN;
         }
         if self.paused() {

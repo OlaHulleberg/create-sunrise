@@ -11,9 +11,7 @@
     "minecraft:max_stack_size": 1,
     "minecraft:equippable": {
       "slot": "chest",
-      "equip_sound": {
-        "sound_id": "create:copper_armor_equip"
-      },
+      "equip_sound": "minecraft:item.armor.equip_gold",
       "asset_id": "minecraft:copper"
     },
     "minecraft:attribute_modifiers": [

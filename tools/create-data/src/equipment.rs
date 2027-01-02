@@ -3,10 +3,9 @@
 
 use serde_json::{Value, json};
 
-/// `AllArmorMaterials.COPPER`'s equip sound, in full: the game has no such event registered.
-fn copper_equip() -> Value {
-    json!({ "sound_id": "create:copper_armor_equip" })
-}
+/// `AllArmorMaterials.COPPER`'s equip sound (`COPPER_ARMOR_EQUIP` plays `ARMOR_EQUIP_GOLD`). The
+/// game plays its plain one for an event that isn't registered, even named in full.
+const COPPER_EQUIP: &str = "minecraft:item.armor.equip_gold";
 
 /// The armour's attribute modifiers, in the form of the game's own armour items'
 /// `minecraft:attribute_modifiers`.
@@ -34,7 +33,7 @@ pub fn backtank_item(name: &str) -> Option<Value> {
         // AllArmorMaterials.COPPER: 4 on the chest, enchantability 7.
         "copper_backtank" => json!({
             "minecraft:max_stack_size": 1,
-            "minecraft:equippable": { "slot": "chest", "equip_sound": copper_equip(),
+            "minecraft:equippable": { "slot": "chest", "equip_sound": COPPER_EQUIP,
                                       "asset_id": "minecraft:copper" },
             "minecraft:attribute_modifiers": armor("chest", "chestplate", 4.0, 0.0, 0.0),
             "minecraft:enchantable": { "value": 7 }
@@ -69,7 +68,7 @@ pub fn item(name: &str) -> Option<Value> {
             "components": {
                 "minecraft:max_damage": 77,
                 "minecraft:enchantable": { "value": 7 },
-                "minecraft:equippable": { "slot": "head", "equip_sound": copper_equip(),
+                "minecraft:equippable": { "slot": "head", "equip_sound": COPPER_EQUIP,
                                           "asset_id": "minecraft:copper" },
                 "minecraft:attribute_modifiers": armor("head", "helmet", 2.0, 0.0, 0.0),
                 "minecraft:enchantments": aqua
@@ -87,7 +86,7 @@ pub fn item(name: &str) -> Option<Value> {
             "components": {
                 "minecraft:max_damage": 91,
                 "minecraft:enchantable": { "value": 7 },
-                "minecraft:equippable": { "slot": "feet", "equip_sound": copper_equip(),
+                "minecraft:equippable": { "slot": "feet", "equip_sound": COPPER_EQUIP,
                                           "asset_id": "minecraft:copper" },
                 "minecraft:attribute_modifiers": armor("feet", "boots", 1.0, 0.0, 0.0)
             }
@@ -216,6 +215,19 @@ mod tests {
         assert_eq!(netherite["minecraft:attribute_modifiers"][1]["amount"], 3.0);
         assert!(netherite.get("minecraft:damage_resistant").is_some());
         assert!(backtank_item("shaft").is_none());
+    }
+
+    #[test]
+    fn copper_gear_is_put_on_with_a_sound_the_game_has() {
+        let gear = ["copper_diving_helmet", "copper_diving_boots"].map(|n| item(n).unwrap());
+        for c in gear
+            .iter()
+            .map(|g| &g["components"])
+            .chain(&backtank_item("copper_backtank"))
+        {
+            let sound = &c["minecraft:equippable"]["equip_sound"];
+            assert_eq!(sound, "minecraft:item.armor.equip_gold");
+        }
     }
 
     #[test]

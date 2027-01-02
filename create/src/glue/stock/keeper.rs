@@ -38,7 +38,7 @@ use crate::platform::text::TextStyle;
 use crate::platform::{
     ClientHost, Compound, DrawContext, Flow, Host, ItemStack, PlayerRef, ScreenCharTypedPreEvent,
     ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent,
-    ScreenMouseScrolledPreEvent, ScreenView, ServerHost, SoundPlay, Tag, Text,
+    ScreenMouseScrolledPreEvent, ScreenView, ServerHost, Tag, Text,
 };
 use create_engine::Block;
 use create_engine::stock::{INF, Order, RequestType};
@@ -2073,8 +2073,11 @@ fn in_address(l: &Layout, mouse: [f32; 2]) -> bool {
         && mouse[1] < l.y + l.h - 26.0
 }
 
-fn ui_sound(host: &dyn ClientHost, id: &str, volume: f32, pitch: f32) {
-    host.play_local_sound(&SoundPlay::ui(id).with_volume(volume).with_pitch(pitch), 0);
+fn ui_sound(host: &dyn ClientHost, id: &'static str, volume: f32, pitch: f32) {
+    host.play_local_sound(
+        &crate::glue::items::gadget_gui::ui_sound(id, volume, pitch),
+        0,
+    );
 }
 
 /// One stack's worth (shift), ten (control) or one.

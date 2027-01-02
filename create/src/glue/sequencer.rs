@@ -19,7 +19,7 @@ use crate::platform::text::TextStyle;
 use crate::platform::{
     BlockEntityRef, ClientHost, Compound, DrawContext, Flow, Host, HostSide, InteractionResult,
     ItemStack, PlayerRef, Registrar, ScreenMouseButtonPressedPreEvent, ScreenMouseScrolledPreEvent,
-    ScreenRenderPostEvent, ScreenView, ServerHost, SoundPlay, Tag, Text, UseItemOnEvent,
+    ScreenRenderPostEvent, ScreenView, ServerHost, Tag, Text, UseItemOnEvent,
 };
 use create_engine::Block;
 use create_engine::block_use;
@@ -631,7 +631,7 @@ pub fn screen_mouse_scrolled(
     // `AllSoundEvents.SCROLL_VALUE` at `1.5 + 0.1 * (state - min) / (max - min)`.
     if let Some((state, span)) = changed {
         let pitch = 1.5 + 0.1 * state as f32 / span.max(1) as f32;
-        host.play_local_sound(&SoundPlay::ui("create:scroll_value").with_pitch(pitch), 0);
+        crate::glue::items::gadget_gui::scroll_sound(host, pitch);
     }
     Flow::Cancel
 }
@@ -649,7 +649,10 @@ pub fn screen_mouse_pressed(
     };
     let (x, y) = corner(size);
     if inside(confirm(x, y), event.screen.mouse) {
-        host.play_local_sound(&SoundPlay::ui("minecraft:ui.button.click"), 0);
+        host.play_local_sound(
+            &crate::glue::items::gadget_gui::ui_sound("minecraft:ui.button.click", 1.0, 1.0),
+            0,
+        );
         if let Some(open) = OPEN.with_borrow_mut(Option::take) {
             LATER.with_borrow_mut(|l| {
                 l.send = Some(open);

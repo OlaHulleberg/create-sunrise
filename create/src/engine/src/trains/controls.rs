@@ -365,16 +365,17 @@ mod tests {
         r.ensure(std::iter::empty());
         let a = assemble(&mut r, &[[10, 64, 0]], [1.0, 0.0, 0.0]);
         let id = r.trains[a].id;
-        let mut drive = |throttle| {
+        let mut drive = |(throttle, steer)| {
             let manual = Manual {
                 throttle,
-                steer: 0,
+                steer,
                 inverted: false,
             };
             r.drive(id, manual).unwrap();
             r.trains[a].navigation_penalty()
         };
-        assert_eq!([0.0, 1.0, -1.0, 0.0].map(&mut drive), [700, 200, 200, 700]);
+        let keys = [(0.0, 0), (1.0, 0), (-1.0, 0), (0.0, 1), (0.0, 0)];
+        assert_eq!(keys.map(&mut drive), [700, 200, 200, 200, 700]);
 
         let station = r.station_index(at([95, 64, 1])).unwrap();
         r.trains[a].schedule = Some(Schedule::default());
