@@ -58,6 +58,7 @@ pub mod packages;
 pub mod persist;
 pub(crate) mod pick;
 pub mod pipelines;
+pub(crate) mod ponder;
 pub mod processing;
 pub mod redstone;
 pub mod schematics;
@@ -282,6 +283,7 @@ pub static SUBSYSTEMS: &[&dyn Subsystem] = &[
     &debug_info::DebugInfo,
     &commands::Commands,
     &settings_screen::SettingsScreen,
+    &ponder::Ponder,
 ];
 
 thread_local! {
@@ -563,7 +565,7 @@ impl<'a> Submit<'a> {
         entity: crate::platform::BlockEntityDataView<'a>,
         draw: &'a mut dyn crate::platform::BlockEntityDrawContext,
     ) -> Option<Self> {
-        if states::keeps_renderer(state) {
+        if states::keeps_renderer(state) || ponder::stands_for_scene(entity.nbt()) {
             return None;
         }
         Some(Submit {

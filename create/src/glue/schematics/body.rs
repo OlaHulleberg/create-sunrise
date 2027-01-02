@@ -193,6 +193,12 @@ pub(super) fn decode_structure_with(
     structure
 }
 
+/// A structure of the resource packs, which are the player's own.
+pub(crate) fn read_resource(bytes: &[u8]) -> Option<Structure> {
+    let raw = gzip::decode(bytes, Limits::FILE.unpacked).ok()?;
+    schematic_file::read_with(&raw, &Limits::FILE, |_| true, |_, _, _| {}, decode_tag)
+}
+
 /// Like `SchematicItem.loadSchematic`, which takes 512 MiB unpacked and has no limit packed: a file
 /// larger than that is not read either.
 fn read_structure(

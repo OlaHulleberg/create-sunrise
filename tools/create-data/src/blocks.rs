@@ -4681,7 +4681,7 @@ pub fn fork_shapes(template: &str, default_state: &Map<String, Value>, shapes: &
 /// Defaults observed by enumerating `BuiltInRegistries.BLOCK` and calling
 /// `defaultBlockState().getValues()` on Create 6.0.11, Minecraft 1.21.1,
 /// NeoForge 21.1.219. No implementation sources or assets are inputs.
-fn runtime_defaults() -> &'static BTreeMap<String, Map<String, Value>> {
+pub fn runtime_defaults() -> &'static BTreeMap<String, Map<String, Value>> {
     static DEFAULTS: std::sync::OnceLock<BTreeMap<String, Map<String, Value>>> =
         std::sync::OnceLock::new();
     DEFAULTS.get_or_init(|| serde_json::from_str(include_str!("default_states.json")).unwrap())

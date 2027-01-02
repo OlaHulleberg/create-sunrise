@@ -30,7 +30,7 @@ thread_local! {
 static TICKS: AtomicI64 = AtomicI64::new(0);
 static GOGGLES: AtomicBool = AtomicBool::new(false);
 
-pub(super) static TYPE: std::sync::OnceLock<crate::platform::ParticleType<()>> =
+pub(in crate::glue) static TYPE: std::sync::OnceLock<crate::platform::ParticleType<()>> =
     std::sync::OnceLock::new();
 
 pub(super) fn register(r: &mut dyn Registrar) {
@@ -73,7 +73,7 @@ pub(super) fn level_tick(lv: &mut ServerLevel<'_>) {
 }
 
 /// `KineticBlock.getParticleInitialRadius` and `getParticleTargetRadius`.
-fn radii(block: Block) -> (f32, f32) {
+pub(in crate::glue) fn radii(block: Block) -> (f32, f32) {
     match block {
         Block::Shaft | Block::PoweredShaft => (0.125, 0.35),
         Block::GantryShaft => (0.25, 0.35),
@@ -152,9 +152,22 @@ fn encode(color: u32, speed: i32, axis: Axis, r1: f32, r2: f32) -> [f64; 3] {
     ]
 }
 
+/// The data of a spark in a scene on a screen, which shows without goggles and goes by its own age: its second
+/// radius is below 0.
+pub(in crate::glue) fn encode_in_scene(
+    color: u32,
+    speed: i32,
+    axis: Axis,
+    r1: f32,
+    r2: f32,
+) -> [f64; 3] {
+    encode(color, speed, axis, r1, -r2)
+}
+
 /// A spark's data: colour, speed, axis, radii.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Spark {
+    in_scene: bool,
     color: u32,
     speed: i32,
     axis: Axis,
@@ -175,7 +188,8 @@ fn decode(v: [f64; 3]) -> Spark {
         speed: (packed % 128) as i32 - 64,
         axis,
         r1: (packed / 512) as f64 / 40.0,
-        r2: v[2] / 40.0,
+        r2: v[2].abs() / 40.0,
+        in_scene: v[2] < 0.0,
     }
 }
 
@@ -238,14 +252,14 @@ impl crate::platform::CustomParticle for Instance {
         let Placed { origin, spark: s } = match self.placed {
             Some(placed) => placed,
             None => {
-                if !GOGGLES.load(Ordering::Relaxed) {
+                if !self.spark.in_scene && !GOGGLES.load(Ordering::Relaxed) {
                     p.remove();
                     return;
                 }
                 let s = self.spark;
                 // `lifeSpan + random.nextInt(32)`: the spawn's random size picks the 32.
                 let random = p.size().to_bits() % 32;
-                p.set_lifetime(10 + random as i32);
+                p.set_lifetime(if s.in_scene { 20 } else { 10 } + random as i32);
                 p.set_size(p.size() * 0.75);
                 let white = create_engine::gauge::mix_colors(s.color, 0xFF_FFFF, 0.5);
                 p.set_rgba([
@@ -271,7 +285,10 @@ impl crate::platform::CustomParticle for Instance {
         let lifetime = f64::from(lifetime_ticks.max(1));
         // `radius += (radius2 - radius) * .1` after each move, from radius1.
         let radius = s.r2 + (s.r1 - s.r2) * 0.9f64.powi(age - 1);
-        let time = TICKS.load(Ordering::Relaxed) as f64;
+        let time = match s.in_scene {
+            true => age_f,
+            false => TICKS.load(Ordering::Relaxed) as f64,
+        };
         let speed = f64::from(s.speed);
         let mut angle = (time * speed) % 360.0 - speed / 2.0 * age_f * (age_f / lifetime);
         if s.speed < 0 && s.axis == Axis::Y {
@@ -316,7 +333,8 @@ mod tests {
                 speed: -30,
                 axis: Axis::Y,
                 r1: 2.25,
-                r2: 2.5
+                r2: 2.5,
+                in_scene: false
             }
         );
         assert!(
