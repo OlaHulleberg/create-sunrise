@@ -1928,6 +1928,29 @@ pub(super) fn draw_suggestions(
     }
 }
 
+/// The row of the list at `at` under the mouse (`SuggestionsList.mouseClicked`).
+pub(super) fn suggestion_at<'a>(
+    host: &dyn ClientHost,
+    at: [f32; 2],
+    suggested: &'a [String],
+    mouse: [f32; 2],
+) -> Option<&'a String> {
+    let width = |s: &String| host.text_width(&Text::literal(s.as_str())) as f32;
+    row_at(&width, at, suggested, mouse)
+}
+
+fn row_at<'a>(
+    width: &dyn Fn(&String) -> f32,
+    at: [f32; 2],
+    suggested: &'a [String],
+    mouse: [f32; 2],
+) -> Option<&'a String> {
+    let w = suggested.iter().map(width).fold(0.0_f32, f32::max);
+    let across = mouse[0] >= at[0] - 1.0 && mouse[0] <= at[0] + w;
+    let row = ((mouse[1] - at[1]) / 12.0).floor();
+    (across && (0.0..7.0).contains(&row)).then(|| suggested.get(row as usize))?
+}
+
 /// `AddressEditBox.renderWidget`: what the clipboard beside an address box says.
 pub(super) fn clipboard_tip(host: &dyn ClientHost) -> Vec<Text> {
     let line = |key: &str, fallback: &str, color: &str| {
@@ -2252,11 +2275,8 @@ pub(super) fn screen_mouse_pressed(
             let rows = suggested.len().min(7);
             let ay = l.y + l.h - 36.0;
             let sy = ay - 3.0 - rows as f32 * 12.0;
-            if rows > 0 && mouse[1] >= sy && mouse[1] < ay - 3.0 && mouse[0] >= l.x + 26.0 {
-                let i = ((mouse[1] - sy) / 12.0) as usize;
-                if let Some(s) = suggested.get(i) {
-                    o.address = s.clone();
-                }
+            if let Some(s) = suggestion_at(host, [l.x + 27.0, sy], &suggested, mouse) {
+                o.address = s.clone();
                 return;
             }
         }
@@ -2587,6 +2607,19 @@ pub(super) fn screen_closing(_host: &dyn ClientHost, screen: &ScreenView<'_>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_click_beside_the_suggestions_takes_none() {
+        let width = |s: &String| s.len() as f32 * 6.0;
+        let list = ["Alpha".to_owned(), "Alpine Shop".to_owned()];
+        let at = |mouse| super::row_at(&width, [54.0, 78.0], &list, mouse).map(String::as_str);
+        assert_eq!(at([60.0, 80.0]), Some("Alpha"));
+        assert_eq!(at([120.0, 101.0]), Some("Alpine Shop"));
+        // The requester's confirm button, and below and left of the list.
+        for beside in [[230.0, 100.0], [60.0, 103.0], [52.0, 80.0]] {
+            assert_eq!(at(beside), None);
+        }
+    }
 
     #[test]
     fn a_client_that_started_over_is_told_the_nearby_addresses_again() {

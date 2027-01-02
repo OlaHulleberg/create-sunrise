@@ -1426,3 +1426,86 @@ fn the_networks_are_read_while_the_overworld_stands_still() {
         },
     );
 }
+
+/// An order of the overworld's between the Nether's and its packing: who ordered first has it.
+#[test]
+fn an_order_goes_before_a_later_one_of_the_store_s_own_level() {
+    in_world(
+        "an_order_goes_before_a_later_one_of_the_store_s_own_level",
+        |s| {
+            let barrel = coal_store(s, POS, 20);
+            let coal = Key::of(&s.stack("minecraft:coal", 1));
+            nether(s);
+            ticked(&[0, 1]);
+            assert_eq!(nether_sees(s, &coal), 20);
+            assert!(order_from_nether(s, &coal, 12));
+            let order = Order::simple(vec![(coal.clone(), 1)]);
+            broadcast(
+                &mut s.level(),
+                NET,
+                RequestType::Player,
+                &order,
+                None,
+                "Here",
+            );
+            assert_eq!(coal_in(s, barrel), 7);
+            round(s, &[0, 1]);
+            assert_eq!(coal_in(s, barrel), 7);
+        },
+    );
+}
+
+/// What the overworld packs after it looked isn't there for the Nether any more.
+#[test]
+fn what_a_level_packed_since_it_looked_is_gone_for_the_others() {
+    in_world(
+        "what_a_level_packed_since_it_looked_is_gone_for_the_others",
+        |s| {
+            coal_store(s, POS, 20);
+            let coal = Key::of(&s.stack("minecraft:coal", 1));
+            nether(s);
+            ticked(&[0, 1]);
+            assert_eq!(nether_sees(s, &coal), 20);
+            let order = Order::simple(vec![(coal.clone(), 15)]);
+            broadcast(
+                &mut s.level(),
+                NET,
+                RequestType::Player,
+                &order,
+                None,
+                "Here",
+            );
+            s.parked = true;
+            assert!(levels::known(&nether(s), NET, 1));
+            ACCURATE.take();
+            assert_eq!(network_stock(&mut nether(s), NET, true).count_of(&coal), 5);
+        },
+    );
+}
+
+/// `isTooBusyFor(RESTOCK)`: ten boxes waiting, not one.
+#[test]
+fn gauges_of_another_level_ask_one_packager_in_one_tick() {
+    in_world(
+        "gauges_of_another_level_ask_one_packager_in_one_tick",
+        |s| {
+            let barrel = coal_store(s, POS, 20);
+            let coal = Key::of(&s.stack("minecraft:coal", 1));
+            nether(s);
+            ticked(&[0, 1]);
+            assert_eq!(nether_sees(s, &coal), 20);
+            s.parked = true;
+            let order = Order::simple(vec![(coal.clone(), 1)]);
+            let sent = (0..12)
+                .filter(|_| {
+                    let lv = &mut nether(s);
+                    broadcast(lv, NET, RequestType::Restock, &order, None, "Home")
+                })
+                .count();
+            s.parked = false;
+            assert_eq!(sent, 11);
+            round(s, &[0, 1]);
+            assert_eq!(coal_in(s, barrel), 9);
+        },
+    );
+}

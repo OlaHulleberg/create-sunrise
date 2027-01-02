@@ -402,15 +402,8 @@ pub(super) fn screen_mouse_pressed(
         // A suggestion clicked.
         let suggested = suggestions(host, o);
         let sy = a[1] + a[3] + 3.0;
-        if !suggested.is_empty()
-            && mouse[1] >= sy
-            && mouse[1] < sy + suggested.len().min(7) as f32 * 12.0
-            && mouse[0] >= a[0] - 1.0
-        {
-            let i = ((mouse[1] - sy) / 12.0) as usize;
-            if let Some(s) = suggested.get(i) {
-                o.address = s.clone();
-            }
+        if let Some(s) = super::keeper::suggestion_at(host, [a[0], sy], &suggested, mouse) {
+            o.address = s.clone();
             return;
         }
         if inside(a, mouse) {

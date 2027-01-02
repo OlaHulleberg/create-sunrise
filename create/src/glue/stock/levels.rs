@@ -128,14 +128,19 @@ pub(super) fn seen(dim: usize, net: Network) -> Vec<Behind> {
     })
 }
 
-/// Whether the packager at `site` has yet to pack what another level ordered.
-pub(super) fn has_task(site: Site) -> bool {
-    ACROSS.with_borrow(|a| a.tasks.iter().any(|t| t.0 == site))
+/// How many orders of other levels the packager at `site` has yet to pack.
+pub(super) fn tasks(site: Site) -> usize {
+    ACROSS.with_borrow(|a| a.tasks.iter().filter(|t| t.0 == site).count())
 }
 
-/// `requests` for the packager at `site` in another level, which no later order counts on.
+/// `requests` for the packager at `site` in another level.
 pub(super) fn send(site: Site, requests: Requests) {
     ACCURATE.take();
+    ACROSS.with_borrow_mut(|a| a.tasks.push((site, requests)));
+}
+
+/// `requests` leave by the packager at `site`: its level's last look goes down by them.
+pub(super) fn left(site: Site, requests: &Requests) {
     ACROSS.with_borrow_mut(|a| {
         for ((dim, _), (_, links)) in a.looks.iter_mut() {
             if *dim != site.0 {
@@ -145,30 +150,30 @@ pub(super) fn send(site: Site, requests: Requests) {
             let inventory = all().find(|b| b.0 == site).and_then(|b| b.2.clone());
             for (at, stock, id) in links.iter_mut().filter_map(|(_, b)| b.as_mut()) {
                 if *at == site || inventory.is_some() && *id == inventory {
-                    for r in &requests {
+                    for r in requests {
                         stock.add(&r.item, -(r.count as i32));
                     }
                 }
             }
         }
-        a.tasks.push((site, requests));
     });
+}
+
+/// What other levels ordered here, before anything ordered later.
+pub(super) fn pack_ordered(lv: &mut ServerLevel<'_>) {
+    let dim = lv.dim;
+    let tasks: Vec<_> =
+        ACROSS.with_borrow_mut(|a| a.tasks.extract_if(.., |t| t.0.0 == dim).collect());
+    for ((_, packager), mut requests) in tasks {
+        pack(lv, packager, &mut requests);
+    }
 }
 
 /// The level's turn: what others ordered here, the looks they asked for, and what waited here.
 pub(super) fn tick(lv: &mut ServerLevel<'_>) {
     let (dim, now) = (lv.dim, now(lv));
-    let (tasks, wants) = ACROSS.with_borrow_mut(|a| {
-        if a.tasks.is_empty() && a.wants.is_empty() {
-            return Default::default();
-        }
-        let tasks: Vec<_> = a.tasks.extract_if(.., |t| t.0.0 == dim).collect();
-        let wants: Vec<_> = a.wants.extract_if(|w| w.0 == dim).collect();
-        (tasks, wants)
-    });
-    for ((_, packager), mut requests) in tasks {
-        pack(lv, packager, &mut requests);
-    }
+    pack_ordered(lv);
+    let wants: Vec<_> = ACROSS.with_borrow_mut(|a| a.wants.extract_if(|w| w.0 == dim).collect());
     for (_, net) in wants {
         let links: Vec<_> = (links_of(dim, net).into_iter())
             .filter(|l| l.0.0 == dim)

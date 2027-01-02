@@ -515,9 +515,8 @@ pub(super) fn screen_mouse_pressed(
         };
         let (x, y) = corner(o.size);
         let (suggested, at) = suggestions(host, o, x, y);
-        let rows = suggested.len().min(7) as f32 * 12.0;
-        if mouse[0] >= at[0] - 1.0 && mouse[1] >= at[1] && mouse[1] < at[1] + rows {
-            o.address = suggested[((mouse[1] - at[1]) / 12.0) as usize].clone();
+        if let Some(s) = super::keeper::suggestion_at(host, at, &suggested, mouse) {
+            o.address = s.clone();
             return;
         }
         o.editing = inside(address_rect(x, y), mouse);

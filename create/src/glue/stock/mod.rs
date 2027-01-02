@@ -1790,6 +1790,7 @@ fn behind(lv: &mut ServerLevel<'_>, links: &[(Site, i32)]) -> Vec<Behind> {
 
 /// What [`links_of`] `net` have behind them, other levels' as they last looked.
 fn link_stocks(lv: &mut ServerLevel<'_>, net: Network) -> Vec<Behind> {
+    levels::pack_ordered(lv);
     let links = links_of(lv.dim, net);
     let mut out = Vec::with_capacity(links.len());
     for level in links.chunk_by(|a, b| a.0.0 == b.0.0) {
@@ -1897,6 +1898,7 @@ fn broadcast(
 /// again (`triggerStockCheck`).
 fn perform(lv: &mut ServerLevel<'_>, grouped: Vec<(Site, Requests)>) {
     for (site, mut queue) in grouped {
+        levels::left(site, &queue);
         if site.0 == lv.dim {
             pack(lv, site.1, &mut queue);
         } else {
@@ -1907,8 +1909,7 @@ fn perform(lv: &mut ServerLevel<'_>, grouped: Vec<(Site, Requests)>) {
 
 /// `isTooBusyFor`.
 fn too_busy(site: Site, kind: RequestType) -> bool {
-    packages::too_busy(site.0, site.1, kind)
-        || kind == RequestType::Restock && levels::has_task(site)
+    packages::too_busy(site.0, site.1, levels::tasks(site), kind)
 }
 
 /// What one packager is asked for.
