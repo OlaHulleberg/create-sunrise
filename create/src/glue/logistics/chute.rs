@@ -7,6 +7,7 @@ use super::super::server::{ServerLevel, UPDATE_CLIENTS};
 use super::super::world::with_world;
 use super::items;
 use super::{info_at, mark_touched};
+use crate::glue::faces::{self, Support};
 use crate::glue::items::filters;
 use crate::glue::owned::OwnedStack as _;
 use crate::platform::{BlockClick, BlockPos, Direction, HostBlockStates, ItemStack, Tag};
@@ -310,18 +311,11 @@ pub fn tick_chute_shapes(lv: &mut ServerLevel<'_>) {
 /// a rigid block up on its top (`Block.canSupportRigidBlock`); above, unless its bottom is a
 /// full solid side (`BlockHelper.hasBlockSolidSide(.., DOWN)`).
 fn falls_through(lv: &ServerLevel<'_>, pos: [i32; 3], up: bool) -> bool {
-    let (face, support) = if up {
-        (
-            crate::platform::BlockFace::Down,
-            crate::platform::SupportType::Full,
-        )
+    if up {
+        !faces::solid_side(lv.level, &*lv.host, pos, Dir::Down)
     } else {
-        (
-            crate::platform::BlockFace::Up,
-            crate::platform::SupportType::Rigid,
-        )
-    };
-    lv.level.block_face_sturdy(&*lv.host, pos, face, support) != Some(true)
+        !faces::sturdy(lv.level, &*lv.host, pos, Dir::Up, Support::Rigid)
+    }
 }
 
 /// The speed of an encased fan at `pos` blowing `way` (`fan.getSpeed()`), if one is there.
@@ -1222,6 +1216,34 @@ mod tests {
                     &shown(s, at(0)).unwrap(),
                     crate::glue::logistics::names::SHOWN_MAX,
                 );
+            },
+        );
+    }
+
+    #[test]
+    fn a_chute_throws_at_a_block_without_a_full_side() {
+        crate::glue::trains::test_server::isolated_assembly(
+            "glue::logistics::chute::tests::a_chute_throws_at_a_block_without_a_full_side",
+            || {
+                const PIPE: &str = "create:fluid_pipe";
+                const CASING: &str = "create:brass_casing";
+                let (mut s, world) =
+                    crate::glue::trains::test_server::TestServer::with_extra_states(
+                        &[],
+                        &[(PIPE, 0), (CASING, 0)],
+                        |_| (),
+                    );
+                let pipe = s.state(PIPE);
+                s.outlines.insert(pipe, [0.25, 0.25, 0.0, 0.75, 0.75, 1.0]);
+                crate::glue::world::with_test_world(world, || {
+                    let at = [0, 64, 0];
+                    for (block, falls) in [(PIPE, true), (CASING, false)] {
+                        s.place(at, block);
+                        for up in [false, true] {
+                            assert_eq!(falls_through(&s.level(), at, up), falls, "{block} {up}");
+                        }
+                    }
+                });
             },
         );
     }

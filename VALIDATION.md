@@ -21,7 +21,7 @@ dry water wheel, 40 of each in single player and 30 on the server, built in crea
 | Put down | Saved sizes |
 | --- | --- |
 | In one tick, in any order | 5 for all |
-| Over four ticks, at random | short where a part came later than the motor; each row as worked out beforehand from its ticks |
+| Over four ticks, at random | short where a part came later than the motor; each row as its ticks give by the rule |
 | `/setblock` one by one | short in every row |
 | `/fill` of the shafts between motor and wheel | the motor says 1, the rest 5; with the motor last, all 5 |
 | `/clone` of a turning row | 5 for all |
@@ -29,7 +29,7 @@ dry water wheel, 40 of each in single player and 30 on the server, built in crea
 | Landing with a piston's platform (10 rows, four trips) | 5 for all |
 | By hand in survival, 20 health, no effects, motor first (15 rows) | 1, 2, 3, 4, 5 |
 | By hand, motor last (15 rows) | 5 for all |
-| By two survival players at the same moment (server, 30 rows) | 1, 3 or 5, 3, 4 or 5, 5: the speedometer short in 14 rows |
+| By two survival players at the same moment (server, 30 rows) | 1, 3 or 5, 3, 4 or 5, 5 (each put down a shaft, on both sides of the stressometer) |
 
 Speed, stress and capacity were right in every part of every row. After a reload every size was right too; in Create, by its source, a short one stays.
 
@@ -40,6 +40,73 @@ added while one half was away: stress and capacity right every time.
 The port tells a part once more at the end of its first tick, so its size is at times less short than Create's, never shorter.
 
 Not played: Create for Java beside it; its rule was read in its source, and `tools/create-fuzz/rust/src/allow.rs` has sizes measured in it.
+## Ponder, its first 20 scenes (branch `feat/ponder-1`, #898), in game on Dev `814d486`
+
+Main has no Ponder, so there is nothing to put beside it but the costs. Single player and a dedicated server with a joined client, in survival with 20 health and no effects; the scenes were looked at with the difficulty on peaceful.
+All 20 scenes were compared with Create's Java by reading, step by step (which part when, which text where, which speeds), and looked at in game at every keyframe.
+
+| | Main | Branch |
+| --- | --- | --- |
+| The mouse on a shaft in the inventory, a chest, the creative screen | name only | and "Hold [W] to Ponder" |
+| On dirt, on andesite alloy | name only | name only |
+| W held | nothing | the line fills, the border turns blue, the scene opens |
+| Exit, or Backspace | | back in the inventory, the chest, the creative screen |
+| E, Escape | | back in the game |
+| The screen's buttons, A, D, S, Q and the wheel; a click on the bar | | as in Create; the bar goes to a keyframe, the start or the end |
+| Q, then the mouse on the speedometer of a shaft's scene, then W | | its name and the line, then its own scene; Backspace goes back |
+| Comfy Reading | | slower while a text shows, kept in `ponder-client.toml` |
+| The key set to G | | the line says G, G opens it, W doesn't |
+| A zombie beside the player, a scene open (both modes) | | the player is hurt, and dies to the death screen |
+| Kicked, or the server stopped, a scene open | | "Connection Lost" |
+| F3+T in a scene; a resource pack that changes snow, concrete and shafts put on in a scene | | it plays on, with the pack's textures |
+| German, Japanese | | Create's and Ponder's own texts in them |
+| GUI scales 1 to 4; windows of 640x480, 1280x720 and 1920x1080, in German | | all in place |
+
+Costs, on a machine others were using: to the title, main 4.8, 4.1 and 3.3 s, the branch 4.5, 3.6 and 3.3 s (after a first start each). Memory in the same world, three runs each, in turns: 1551, 1543 and 1542 MB on main,
+1545, 1543 and 1550 MB on the branch. A frame with the mouse on a shaft in the inventory: 0.9 and 1.1 ms on main, 1.1 and 1.0 ms on the branch. A frame with a scene open takes 0.4 to 1.1 ms more than the inventory (middle values),
+of which the port's own code is 0.3 to 0.7 ms, and up to 1.3 ms when the machine was busiest. The picture of a water wheel's item comes on top, with about 1 ms, or 2 ms for a large one, as in any slot.
+
+Seen to differ from Create: the game isn't paused, parts of a scene slide in fully bright, and outlines get thinner at their end without fading (all three in API_GAPS.md); the page before isn't shown fading out as the next one comes.
+
+Not tried: without Create's jar (the game doesn't start without it), a gamepad, a right-to-left language, Ponder's tags and index, which aren't in.
+
+## Which sides of a block are solid (branch `fix/solid-sides`, #901), in game on Dev `814d486`
+
+Main (`c259634d`) and the branch by the same script, in a single player world and on a dedicated server with a joined client; building in creative, playing in
+survival with 20 health and no effects. Both modes gave the same, and every item used was a block placed.
+
+| | Main | Branch |
+| --- | --- | --- |
+| An analog lever, powered latch, controller rail or peculiar bell on top of a depot; the rail on a track | stands | can't be placed; on a brass casing it can |
+| A copper ladder or analog lever on a pipe's side; a ladder, harvester or plough on a depot's side | hangs there | can't be placed; on a casing it can |
+| A mechanical roller clicked onto a brass casing | on the casing | a block higher, as Create puts it over a full floor; on a depot right above it |
+| Andesite scaffolding on a depot | without its foot | with it |
+| A belt ending at a pipe, a track, a fluid tank, a blaze burner, a turntable, a white sail or soul sand | its items wait | thrown off; they wait at a casing and at stone in both |
+| A chute over a pipe or a stressometer | its items wait | they fall out |
+| An item drain beside a pipe or a girder | its item waits | thrown off |
+| The edge of a table cloth toward a pipe or a basin; toward a stone slab | culled; drawn | drawn; culled |
+| Mobs in four minutes of night, a floor of a third tracks, casings and pipes each (single player) | 6 on tracks, 8 on casings, 9 on pipes | none on tracks and pipes, 102 on casings |
+| The outline of a girder standing alone (single player) | with a beam through it | the pole |
+| 62 blocks on depots, tracks, pipes and casings, from 0.2.15, after opening, and after leaving and coming back | 62 (single player) | 62 |
+| Then a stone put and taken beside each | 62 (single player) | 59: two latches and a ladder drop as items, as in Create |
+| Clicking between two crushing wheels with a block in hand | put against the controller | the same |
+
+A torch, lever, button, rail, repeater and redstone dust still stand on a depot and a track, in both: the game's own, [API_GAPS.md](API_GAPS.md).
+
+What the game answers was read for every state of every block (33,212 states of 643 blocks), and compared by script with the shapes: 184 blocks have a side that is
+wrong in some state.
+
+4797 blocks of 65 kinds on 78 kinds of support from a 0.2.15 world: all there after opening. With a stone put and taken beside each, 4342 stay (main 4519); each that only the
+branch lost was checked against Create's source. A crafting blueprint on a pipe's side falls as an item soon after opening. When a contraption lands, levers, bells and ladders on
+its depots and basins fall as items (server). A latch, a timer and a controller rail stand on a basin's rim, a lever doesn't (server). Harvesters and ploughs are refused
+on a fluid tank's side too. Also played in both modes, as Create's source says: tunnels, the blueprint, the worldshaper, joining crafters, moving a gauge.
+
+800 chutes waiting over casings (server, busy machine): a tick of 10.2 to 11.4 ms, main 7.1 to 8.6.
+
+Held by tests only: rails and latches by the rigid rim, a bell on a wall, climbing controller rails, tanks' and burners' own shapes, leaves. Without a test: belts' ends and tunnels.
+
+After the merge of main `69055fb4`, on the branch, in both modes: placing, belts and chutes passed again; the other rows were not repeated. Every check passes: `cargo fmt`, `clippy` and the tests of the mod (2626), the engine (2700),
+`tools/create-data` (87) and `tools/create-fuzz` (176 and 1); `create-data compile` writes the committed files and `registry --check` is clean. `./run.sh fuzz check` was not run.
 
 ## Relocating onto a curve, and how carriages move (branch `fix/relocate-curve`, #1675, #906), in game on Dev `814d486`
 

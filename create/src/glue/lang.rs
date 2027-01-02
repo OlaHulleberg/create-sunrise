@@ -190,6 +190,7 @@ pub(crate) fn install(host: &dyn ClientHost) {
     ];
     texts.extend(catnip);
     let _ = host.set_translations("en_us", texts);
+    super::ponder::texts(host);
 }
 
 pub(crate) fn needs_flight() -> Text {

@@ -1448,6 +1448,15 @@ impl Hooks for Create {
         event: &mut crate::platform::ItemTooltipEvent<'_>,
     ) {
         glue::items::item_tooltip(host, event);
+        glue::ponder::item_tooltip(host, event);
+    }
+
+    fn render_tooltip_texture(
+        &self,
+        host: &dyn ClientHost,
+        event: &mut crate::platform::RenderTooltipTextureEvent<'_>,
+    ) {
+        glue::ponder::tooltip_texture(host, event);
     }
 
     fn client_pause_change_pre(

@@ -193,11 +193,11 @@ fn faded(argb: u32, by: f32) -> u32 {
 }
 
 /// `rect` from the first colour on its left to the second on its right.
-fn across(draw: &mut dyn DrawContext, [x, y, w, h]: Rect, [left, right]: Colours) {
+fn across([x, y, w, h]: Rect, [left, right]: Colours) -> [[GuiVertex; 3]; 2] {
     let at = |x: f32, y: f32, argb: u32| GuiVertex { pos: [x, y], argb };
     let (a, b) = (at(x, y, left), at(x, y + h, left));
     let (c, d) = (at(x + w, y, right), at(x + w, y + h, right));
-    let _ = draw.draw_gui(&mut |canvas| canvas.triangles(&[[a, b, c], [c, b, d]]));
+    [[a, b, c], [c, b, d]]
 }
 
 /// `BoxElement`: its background and border lie around `rect`.
@@ -223,14 +223,26 @@ pub(in crate::glue) fn streak(
     length: f32,
     argb: u32,
 ) {
+    let streak = streak_shape([x, y], breadth, length, argb);
+    let _ = draw.draw_gui(&mut |canvas| canvas.triangles(&streak));
+}
+
+/// The triangles of a [`streak`].
+pub(in crate::glue) fn streak_shape(
+    [x, y]: [f32; 2],
+    breadth: f32,
+    length: f32,
+    argb: u32,
+) -> Vec<[GuiVertex; 3]> {
     let half = (breadth / 2.0).floor();
     let ends = [(0.0, 0.625), (0.5, 0.5), (0.75, 0.0625), (1.0, 0.0)];
-    for pair in ends.windows(2) {
+    let parts = ends.windows(2).flat_map(|pair| {
         let [from, to] = [pair[0], pair[1]].map(|(at, by)| (x + length * at, faded(argb, by)));
         let (left, right) = if length < 0.0 { (to, from) } else { (from, to) };
         let rect = [left.0, y - half, right.0 - left.0, half * 2.0];
-        across(draw, rect, [left.1, right.1]);
-    }
+        across(rect, [left.1, right.1])
+    });
+    parts.collect()
 }
 
 /// An icon, its white taking the colours from the top down.
@@ -675,8 +687,9 @@ fn table(
     let edge = [0x6000_0000, 0];
     draw.fill_gradient([lx, ly, lw, 5.0], edge[0], edge[1]);
     draw.fill_gradient([lx, ly + lh - 5.0, lw, 5.0], edge[1], edge[0]);
-    across(draw, [lx, ly, 5.0, lh], edge);
-    across(draw, [lx + lw - 5.0, ly, 5.0, lh], [edge[1], edge[0]]);
+    let left = across([lx, ly, 5.0, lh], edge);
+    let right = across([lx + lw - 5.0, ly, 5.0, lh], [edge[1], edge[0]]);
+    let _ = draw.draw_gui(&mut |canvas| canvas.triangles(&[left, right].concat()));
     let _ = draw.with_scissor(layout.list, &mut |draw| {
         for line in &layout.lines {
             row(draw, s, layout, line);

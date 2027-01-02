@@ -18,7 +18,7 @@ use crate::glue::owned::LevelLists as _;
 use crate::glue::owned::OwnedEquipment as _;
 use crate::glue::processing::stacks;
 use crate::platform::{
-    BlockFace, Compound, HostBlockStates, ItemStack, PlayerRef, StateConstraint, SupportType, Tag,
+    BlockFace, Compound, HostBlockStates, ItemStack, PlayerRef, StateConstraint, Tag,
 };
 use create_engine::belt;
 use create_engine::block_use::{Answer, BeltUse};
@@ -1454,31 +1454,14 @@ impl BeltSide<'_, '_> {
     }
 }
 
-/// The game's face `d`.
-fn block_face(d: Dir) -> BlockFace {
-    match d {
-        Dir::Down => BlockFace::Down,
-        Dir::Up => BlockFace::Up,
-        Dir::North => BlockFace::North,
-        Dir::South => BlockFace::South,
-        Dir::West => BlockFace::West,
-        Dir::East => BlockFace::East,
-    }
-}
-
 impl belt::Surroundings for BeltSide<'_, '_> {
     fn ending(&mut self) -> belt::Ending {
         let next = self.past_end();
         if direct_input_at(self.lv, next) {
             return belt::Ending::Insert;
         }
-        // BlockHelper.hasBlockSolidSide toward the belt.
-        let face = block_face(self.movement().opposite());
-        let sturdy = self
-            .lv
-            .level
-            .block_face_sturdy(&*self.lv.host, next, face, SupportType::Full);
-        if sturdy == Some(true) {
+        let toward = self.movement().opposite();
+        if crate::glue::faces::solid_side(self.lv.level, &*self.lv.host, next, toward) {
             return belt::Ending::Blocked;
         }
         belt::Ending::Eject

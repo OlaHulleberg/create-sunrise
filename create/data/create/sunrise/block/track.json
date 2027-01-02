@@ -6,7 +6,8 @@
     "requires_tool": true,
     "push_reaction": "IMMOVEABLE",
     "sounds": "minecraft:iron_block",
-    "occludes": false
+    "occludes": false,
+    "spawn_rule": "never"
   },
   "item": true,
   "shapes": {

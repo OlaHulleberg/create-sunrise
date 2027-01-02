@@ -5,7 +5,8 @@
     "explosion_resistance": 0.0,
     "requires_tool": false,
     "push_reaction": "IMMOVEABLE",
-    "sounds": "minecraft:white_wool"
+    "sounds": "minecraft:white_wool",
+    "spawn_rule": "never"
   },
   "item": false,
   "shapes": {

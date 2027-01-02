@@ -698,6 +698,33 @@ pub(crate) fn seam_block(host: &dyn Host, at: [f32; 3]) -> Option<Drawn> {
     Some(Drawn::new(host, at, state, None, None, &[]))
 }
 
+/// The block at `at` of a scene that is no structure, for [`draw_models`].
+pub(crate) fn scene_block(host: &dyn Host, at: [i32; 3], state: BlockState) -> Drawn {
+    let mut drawn = Drawn::new(host, at.map(|v| v as f32), state, None, None, &[]);
+    drawn.create = super::super::client_state(host, state);
+    drawn
+}
+
+/// Their block models, joined to each other; not what their block entities draw.
+pub(crate) fn draw_models(
+    host: &dyn ClientHost,
+    draw: &mut dyn BlockEntityDrawContext,
+    blocks: &[Drawn],
+) {
+    super::joined::prepare(host, blocks);
+    for b in blocks {
+        let whole = |block| whole_model(block) || block == Block::LargeCogwheel;
+        if b.create.is_some_and(|(block, _)| whole(block)) {
+            continue;
+        }
+        draw.push();
+        draw.translate(b.at);
+        super::joined::draw(draw, b);
+        super::joined::draw_brackets(draw, b);
+        draw.pop();
+    }
+}
+
 pub(crate) fn drawn_blocks(host: &dyn Host, c: &Compound, suffix: &str) -> Vec<Drawn> {
     let offsets = ints(c, &format!("Blocks{suffix}"));
     let entities = match c.get(&format!("Entities{suffix}").as_str().into()) {
