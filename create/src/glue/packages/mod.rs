@@ -34,6 +34,7 @@ mod chain_tests;
 pub(crate) mod clicks;
 pub mod entity;
 mod frog_draw;
+pub(crate) use frog_draw::address as frog_address;
 pub(crate) mod frog_target;
 mod hand;
 mod inv;
@@ -936,6 +937,10 @@ impl Subsystem for Packages {
         event: &mut crate::platform::ScreenMouseButtonPressedPreEvent<'_>,
     ) -> Flow {
         port_screen::screen_mouse_pressed(host, event)
+    }
+
+    fn text_boxes(&self, each: &mut dyn FnMut(&mut super::text_box::TextBox)) {
+        port_screen::text_boxes(each);
     }
 
     fn screen_key_pressed(

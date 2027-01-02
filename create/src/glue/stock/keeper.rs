@@ -28,6 +28,7 @@
 
 use super::super::net;
 use super::super::server::ServerLevel;
+use super::address_box::{ADDRESS_MAX, AddressBox};
 use super::levels::{self, Errand};
 use super::{Key, broadcast, network_at, network_stock, with};
 use crate::glue::clients::PerClient;
@@ -35,6 +36,8 @@ use crate::glue::logistics::names;
 use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
 use crate::glue::owned::OwnedInventory as _;
+use crate::glue::text_box::{self, Look, TextBox};
+use crate::glue::trains::gui::inside;
 use crate::platform::text::TextStyle;
 use crate::platform::{
     ClientHost, Compound, DrawContext, Flow, Host, ItemStack, PlayerRef, ScreenCharTypedPreEvent,
@@ -56,6 +59,8 @@ pub(super) const MENU: &str = "create:stock_keeper_request";
 const COLS: usize = 9;
 /// The unsorted category's index on the wire.
 const UNSORTED: u8 = 255;
+/// The search box's `setMaxLength`.
+const SEARCH_MAX: usize = 50;
 
 // ---------------------------------------------------------------------------------------------
 // Wire
@@ -482,7 +487,7 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
             send_stock(&mut lv, player, pos, head);
         }
         b'O' => {
-            let Some(address) = r.str() else {
+            let Some(address) = r.str().map(|a| text_box::cut(&a, ADDRESS_MAX)) else {
                 return;
             };
             let Some(encode) = r.u8() else {
@@ -640,13 +645,6 @@ pub(super) fn check_viewers(lv: &mut ServerLevel<'_>) {
 // ---------------------------------------------------------------------------------------------
 // Client
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Focus {
-    None,
-    Search,
-    Address,
-}
-
 /// A stack of the network's stock: its count, its category (`UNSORTED` for none) and its item's
 /// tags.
 #[derive(Clone)]
@@ -676,9 +674,8 @@ struct Open {
     /// `isAdmin`: the lock is shown; `isLocked`.
     admin: bool,
     locked: bool,
-    address: String,
-    search: String,
-    focus: Focus,
+    address: AddressBox,
+    search: TextBox,
     /// The ticker's category names, and those this player folded (`hiddenCategories`).
     cat_names: Vec<String>,
     hidden: Vec<i32>,
@@ -704,8 +701,6 @@ struct Open {
     since_update: u32,
     empty_ticks: u32,
     sent: u32,
-    /// The address suggestion picked (`DestinationSuggestions`).
-    suggestion: usize,
     size: [f32; 2],
 }
 
@@ -750,9 +745,8 @@ fn opened(host: &dyn ClientHost, extra: &[u8]) -> Option<Open> {
         encode,
         admin,
         locked,
-        address: address.chars().take(25).collect(),
-        search: String::new(),
-        focus: Focus::None,
+        address: AddressBox::new(&address, 0xFF71_4A40, false).opening_up(),
+        search: TextBox::new(SEARCH_MAX, ""),
         cat_names: Vec::new(),
         hidden,
         stock: None,
@@ -770,7 +764,6 @@ fn opened(host: &dyn ClientHost, extra: &[u8]) -> Option<Open> {
         since_update: 15,
         empty_ticks: 0,
         sent: 0,
-        suggestion: 0,
         size: [0.0, 0.0],
     })
 }
@@ -990,7 +983,7 @@ fn closing_messages(o: &Open) -> Vec<Vec<u8>> {
     for v in o.pos {
         put_i32(&mut a, v);
     }
-    put_str(&mut a, &o.address);
+    put_str(&mut a, o.address.value());
     a.push(0);
     a.push(0);
     let mut h = vec![b'H'];
@@ -1123,7 +1116,7 @@ fn shown(host: &dyn ClientHost, o: &Open) -> (Vec<Vec<usize>>, Vec<Category>) {
         } else {
             usize::from(e.cat)
         };
-        if matches(host, e, &o.search) {
+        if matches(host, e, o.search.value()) {
             groups[g].push(i);
         }
     }
@@ -1362,7 +1355,7 @@ fn item_entry(
     }
 }
 
-fn render(host: &dyn ClientHost, draw: &mut dyn DrawContext, o: &Open, mouse: [f32; 2]) {
+fn render(host: &dyn ClientHost, draw: &mut dyn DrawContext, o: &mut Open, mouse: [f32; 2]) {
     super::super::items::gadget_gui::dim(host, draw);
     let l = layout(o.size);
     let (x, y) = (l.x, l.y);
@@ -1421,25 +1414,6 @@ fn render(host: &dyn ClientHost, draw: &mut dyn DrawContext, o: &Open, mouse: [f
             [x + 42.0, y + 17.0 - shift, 142.0, 18.0],
             None,
         );
-        {
-            // The search text and hint.
-            let search = if o.search.trim().is_empty() && o.focus != Focus::Search {
-                tr(host, "create.gui.stock_keeper.search_items", "Search Items")
-            } else {
-                let mut s = o.search.clone();
-                if o.focus == Focus::Search && blink() {
-                    s.push('_');
-                }
-                s
-            };
-            let w = draw.text_width(&search);
-            let sx = if o.search.trim().is_empty() && o.focus != Focus::Search {
-                (x + WIDTH / 2.0 - w / 2.0).floor()
-            } else {
-                x + 71.0
-            };
-            draw.text(&search, [sx, y + 22.0 - shift], 0xFF4A_2D31, false);
-        }
         for (ci, g) in groups.iter().enumerate() {
             if g.is_empty() {
                 continue;
@@ -1637,40 +1611,31 @@ fn render(host: &dyn ClientHost, draw: &mut dyn DrawContext, o: &Open, mouse: [f
             true,
         );
     }
-    // The address box, its hint, its suggestions and the clipboard beside it.
-    let ax = x + 27.0;
-    let ay = y + l.h - 36.0;
-    if o.address.trim().is_empty() && o.focus != Focus::Address {
+    // The search box and its hint scroll with the list.
+    let searching = o.search.focused();
+    let _ = draw.with_scissor([x + 16.0, top, 199.0, bottom - top], &mut |draw| {
+        let (at, color) = (y + 22.0 - shift, 0xFF4A_2D31);
+        if o.search.is_blank() && !searching {
+            let hint = tr(host, "create.gui.stock_keeper.search_items", "Search Items");
+            let w = draw.text_width(&hint);
+            let left = (x + WIDTH / 2.0 - w / 2.0).floor();
+            draw.text(&hint, [left, at], color, false);
+        } else {
+            let place = [x + 71.0, at, 100.0];
+            o.search.draw(draw, place, Look(color, false));
+        }
+    });
+    // The address box and its hint.
+    let a = address_rect(&l);
+    if o.address.is_blank() && !o.address.focused() {
         let hint = tr(
             host,
             "create.gui.stock_keeper.package_address",
             "Package Address",
         );
-        draw.text(&hint, [ax, ay], 0xFFCD_BCA8, false);
-    } else {
-        let mut s = o.address.clone();
-        if o.focus == Focus::Address && blink() {
-            s.push('_');
-        }
-        draw.text(&s, [ax, ay], 0xFF71_4A40, false);
+        draw.text(&hint, [a[0], a[1]], 0xFFCD_BCA8, false);
     }
-    let options = addresses(host);
-    let suggested = suggestions(o, &options);
-    if !suggested.is_empty() {
-        let rows = suggested.len().min(7);
-        draw_suggestions(
-            draw,
-            [ax, ay - 3.0 - rows as f32 * 12.0],
-            &suggested,
-            o.suggestion,
-        );
-    } else if options.is_empty()
-        && let Some(item) = crate::platform::Identifier::parse("create:clipboard")
-            .ok()
-            .and_then(|i| host.item_key(&i))
-    {
-        draw.item(item, [ax + 92.0 + 4.0, ay - 4.0], 16.0);
-    }
+    o.address.draw(host, draw, a);
     // Send (Configure when programming a requester), the button lit when hovered; once sent it
     // slides away and "Request Sent!" shows.
     let just_sent = o.order.is_empty() && o.sent > 0;
@@ -1742,6 +1707,7 @@ fn render(host: &dyn ClientHost, draw: &mut dyn DrawContext, o: &Open, mouse: [f
     } else {
         draw.text(&send, [sx, y + l.h - 35.0], 0xFF25_2525, false);
     }
+    let clipboard = o.address.draw_list(host, draw, mouse);
     // `renderForeground`: the hovered stack's tooltip (`renderTooltip`), the lock's and the
     // address box's tooltips.
     let tip_stack = match hover {
@@ -1788,7 +1754,7 @@ fn render(host: &dyn ClientHost, draw: &mut dyn DrawContext, o: &Open, mouse: [f
                 "Click to toggle",
             ),
         ])
-    } else if o.address.trim().is_empty() && o.focus != Focus::Address && in_address(&l, mouse) {
+    } else if o.address.is_blank() && !o.address.focused() && inside(a, mouse) {
         Some(vec![
             Text::literal(tr(
                 host,
@@ -1798,16 +1764,8 @@ fn render(host: &dyn ClientHost, draw: &mut dyn DrawContext, o: &Open, mouse: [f
             .with_style(style("#5391E1", false)),
             dark("create.gui.schedule.lmb_edit", "Left-Click to Edit"),
         ])
-    } else if options.is_empty()
-        && suggested.is_empty()
-        && mx >= ax + 96.0
-        && mx < ax + 112.0
-        && my >= ay - 4.0
-        && my < ay + 12.0
-    {
-        Some(clipboard_tip(host))
     } else {
-        None
+        clipboard
     };
     if let Some(lines) = tip {
         let _ = draw.gui_tooltip(&lines, mouse);
@@ -1882,71 +1840,6 @@ fn wrap(draw: &dyn DrawContext, msg: &str, width: f32) -> Vec<String> {
     lines
 }
 
-/// `DestinationSuggestions.SuggestionsList.render`: up to seven rows, the picked one yellow.
-pub(super) fn draw_suggestions(
-    draw: &mut dyn DrawContext,
-    at: [f32; 2],
-    suggested: &[String],
-    picked: usize,
-) {
-    let rows = suggested.len().min(7);
-    let w = suggested
-        .iter()
-        .map(|s| draw.text_width(s))
-        .fold(0.0_f32, f32::max);
-    draw.fill(
-        [at[0] - 1.0, at[1], w + 2.0, rows as f32 * 12.0],
-        0xEE30_3030,
-    );
-    for (i, s) in suggested.iter().take(rows).enumerate() {
-        let color = if i == picked % suggested.len() {
-            0xFFFF_FF00
-        } else {
-            0xFFAA_AAAA
-        };
-        draw.text(s, [at[0], at[1] + 2.0 + i as f32 * 12.0], color, true);
-    }
-}
-
-/// The row of the list at `at` under the mouse (`SuggestionsList.mouseClicked`).
-pub(super) fn suggestion_at<'a>(
-    host: &dyn ClientHost,
-    at: [f32; 2],
-    suggested: &'a [String],
-    mouse: [f32; 2],
-) -> Option<&'a String> {
-    let width = |s: &String| host.text_width(&Text::literal(s.as_str())) as f32;
-    row_at(&width, at, suggested, mouse)
-}
-
-fn row_at<'a>(
-    width: &dyn Fn(&String) -> f32,
-    at: [f32; 2],
-    suggested: &'a [String],
-    mouse: [f32; 2],
-) -> Option<&'a String> {
-    let w = suggested.iter().map(width).fold(0.0_f32, f32::max);
-    let across = mouse[0] >= at[0] - 1.0 && mouse[0] <= at[0] + w;
-    let row = ((mouse[1] - at[1]) / 12.0).floor();
-    (across && (0.0..7.0).contains(&row)).then(|| suggested.get(row as usize))?
-}
-
-/// `AddressEditBox.renderWidget`: what the clipboard beside an address box says.
-pub(super) fn clipboard_tip(host: &dyn ClientHost) -> Vec<Text> {
-    let line = |key: &str, fallback: &str, color: &str| {
-        let key = format!("create.gui.address_box.{key}");
-        Text::literal(tr(host, &key, fallback)).with_style(style(color, false))
-    };
-    vec![
-        line("clipboard_tip", "Keeping Track", "#5391E1"),
-        line("clipboard_tip_1", "Entries starting with '#' on", "gray"),
-        line("clipboard_tip_2", "held or nearby clipboards will", "gray"),
-        line("clipboard_tip_3", "help auto-complete this input.", "gray"),
-        line("clipboard_tip_4", "(e.g. #storage, #factory)", "dark_gray"),
-    ]
-}
-
-/// A stack's whole tooltip.
 pub(super) fn stack_tip(host: &dyn ClientHost, s: &ItemStack) -> Vec<Text> {
     let lines = crate::glue::items::tooltip_lines(host, s, false);
     if lines.is_empty() {
@@ -2061,28 +1954,6 @@ pub(super) fn world_closed() {
     TOLD.with(PerClient::clear);
 }
 
-/// `DestinationSuggestions.updateCommandInfo`: while the box has the focus, the addresses
-/// starting with what is typed (not it itself).
-fn suggestions(o: &Open, options: &[String]) -> Vec<String> {
-    if o.focus != Focus::Address {
-        return Vec::new();
-    }
-    let typed = o.address.to_lowercase();
-    options
-        .iter()
-        .filter(|a| **a != o.address && a.to_lowercase().starts_with(&typed))
-        .cloned()
-        .collect()
-}
-
-fn blink() -> bool {
-    (std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis())
-        / 300)
-        .is_multiple_of(2)
-}
-
 /// `isConfirmHovered`.
 fn confirm_hovered(l: &Layout, mouse: [f32; 2]) -> bool {
     let (cx, cy) = (l.x + 143.0, l.y + l.h - 39.0);
@@ -2096,11 +1967,8 @@ fn in_search(l: &Layout, mouse: [f32; 2]) -> bool {
         && mouse[1] < l.y + 31.0
 }
 
-fn in_address(l: &Layout, mouse: [f32; 2]) -> bool {
-    mouse[0] >= l.x + 27.0
-        && mouse[0] < l.x + 119.0
-        && mouse[1] >= l.y + l.h - 36.0
-        && mouse[1] < l.y + l.h - 26.0
+fn address_rect(l: &Layout) -> [f32; 4] {
+    [l.x + 27.0, l.y + l.h - 36.0, 92.0, 10.0]
 }
 
 fn ui_sound(host: &dyn ClientHost, id: &'static str, volume: f32, pitch: f32) {
@@ -2179,7 +2047,7 @@ fn send(host: &dyn ClientHost, o: &mut Open) {
     for v in o.pos {
         put_i32(&mut m, v);
     }
-    put_str(&mut m, &o.address);
+    put_str(&mut m, o.address.value());
     m.push(u8::from(o.encode));
     m.push(o.order.len().min(255) as u8);
     for (s, n) in o.order.iter().take(255) {
@@ -2236,43 +2104,38 @@ pub(super) fn screen_mouse_pressed(
         };
         let l = layout(o.size);
         if !in_window(&l, mouse) {
-            o.focus = Focus::None;
+            o.search.blur();
+            o.address.text().blur();
             passed = true;
             return;
         }
         // Search: right click clears it.
         if rmb && in_search(&l, mouse) && o.scroll_to == 0.0 {
-            o.search.clear();
-            o.focus = Focus::Search;
+            o.search.set("");
+            o.search.focus();
+            o.address.text().blur();
             o.scroll_to = 0.0;
             o.scroll = 0.0;
             return;
         }
-        // The address box: a suggestion clicked, right click clears, a click focuses.
-        if o.focus == Focus::Address {
-            let options = addresses(host);
-            let suggested = suggestions(o, &options);
-            let rows = suggested.len().min(7);
-            let ay = l.y + l.h - 36.0;
-            let sy = ay - 3.0 - rows as f32 * 12.0;
-            if let Some(s) = suggestion_at(host, [l.x + 27.0, sy], &suggested, mouse) {
-                o.address = s.clone();
-                return;
-            }
-        }
-        if in_address(&l, mouse) {
-            if rmb {
-                o.address.clear();
-            }
-            o.focus = Focus::Address;
-            o.suggestion = 0;
+        if (o.address).click(
+            host,
+            mouse,
+            event.button,
+            event.modifiers,
+            event.double_click,
+        ) {
+            o.search.blur();
             return;
         }
         if in_search(&l, mouse) && o.scroll_to == 0.0 && o.list.is_none() {
-            o.focus = Focus::Search;
+            if lmb {
+                let shift = event.modifiers & 1 != 0;
+                o.search.click(host, mouse[0], shift, event.double_click);
+            }
             return;
         }
-        o.focus = Focus::None;
+        o.search.blur();
         let (groups, cats) = shown(host, o);
         // The scroll bar.
         let bar_x = l.items_x + COLS as f32 * CELL - 1.0;
@@ -2401,17 +2264,8 @@ pub(super) fn screen_mouse_scrolled(
             passed = true;
             return;
         }
-        // The address box's suggestions go round with the wheel.
-        if o.focus == Focus::Address {
-            let n = suggestions(o, &addresses(host)).len();
-            if n > 0 {
-                o.suggestion = if notches > 0.0 {
-                    (o.suggestion + n - 1) % n
-                } else {
-                    (o.suggestion + 1) % n
-                };
-                return;
-            }
+        if o.address.wheel(host, mouse, notches > 0.0) {
+            return;
         }
         let (groups, cats) = shown(host, o);
         let max = max_scroll(&groups, &cats, l.h);
@@ -2449,128 +2303,99 @@ pub(super) fn screen_key_pressed(
         return Flow::Continue;
     }
     IGNORE_TEXT.set(false);
-    let focus = OPEN.with_borrow(|o| o.as_ref().map_or(Focus::None, |o| o.focus));
+    let (searching, addressing) = OPEN.with_borrow(|o| {
+        let boxes = o.as_ref().map(|o| (&o.search, &o.address));
+        boxes.map_or((false, false), |(s, a)| (s.focused(), a.focused()))
+    });
+    let typing = searching || addressing;
     // Another widget (JEI's filter) has the keyboard.
-    if focus == Focus::None && host.is_input_captured() {
+    if !typing && host.is_input_captured() {
         return Flow::Continue;
+    }
+    if !typing && crate::glue::keys::is(host, "key.chat", event.key) {
+        OPEN.with_borrow_mut(|o| {
+            if let Some(o) = o.as_mut()
+                && o.list.is_none()
+            {
+                o.search.focus();
+                IGNORE_TEXT.set(true);
+            }
+        });
+        return Flow::Cancel;
     }
     let enter = matches!(
         event.key,
         "key.keyboard.enter" | "key.keyboard.keypad.enter"
     );
-    // Shift-Enter sends; Enter leaves the search box.
-    if enter && focus == Focus::Search {
-        OPEN.with_borrow_mut(|o| {
-            if let Some(o) = o.as_mut() {
-                o.focus = Focus::None;
-            }
-        });
-        return Flow::Cancel;
-    }
-    if enter && event.modifiers & 1 != 0 {
-        OPEN.with_borrow_mut(|o| {
-            if let Some(o) = o.as_mut() {
-                send(host, o);
-            }
-        });
-        return Flow::Cancel;
-    }
-    if focus == Focus::None {
-        // The chat key focuses the search; the inventory key closes as a container screen would.
-        if crate::glue::keys::is(host, "key.chat", event.key) {
-            OPEN.with_borrow_mut(|o| {
-                if let Some(o) = o.as_mut()
-                    && o.list.is_none()
-                {
-                    o.focus = Focus::Search;
-                    IGNORE_TEXT.set(true);
-                }
-            });
-            return Flow::Cancel;
-        }
-        if crate::glue::keys::is(host, "key.inventory", event.key) {
-            LATER.with_borrow_mut(|l| l.1 = true);
-            return Flow::Cancel;
-        }
-        if event.key == "key.keyboard.escape" {
-            LATER.with_borrow_mut(|l| l.1 = true);
-            return Flow::Cancel;
-        }
-        return Flow::Continue;
-    }
     OPEN.with_borrow_mut(|o| {
-        let Some(o) = o.as_mut() else { return };
-        match event.key {
-            "key.keyboard.backspace" => match o.focus {
-                Focus::Search => {
-                    o.search.pop();
-                    o.scroll = 0.0;
-                    o.scroll_to = 0.0;
-                }
-                Focus::Address => {
-                    o.address.pop();
-                    o.suggestion = 0;
-                }
-                Focus::None => {}
-            },
-            // A suggestion taken (`CommandSuggestions`: Tab), or the box left.
-            "key.keyboard.tab" if o.focus == Focus::Address => {
-                let s = suggestions(o, &addresses(host));
-                if let Some(s) = s.get(o.suggestion % s.len().max(1)) {
-                    o.address = s.clone();
-                }
-            }
-            "key.keyboard.up" | "key.keyboard.down" if o.focus == Focus::Address => {
-                let n = suggestions(o, &addresses(host)).len().max(1);
-                o.suggestion = if event.key == "key.keyboard.up" {
-                    (o.suggestion + n - 1) % n
-                } else {
-                    (o.suggestion + 1) % n
-                };
-            }
-            "key.keyboard.enter" | "key.keyboard.keypad.enter" | "key.keyboard.tab" => {
-                o.focus = Focus::None;
-            }
-            "key.keyboard.escape" => {
-                LATER.with_borrow_mut(|l| l.1 = true);
-            }
-            _ => {}
+        let Some(o) = o.as_mut() else {
+            return Flow::Continue;
+        };
+        if enter && searching {
+            o.search.blur();
+            return Flow::Cancel;
         }
-    });
-    Flow::Cancel
+        if enter && event.modifiers & 1 != 0 {
+            send(host, o);
+            return Flow::Cancel;
+        }
+        if addressing && o.address.key(host, event.key, event.modifiers) {
+            return Flow::Cancel;
+        }
+        let inventory = crate::glue::keys::is(host, "key.inventory", event.key);
+        if event.key == "key.keyboard.escape" || (inventory && !typing) {
+            LATER.with_borrow_mut(|l| l.1 = true);
+            return Flow::Cancel;
+        }
+        if searching {
+            let before = o.search.value().to_owned();
+            o.search.key(host, event.key, event.modifiers);
+            search_changed(o, &before);
+        }
+        if typing { Flow::Cancel } else { Flow::Continue }
+    })
+}
+
+/// `moveToTopNextTick`, when the search isn't what it was.
+fn search_changed(o: &mut Open, before: &str) {
+    if o.search.value() != before {
+        o.scroll = 0.0;
+        o.scroll_to = 0.0;
+    }
 }
 
 pub(super) fn screen_char_typed(
     _host: &dyn ClientHost,
     event: &mut ScreenCharTypedPreEvent<'_>,
 ) -> Flow {
-    if !ours(event.screen)
-        || OPEN.with_borrow(|o| o.as_ref().is_none_or(|o| o.focus == Focus::None))
-    {
+    if !ours(event.screen) {
         return Flow::Continue;
     }
     let c = event.c;
-    if c == '\u{a7}' || c < ' ' || c == '\u{7f}' || IGNORE_TEXT.replace(false) {
-        return Flow::Cancel;
-    }
     OPEN.with_borrow_mut(|o| {
         let Some(o) = o.as_mut() else {
-            return;
+            return Flow::Continue;
         };
-        match o.focus {
-            Focus::Search if o.search.chars().count() < 50 => {
-                o.search.push(c);
-                o.scroll = 0.0;
-                o.scroll_to = 0.0;
-            }
-            Focus::Address if o.address.chars().count() < 25 => {
-                o.address.push(c);
-                o.suggestion = 0;
-            }
-            _ => {}
+        if !o.search.focused() && !o.address.focused() {
+            return Flow::Continue;
+        }
+        if !IGNORE_TEXT.replace(false) {
+            o.address.typed(c);
+            let before = o.search.value().to_owned();
+            o.search.typed(c);
+            search_changed(o, &before);
+        }
+        Flow::Cancel
+    })
+}
+
+pub(super) fn text_boxes(each: &mut dyn FnMut(&mut TextBox)) {
+    OPEN.with_borrow_mut(|o| {
+        if let Some(o) = o {
+            each(&mut o.search);
+            each(o.address.text());
         }
     });
-    Flow::Cancel
 }
 
 /// `removed`: the address and folded categories go to the server at the next tick, also when
@@ -2587,19 +2412,6 @@ pub(super) fn screen_closing(_host: &dyn ClientHost, screen: &ScreenView<'_>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_click_beside_the_suggestions_takes_none() {
-        let width = |s: &String| s.len() as f32 * 6.0;
-        let list = ["Alpha".to_owned(), "Alpine Shop".to_owned()];
-        let at = |mouse| super::row_at(&width, [54.0, 78.0], &list, mouse).map(String::as_str);
-        assert_eq!(at([60.0, 80.0]), Some("Alpha"));
-        assert_eq!(at([120.0, 101.0]), Some("Alpine Shop"));
-        // The requester's confirm button, and below and left of the list.
-        for beside in [[230.0, 100.0], [60.0, 103.0], [52.0, 80.0]] {
-            assert_eq!(at(beside), None);
-        }
-    }
 
     #[test]
     fn a_client_that_started_over_is_told_the_nearby_addresses_again() {
@@ -2674,7 +2486,7 @@ mod tests {
         put_str(&mut extra, "");
         let host = crate::platform::testing::FakeHost::new();
         let mut open = opened(&host, &extra).unwrap();
-        open.address = "base".to_owned();
+        open.address.text().set("base");
         open.hidden = vec![2];
         let sent = closing_messages(&open);
         OPEN.set(Some(open));

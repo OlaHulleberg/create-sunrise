@@ -9,6 +9,34 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Text boxes, and the screens read against Create (branch `fix/text-boxes`, #1676, #906), in game on Dev `814d486`
+
+Main (`69055fb4`) and the branch by the same script, in a single player world and on a dedicated server with a joined client; building in creative, playing in survival with 20 health and
+no effects. The text read back is the one Ctrl+A and Ctrl+C took, pasted into the chat.
+
+| | Main | Branch |
+| --- | --- | --- |
+| "alpha beta" typed, four times Left, X, Home, Delete, Shift with four times Right, Z, End, Ctrl+Backspace, "e", an emoji; in the boxes of the requester, elevator contact (2), package filter, frogport, postbox, stock keeper (2), category, station, train, factory gauge, display link, schematic and schedule | only the schedule's box holds what the chat box would | all fifteen |
+| The same box opened again, where its screen keeps it | - | the same text |
+| 67 letters pasted | only into the schedule, all 67 | cut at 25, 4, 30, 50, 28, 35 or 32, as Create's box of each |
+| The inventory key while typing | stays open | stays open |
+| A click, a shift-click, a drag, a double click; Backspace held; a right click on an address; two lines pasted (requester) | nothing copied | as in the chat box; the lines follow each other |
+| "alp" typed with a clipboard of addresses in the hotbar | by reading: offered in the requester, the keeper and the package filter only | offered in the factory gauge too |
+| "-12, 64, 1000" pasted into the first box of a schematic's position | not pasted | fills all three, and the schematic goes there |
+| The inventory key in the sequenced gearshift, threshold switch, wand of symmetry, worldshaper | stays open | closes; what was set is kept |
+| The settings of Create, their search box | as the chat box | the same |
+| A linked controller named "Remote" | its screen says Remote | its screen says Linked Controller, as Create's does |
+| 64 cobblestone into a toolbox, 20 gunpowder into a schematicannon, an empty schematic into a table, 2 gold ordered from a keeper | all there | all there |
+
+The screenshots show the cursor, the selection in blue, the blurred ground behind the screens, a schedule's tooltips and its list on the way to its place.
+
+Double clicks: two clicks 10 to 150 ms apart on a mod's screen never came with `double_click` set; in the chat box they select the word.
+
+Each new test was seen to fail with its piece of the code taken out. Read only: value settings, radial wrench, and the linked controller's buttons and slots. A build with #1683 merged showed the settings' screens with names like `catnip.ui.go_back_button`; the branch gives them their texts again, seen in game. Not tried: a Mac's shortcuts, input methods, Create for Java beside it.
+
+An older link's label of 33 to 64 letters and a gauge's address of 26 to 50 stay as they were when the screen is opened and closed, and are cut once changed. A schematic's position takes
+`-123456` whole. A toolbox placed from a renamed item has its name on its screen, after a reload too. Each played in single player and on a server; the gauge's and the toolbox's have no test.
+
 ## A part's saved network size (branch `fix/gauge-size`, #1682), in game on Dev `814d486`
 
 A gauge's saved `Network.Size` can be smaller than its network. That is Create's own rule, so only a test was added. A part that joins is told the size

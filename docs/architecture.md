@@ -73,6 +73,8 @@ Core glue modules:
 | `glue/display/saved_board.rs` | A display board's data as Create itself saves it. |
 | `glue/processing/addon_recipes.rs` | `create::api::recipes`: the recipe types of addons' own machines, recipes made from other types' for the saw and deployer as data loads, and addons' answers to a deployer's search ([addon-recipes.md](addon-recipes.md)). |
 | `glue/logistics/belt_inputs.rs` | Other mods' blocks registered with `create::api::belt_input::register_belt_input` (`DirectBeltInputBehaviour`): what `belt::direct_input_at`, `direct_input_accepts` and `handle_insertion` ask after Create's own blocks, and what a belt funnel over one asks ([addon-belt-input.md](addon-belt-input.md)). |
+| `glue/text_box.rs` | The text box of every screen (`EditBox`) over the mod API's `TextEdit`, and the one that offers names in a list (`DestinationSuggestions`). Each subsystem lends its boxes (`text_boxes`), so a drag reaches them in one place. |
+| `glue/stock/address_box.rs` | The box for an address (`AddressEditBox`): 25 letters, with the addresses of held and nearby clipboards. |
 | `glue/stock/levels.rs` | A stock network's links in other levels: each level looks at its own and packs what another ordered in its own tick, and what needs the stock waits for those looks. |
 | `glue/packages/unpacking.rs` | Other mods' blocks registered with `create::api::packages::register_unpacking`: asked by the packager in front of them in place of putting the items in ([addon-packages.md](addon-packages.md)). |
 | `glue/processing/sequenced_api.rs` | `create::api::sequenced`: the step an item is at for an addon's machine, and what running it makes ([addon-sequenced-assembly.md](addon-sequenced-assembly.md)). |

@@ -19,7 +19,8 @@
 //!
 //! The saved networks are read as the world opens: a link whose column loaded before then is not counted as unloaded.
 
-mod categories;
+mod address_box;
+pub(crate) mod categories;
 mod gauge;
 pub(crate) mod gauge_client;
 mod gauge_screen;
@@ -951,6 +952,14 @@ impl Subsystem for Stock {
         event: &mut crate::platform::ScreenMouseButtonReleasedPreEvent<'_>,
     ) -> Flow {
         keeper::screen_mouse_released(host, event)
+    }
+
+    fn text_boxes(&self, each: &mut dyn FnMut(&mut super::text_box::TextBox)) {
+        keeper::text_boxes(each);
+        categories::text_boxes(each);
+        package_filter::text_boxes(each);
+        requester::text_boxes(each);
+        gauge_screen::text_boxes(each);
     }
 
     fn screen_mouse_scrolled(

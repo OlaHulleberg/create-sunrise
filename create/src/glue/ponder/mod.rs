@@ -509,10 +509,9 @@ fn tip(host: &dyn ClientHost, progress: f32) -> Text {
     bar
 }
 
-pub(crate) fn texts(host: &dyn ClientHost) {
-    for (lang, texts) in languages(TEXTS) {
-        let _ = host.set_translations(lang, texts);
-    }
+/// Ponder's texts by language.
+pub(crate) fn texts() -> Vec<(&'static str, Vec<(String, String)>)> {
+    languages(TEXTS)
 }
 
 fn languages(all: &str) -> Vec<(&str, Vec<(String, String)>)> {

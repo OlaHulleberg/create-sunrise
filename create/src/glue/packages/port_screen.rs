@@ -10,6 +10,8 @@ use super::super::net;
 use super::super::server::ServerLevel;
 use super::super::stock::keeper::{Reader, put_i32, put_str};
 use super::{body, mark_unsaved, with};
+use crate::glue::text_box::{self, Look, TextBox};
+use crate::glue::trains::gui::toggle_button;
 use crate::platform::{
     ClientHost, DrawContext, Flow, Host, MenuContainer, MenuPart, MenuScreen, MenuScreenFrame,
     MenuScreenLayout, MenuScreenOpen, MenuSlotRulesEvent, PlayerRef, Registrar,
@@ -25,6 +27,8 @@ pub(crate) const MENU: &str = "create:package_port";
 /// Server to client: the port's address, mode and target as its menu opens; client to server:
 /// the address and mode when it closes.
 pub(super) const CHANNEL: &str = "create:package_port";
+/// The address box's `setMaxLength`.
+const ADDRESS_MAX: usize = 25;
 
 pub(super) fn register(r: &mut dyn Registrar) {
     r.menu_part(MENU, PortMenu);
@@ -99,7 +103,7 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
     if with(dim, |pk| !pk.ports.contains_key(&pos)) {
         return;
     }
-    let filter: String = filter.chars().take(25).collect();
+    let filter = text_box::cut(&filter, ADDRESS_MAX);
     // `PackagePortConfigurationPacket.applySettings`: nothing changed, nothing to do.
     if with(dim, |pk| {
         pk.ports
@@ -127,8 +131,9 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
 struct Open {
     pos: [i32; 3],
     frog: bool,
-    filter: String,
-    editing: bool,
+    filter: TextBox,
+    /// Where the address was last drawn.
+    at: [f32; 4],
     accepts: bool,
     target: bool,
     /// The window's top left corner, as last drawn.
@@ -162,8 +167,8 @@ pub(super) fn server_message(_host: &mut dyn ClientHost, channel: &str, data: &[
             *o = Some(Open {
                 pos,
                 frog: frog != 0,
-                filter,
-                editing: false,
+                filter: TextBox::new(ADDRESS_MAX, &filter),
+                at: [0.0; 4],
                 accepts: accepts != 0,
                 target: target != 0,
                 origin: [0.0, 0.0],
@@ -178,7 +183,7 @@ fn settings(o: &Open) -> Vec<u8> {
     for v in o.pos {
         put_i32(&mut m, v);
     }
-    put_str(&mut m, &o.filter);
+    put_str(&mut m, o.filter.value());
     m.push(u8::from(o.accepts));
     m
 }
@@ -227,31 +232,11 @@ fn mode_rect(x: f32, y: f32, send_only: bool) -> [f32; 4] {
     ]
 }
 
-fn address_rect(x: f32, y: f32) -> [f32; 4] {
-    [x + 23.0, y - 13.0, W - 20.0, 12.0]
-}
-
-fn icon_button(
-    draw: &mut dyn DrawContext,
-    r: [f32; 4],
-    icon: [f32; 2],
-    green: bool,
-    hovered: bool,
-) {
-    let u = if hovered {
-        18.0
-    } else if green {
-        72.0
-    } else {
-        0.0
-    };
-    draw.sprite("create:gui/widgets", [u, 0.0, 18.0, 18.0], r, None);
-    draw.sprite(
-        "create:gui/icons",
-        [icon[0], icon[1], 16.0, 16.0],
-        [r[0] + 1.0, r[1] + 1.0, 16.0, 16.0],
-        None,
-    );
+/// `addressBox`, its text centred (`nameBoxX`).
+fn address_rect(x: f32, y: f32, text_width: f32) -> [f32; 4] {
+    let wide = W - 20.0;
+    let left = x + W / 2.0 - ((text_width.min(wide) + 10.0) / 2.0).floor();
+    [left, y - 11.0, wide, 10.0]
 }
 
 fn item_key(host: &dyn ClientHost, id: &str) -> Option<crate::platform::ItemKey> {
@@ -308,25 +293,23 @@ fn screen_draw(host: &dyn ClientHost, frame: MenuScreenFrame<'_>, draw: &mut dyn
         draw.sprite(TEX, [0.0, 47.0, 220.0, 82.0], [x, y, 220.0, 82.0], None);
         // The address, or the block's name while empty, centred, with the pencil.
         let block = block_item(host, o.pos);
-        let mut text = o.filter.clone();
         let color = 0xFF3D_3C48;
-        if text.is_empty() && !o.editing {
-            text = block.map_or_else(String::new, |k| {
-                crate::platform::ItemStack::new(k, 1)
-                    .map_or_else(String::new, |s| crate::glue::item_name(host, &s))
-            });
-        }
-        if o.editing && blink() {
-            text.push('_');
-        }
-        let w = draw.text_width(&text).min(W - 20.0);
-        let tx = (x + W / 2.0 - (w + 10.0) / 2.0).floor();
-        draw.text(&text, [tx, y - 11.0], color, false);
-        if !o.editing {
+        o.at = address_rect(x, y, draw.text_width(o.filter.value()));
+        let [left, top, wide, _] = o.at;
+        o.filter.draw(draw, [left, top, wide], Look(color, false));
+        if !o.filter.focused() {
+            let mut text = o.filter.value().to_owned();
+            if text.is_empty() {
+                let stack = block.and_then(|k| crate::platform::ItemStack::new(k, 1));
+                text = stack.map_or_else(String::new, |s| crate::glue::item_name(host, &s));
+                let at = address_rect(x, y, draw.text_width(&text));
+                draw.text(&text, [at[0], top], color, false);
+            }
+            let w = draw.text_width(&text);
             draw.sprite(
                 TEX,
                 [230.0, 3.0, 13.0, 13.0],
-                [tx + w + 5.0, y - 14.0, 13.0, 13.0],
+                [address_rect(x, y, w)[0] + w + 5.0, y - 14.0, 13.0, 13.0],
                 None,
             );
         }
@@ -362,14 +345,14 @@ fn screen_draw(host: &dyn ClientHost, frame: MenuScreenFrame<'_>, draw: &mut dyn
             if let Some(k) = item_key(host, icon) {
                 draw.item(k, [x + 14.0, y + 59.0], 16.0);
             }
-            icon_button(
+            toggle_button(
                 draw,
                 accept,
                 [16.0, 192.0],
                 o.accepts,
                 inside(accept, mouse),
             );
-            icon_button(
+            toggle_button(
                 draw,
                 send_only,
                 [0.0, 192.0],
@@ -378,7 +361,7 @@ fn screen_draw(host: &dyn ClientHost, frame: MenuScreenFrame<'_>, draw: &mut dyn
             );
         }
         let cr = confirm_rect(x, y);
-        icon_button(draw, cr, [0.0, 16.0], false, inside(cr, mouse));
+        toggle_button(draw, cr, [0.0, 16.0], false, inside(cr, mouse));
     });
 }
 
@@ -392,23 +375,31 @@ fn screen_tooltip(
     if slot.is_some() {
         return;
     }
-    let Some(target) = OPEN.with_borrow(|o| o.as_ref().map(|o| o.target)) else {
+    let Some((target, named)) = OPEN.with_borrow(|o| {
+        let o = o.as_ref()?;
+        let at = [frame.at[0] + o.origin[0], frame.at[1] + o.origin[1]];
+        Some((o.target, inside(o.at, at)))
+    }) else {
         return;
     };
-    let line = |k: &str, f: &str| (Text::literal(tr(host, k, f)), 0xFFFF_FFFF);
-    if inside(address_rect(0.0, 0.0), frame.at) {
+    let colored = |k: &str, f: &str, color| (Text::literal(tr(host, k, f)), color);
+    let line = |k: &str, f: &str| colored(k, f, 0xFFFF_FFFF);
+    if target && named {
         out.extend([
-            line(
+            colored(
                 "create.gui.package_port.catch_packages",
                 "Catch packages addressed to...",
+                0xFF53_91E1,
             ),
-            line(
+            colored(
                 "create.gui.package_port.catch_packages_empty",
                 "Leave empty to match non-addressed",
+                0xFFAA_AAAA,
             ),
-            line(
+            colored(
                 "create.gui.package_port.catch_packages_wildcard",
                 "Use * as a text wildcard",
+                0xFFAA_AAAA,
             ),
         ]);
     } else if target && inside(mode_rect(0.0, 0.0, false), frame.at) {
@@ -422,14 +413,6 @@ fn screen_tooltip(
             "Only send packages",
         ));
     }
-}
-
-fn blink() -> bool {
-    (std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis())
-        / 300)
-        .is_multiple_of(2)
 }
 
 fn click(host: &dyn ClientHost) {
@@ -454,10 +437,12 @@ pub(super) fn screen_mouse_pressed(
             return Flow::Continue;
         };
         let [x, y] = o.origin;
-        o.editing = inside(address_rect(x, y), mouse);
-        if o.editing {
+        if inside(o.at, mouse) {
+            let shift = event.modifiers & 1 != 0;
+            (o.filter).click(host, mouse[0], shift, event.double_click);
             return Flow::Cancel;
         }
+        o.filter.blur();
         if inside(confirm_rect(x, y), mouse) {
             click(host);
             LATER.with_borrow_mut(|l| l.1 = true);
@@ -478,31 +463,29 @@ pub(super) fn screen_mouse_pressed(
 }
 
 pub(super) fn screen_key_pressed(
-    _host: &dyn ClientHost,
+    host: &dyn ClientHost,
     event: &mut ScreenKeyPressedPreEvent<'_>,
 ) -> Flow {
-    if !ours(event.screen.menu) {
+    if !ours(event.screen.menu) || event.key == "key.keyboard.escape" {
         return Flow::Continue;
     }
-    let editing = OPEN.with_borrow(|o| o.as_ref().is_some_and(|o| o.editing));
-    if !editing {
-        return Flow::Continue;
-    }
-    match event.key {
-        "key.keyboard.backspace" => OPEN.with_borrow_mut(|o| {
-            if let Some(o) = o.as_mut() {
-                o.filter.pop();
-            }
-        }),
-        "key.keyboard.enter" | "key.keyboard.keypad.enter" => OPEN.with_borrow_mut(|o| {
-            if let Some(o) = o.as_mut() {
-                o.editing = false;
-            }
-        }),
-        "key.keyboard.escape" => return Flow::Continue,
-        _ => {}
-    }
-    Flow::Cancel
+    let enter = matches!(
+        event.key,
+        "key.keyboard.enter" | "key.keyboard.keypad.enter"
+    );
+    let mut flow = Flow::Continue;
+    text_boxes(&mut |address| {
+        if !address.focused() {
+            return;
+        }
+        flow = Flow::Cancel;
+        if enter {
+            address.blur();
+        } else {
+            address.key(host, event.key, event.modifiers);
+        }
+    });
+    flow
 }
 
 pub(super) fn screen_char_typed(
@@ -513,18 +496,18 @@ pub(super) fn screen_char_typed(
         return Flow::Continue;
     }
     let c = event.c;
-    if c == '\u{a7}' || c < ' ' || c == '\u{7f}' {
-        return Flow::Cancel;
-    }
-    OPEN.with_borrow_mut(|o| {
-        if let Some(o) = o.as_mut()
-            && o.editing
-            && o.filter.chars().count() < 25
-        {
-            o.filter.push(c);
-        }
+    text_boxes(&mut |address| {
+        address.typed(c);
     });
     Flow::Cancel
+}
+
+pub(super) fn text_boxes(each: &mut dyn FnMut(&mut TextBox)) {
+    OPEN.with_borrow_mut(|o| {
+        if let Some(o) = o {
+            each(&mut o.filter);
+        }
+    });
 }
 
 /// `removed`: the address and mode go to the server at the next tick.
@@ -546,8 +529,8 @@ mod tests {
         let open = Open {
             pos: [1, -2, 3],
             frog: false,
-            filter: "ab".to_owned(),
-            editing: false,
+            filter: TextBox::new(ADDRESS_MAX, "ab"),
+            at: [0.0; 4],
             accepts: true,
             target: true,
             origin: [0.0, 0.0],
@@ -574,8 +557,8 @@ mod tests {
         OPEN.set(Some(Open {
             pos: [1, 64, -3],
             frog: true,
-            filter: "base".to_owned(),
-            editing: true,
+            filter: TextBox::new(ADDRESS_MAX, "base"),
+            at: [0.0; 4],
             accepts: false,
             target: true,
             origin: [0.0, 0.0],

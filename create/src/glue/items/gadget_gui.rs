@@ -40,35 +40,6 @@ pub(super) fn tr(host: &dyn ClientHost, key: &str) -> String {
         .unwrap_or_else(|| key.to_owned())
 }
 
-/// `IconButton.doRender`: hovered, pressed (`BUTTON_DOWN` while the left button is held over
-/// it), green, or plain; the icon at one pixel in.
-pub(super) fn icon_button(
-    draw: &mut dyn DrawContext,
-    at: [f32; 2],
-    icon: [f32; 2],
-    green: bool,
-    mouse: [f32; 2],
-    pressed: bool,
-) {
-    let hovered = inside(square(at), mouse);
-    let u = if hovered && pressed {
-        36.0
-    } else if hovered {
-        18.0
-    } else if green {
-        72.0
-    } else {
-        0.0
-    };
-    draw.sprite(WIDGETS, [u, 0.0, 18.0, 18.0], square(at), None);
-    draw.sprite(
-        ICONS,
-        [icon[0], icon[1], 16.0, 16.0],
-        [at[0] + 1.0, at[1] + 1.0, 16.0, 16.0],
-        None,
-    );
-}
-
 /// `Indicator.render`: `INDICATOR_WHITE` when on, `INDICATOR` when off.
 pub(super) fn indicator(draw: &mut dyn DrawContext, at: [f32; 2], on: bool) {
     let u = if on { 18.0 } else { 0.0 };

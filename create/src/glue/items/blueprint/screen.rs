@@ -6,11 +6,12 @@
 use super::{CHANNEL, small_model};
 use crate::glue::items::{filter_screen, filters};
 use crate::glue::net;
+use crate::glue::trains::gui::toggle_button;
 use crate::platform::{
     ClientHost, DrawContext, EntityRef, Flow, Gui3dSubject, Gui3dView, Host, MenuContainer,
     MenuPart, MenuScreen, MenuScreenFrame, MenuScreenLayout, MenuScreenOpen, MenuTransferEvent,
-    PlayerRef, RecipeTransferResult, Registrar, ScreenMouseButtonPressedPreEvent,
-    ScreenMouseButtonReleasedPreEvent, ScreenSlot, ServerHost, SoundPlay, Text, text::TextStyle,
+    PlayerRef, RecipeTransferResult, Registrar, ScreenSlot, ServerHost, SoundPlay, Text,
+    text::TextStyle,
 };
 use create_engine::blueprint::{RESULT, SECOND, SLOTS};
 use std::cell::Cell;
@@ -147,8 +148,6 @@ fn plate_turn() -> [f32; 12] {
 // The client
 
 thread_local! {
-    /// Whether the primary button is down, for the buttons' pressed look.
-    static PRESSED: Cell<bool> = const { Cell::new(false) };
     /// Whether the result is the recipe's (`inferredIcon`).
     static FROM_RECIPE: Cell<bool> = const { Cell::new(false) };
 }
@@ -231,18 +230,7 @@ fn screen_draw(host: &dyn ClientHost, frame: MenuScreenFrame<'_>, draw: &mut dyn
         (reset_button(c), [16.0, 0.0]),
         (confirm_button(c), [0.0, 16.0]),
     ] {
-        let u = match (inside(r, mouse), PRESSED.get()) {
-            (true, true) => 36.0,
-            (true, false) => 18.0,
-            _ => 0.0,
-        };
-        draw.sprite("create:gui/widgets", [u, 0.0, 18.0, 18.0], r, None);
-        draw.sprite(
-            "create:gui/icons",
-            [icon[0], icon[1], 16.0, 16.0],
-            [r[0] + 1.0, r[1] + 1.0, 16.0, 16.0],
-            None,
-        );
+        toggle_button(draw, r, icon, false, inside(r, mouse));
     }
 }
 
@@ -308,26 +296,6 @@ fn screen_tooltip(
     if let Some(hint) = hint {
         line(hint, "gray");
     }
-}
-
-pub(in crate::glue::items) fn screen_mouse_pressed(
-    _host: &dyn ClientHost,
-    event: &mut ScreenMouseButtonPressedPreEvent<'_>,
-) -> Flow {
-    if event.screen.menu == Some(MENU) {
-        PRESSED.set(event.button == 0);
-    }
-    Flow::Continue
-}
-
-pub(in crate::glue::items) fn screen_mouse_released(
-    _host: &dyn ClientHost,
-    event: &mut ScreenMouseButtonReleasedPreEvent<'_>,
-) -> Flow {
-    if event.screen.menu == Some(MENU) {
-        PRESSED.set(false);
-    }
-    Flow::Continue
 }
 
 #[cfg(test)]

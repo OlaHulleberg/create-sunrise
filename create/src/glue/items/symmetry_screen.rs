@@ -6,13 +6,13 @@
 //! hand.
 
 use super::gadget_gui::{
-    self as gui, CURIOSITIES, I_CONFIRM, corner, icon_button, inside, selection_tooltip, tr,
+    self as gui, CURIOSITIES, I_CONFIRM, corner, inside, selection_tooltip, tr,
 };
 use crate::glue::net;
+use crate::glue::trains::gui::toggle_button;
 use crate::platform::{
     ClientHost, Flow, Hand, ItemStack, SceneBlock, SceneView, ScreenMouseButtonPressedPreEvent,
-    ScreenMouseButtonReleasedPreEvent, ScreenMouseScrolledPreEvent, ScreenRenderPostEvent,
-    ScreenView,
+    ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, ScreenView,
 };
 use create_engine::scroll_input::ScrollInput;
 use create_engine::symmetry::Kind;
@@ -64,7 +64,6 @@ struct Open {
     wand: ItemStack,
     configure: Configure,
     size: [f32; 2],
-    pressed: bool,
 }
 
 thread_local! {
@@ -118,7 +117,6 @@ pub(super) fn tick(host: &mut dyn ClientHost) {
                 orientation,
             },
             size: [0.0, 0.0],
-            pressed: false,
         })
     });
     if !host.mod_screen_open(MOD) {
@@ -207,14 +205,8 @@ fn draw(
     if let Some(a) = aligns.get(c.orientation) {
         draw.text(a, [x + 51.0, y + 50.0], 0xFFFF_FFFF, true);
     }
-    icon_button(
-        draw,
-        [x + CONFIRM[0], y + CONFIRM[1]],
-        I_CONFIRM,
-        false,
-        mouse,
-        o.pressed,
-    );
+    let confirm = gui::square([x + CONFIRM[0], y + CONFIRM[1]]);
+    toggle_button(draw, confirm, I_CONFIRM, false, inside(confirm, mouse));
     // The wand, four times its size, right of the window, turned (`rotate(-70, 20, 20)`).
     let view = crate::platform::Gui3dView::new([x + 210.0, y + 77.0], 64.0, wand_turn());
     if draw
@@ -294,7 +286,6 @@ pub(super) fn screen_mouse_pressed(
         let Some(o) = o.as_mut() else {
             return false;
         };
-        o.pressed = event.button == 0;
         let (x, y) = corner(o.size, SIZE, OFFSET_X);
         event.button == 0 && inside(gui::square([x + CONFIRM[0], y + CONFIRM[1]]), mouse)
     });
@@ -308,21 +299,6 @@ pub(super) fn screen_mouse_pressed(
             });
         }
     }
-    Flow::Cancel
-}
-
-pub(super) fn screen_mouse_released(
-    host: &dyn ClientHost,
-    _event: &mut ScreenMouseButtonReleasedPreEvent<'_>,
-) -> Flow {
-    if !ours(host) {
-        return Flow::Continue;
-    }
-    OPEN.with_borrow_mut(|o| {
-        if let Some(o) = o.as_mut() {
-            o.pressed = false;
-        }
-    });
     Flow::Cancel
 }
 

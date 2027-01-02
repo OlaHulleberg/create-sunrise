@@ -630,6 +630,20 @@ impl FrogDraw {
     }
 }
 
+/// The address of the frogport at `pos` on this client, none when blank.
+pub(crate) fn address(host: &dyn ClientHost, pos: [i32; 3]) -> Option<String> {
+    let level = host.level(host.dimension())?;
+    let nbt = host.block_entity(level, pos)?.data(host)?;
+    let Tag::Compound(frog) = nbt.get(&FROG.into())? else {
+        return None;
+    };
+    let Tag::String(address) = frog.get(&"Address".into())? else {
+        return None;
+    };
+    let address = address.to_string_lossy();
+    (!address.trim().is_empty()).then_some(address)
+}
+
 /// `renderNameplateOnHover` with the address (`FrogportRenderer`): while the crosshair is on
 /// the frogport, within 64 blocks, its address a block and a quarter up as a name tag, opaque
 /// in the world and faded through walls over a translucent background, lit as the block is.
@@ -650,22 +664,9 @@ pub(super) fn submit_custom_geometry(
     if d2 > 4096.0 {
         return;
     }
-    let Some(level) = host.level(host.dimension()) else {
+    let Some((level, address)) = host.level(host.dimension()).zip(address(host, pos)) else {
         return;
     };
-    let Some(nbt) = host.block_entity(level, pos).and_then(|be| be.data(host)) else {
-        return;
-    };
-    let Some(Tag::Compound(frog)) = nbt.get(&FROG.into()) else {
-        return;
-    };
-    let Some(Tag::String(address)) = frog.get(&"Address".into()) else {
-        return;
-    };
-    let address = address.to_string_lossy();
-    if address.trim().is_empty() {
-        return;
-    }
     let light = level
         .brightness(host, crate::platform::LightLayer::Sky, pos)
         .zip(level.brightness(host, crate::platform::LightLayer::Block, pos))

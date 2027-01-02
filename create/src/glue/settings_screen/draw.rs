@@ -2,7 +2,7 @@
 
 use super::{Models, State};
 use crate::glue::lang::{translated, translated_with};
-use crate::platform::client::widgets::TextEdit;
+use crate::glue::text_box::{Look, TextBox};
 use crate::platform::text::TextStyle;
 use crate::platform::{
     ClientHost, DrawContext, Gui3dSubject, Gui3dView, GuiBlitRegion, GuiVertex, Identifier, Text,
@@ -142,30 +142,9 @@ pub(super) fn full_name(screen: &Screen, i: Index) -> String {
     format!("create:{part}.{}.{}", e.section, e.name)
 }
 
-/// The characters of `edit` a field `room` wide shows, the cursor among them.
-fn shown_part(width: &dyn Fn(&str) -> f32, edit: &TextEdit, room: f32) -> std::ops::Range<usize> {
-    let chars: Vec<char> = edit.value.chars().collect();
-    let wide = |a: usize, b: usize| width(&chars[a..b].iter().collect::<String>());
-    let cursor = edit.cursor.min(chars.len());
-    let start = (0..cursor)
-        .find(|&a| wide(a, cursor) <= room)
-        .unwrap_or(cursor);
-    let end = (cursor..=chars.len())
-        .rev()
-        .find(|&b| wide(start, b) <= room);
-    start..end.unwrap_or(cursor)
-}
-
-/// The place in the text of the field at `rect` that a click at `x` puts the cursor.
-pub(super) fn character(host: &dyn ClientHost, edit: &TextEdit, rect: Rect, x: f32) -> usize {
-    let width = |s: &str| host.text_width(&Text::literal(s)) as f32;
-    let shown = shown_part(&width, edit, rect[2] - 8.0);
-    let text: Vec<char> = edit.value.chars().collect();
-    let upto = |n: usize| width(&text[shown.start..n].iter().collect::<String>());
-    let at = shown
-        .clone()
-        .find(|&n| (upto(n) + upto(n + 1)) / 2.0 > x - rect[0] - 4.0);
-    at.unwrap_or(shown.end)
+/// Where the text of the field at `rect` is, and how wide it may be.
+pub(super) fn text_place([x, y, w, h]: Rect) -> [f32; 3] {
+    [x + 4.0, y + ((h - 8.0) / 2.0).floor(), w - 8.0]
 }
 
 pub(super) fn button(draw: &mut dyn DrawContext, rect: Rect, lit: bool) {
@@ -294,11 +273,11 @@ fn cut(draw: &dyn DrawContext, text: &str, room: f32) -> String {
     short + "..."
 }
 
-/// `EditBox` with Catnip's hint.
+/// `EditBox` with Catnip's hint: `edit` while it has the focus, else `text` from its start.
 fn field(
     draw: &mut dyn DrawContext,
     rect: Rect,
-    edit: Option<&TextEdit>,
+    edit: Option<&mut TextBox>,
     text: &str,
     colour: u32,
     hint: &str,
@@ -308,38 +287,19 @@ fn field(
         None => "widget/text_field",
     };
     draw.sprite_whole(sprite, rect, None);
-    let (x, y) = (rect[0] + 4.0, rect[1] + ((rect[3] - 8.0) / 2.0).floor());
+    let place = text_place(rect);
+    let [x, y, room] = place;
     if text.is_empty() {
         draw.text(hint, [x + 1.0, y], faded(TEXT[0], 0.6), true);
     }
-    let still = TextEdit::new(super::MOST_TYPED);
-    let room = rect[2] - 8.0;
-    let Some(edit) = edit else {
-        let mut first = still;
-        first.set_value(text);
-        first.set_cursor(0, false);
-        let shown = shown_part(&|s| draw.text_width(s), &first, room);
-        let shown: String = text.chars().take(shown.end).collect();
-        return draw.text(&shown, [x, y], colour, true);
-    };
-    let shown = shown_part(&|s| draw.text_width(s), edit, room);
-    let chars: Vec<char> = edit.value.chars().collect();
-    let part = |a: usize, b: usize| chars[a..b].iter().collect::<String>();
-    draw.text(&part(shown.start, shown.end), [x, y], colour, true);
-    let (from, to) = edit.selected();
-    let (from, to) = (from.max(shown.start), to.min(shown.end));
-    let cursor = x + draw.text_width(&part(
-        shown.start,
-        edit.cursor.clamp(shown.start, shown.end),
-    ));
-    if from < to {
-        let start = x + draw.text_width(&part(shown.start, from));
-        let wide = draw.text_width(&part(from, to));
-        draw.fill([start, y - 1.0, wide, 10.0], 0x8000_00FF);
+    if let Some(edit) = edit {
+        return edit.draw(draw, place, Look(colour, true));
     }
-    if (crate::glue::trains::gui::millis() / 300).is_multiple_of(2) {
-        draw.fill([cursor, y - 1.0, 1.0, 10.0], 0xFFD0_D0D0);
+    let mut shown = text.to_owned();
+    while draw.text_width(&shown) > room {
+        shown.pop();
     }
+    draw.text(&shown, [x, y], colour, true);
 }
 
 /// `ConfigScreen.shadowElement`: the shadow of a cogwheel as Create's block is seen there, tilted and leaning. The
@@ -415,7 +375,7 @@ fn explained(draw: &dyn DrawContext, text: &str) -> Vec<Text> {
 pub(super) fn settings(
     host: &dyn ClientHost,
     draw: &mut dyn DrawContext,
-    s: &State,
+    s: &mut State,
     mouse: [f32; 2],
 ) {
     let size = draw.size();
@@ -441,7 +401,7 @@ pub(super) fn settings(
             shadow(draw, s.spin.at(s.partial));
             match screen.page {
                 Page::Parts => parts(host, draw, screen, &layout, page_mouse),
-                _ => table(host, draw, s, &layout, page_mouse),
+                _ => table(host, draw, (screen, &mut s.edit), &layout, page_mouse),
             }
         }
     };
@@ -673,11 +633,10 @@ fn parts(
 fn table(
     host: &dyn ClientHost,
     draw: &mut dyn DrawContext,
-    s: &State,
+    (screen, edit): (&Screen, &mut TextBox),
     layout: &Layout,
     mouse: [f32; 2],
 ) -> Vec<Text> {
-    let screen = &s.screen;
     let size = draw.size();
     let title = cut(draw, &screen.title(), size[0] - 20.0);
     centred(draw, &title, (size[0] / 2.0).floor(), 15.0, TEXT[0], true);
@@ -692,10 +651,10 @@ fn table(
     let _ = draw.draw_gui(&mut |canvas| canvas.triangles(&[left, right].concat()));
     let _ = draw.with_scissor(layout.list, &mut |draw| {
         for line in &layout.lines {
-            row(draw, s, layout, line);
+            row(draw, screen, layout, line);
         }
         for w in layout.widgets.iter().filter(|w| w.listed) {
-            listed(draw, s, w, lit(screen, layout, w, mouse));
+            listed(draw, screen, edit, w, lit(screen, layout, w, mouse));
         }
         for pair in layout.widgets.windows(2) {
             if let [
@@ -731,7 +690,7 @@ fn table(
             Act::Search => {
                 let found = screen.search.trim().is_empty() || !layout.lines.is_empty();
                 let colour = if found { TEXT[0] } else { FAIL[0] };
-                let edit = (screen.focus == Some(Act::Search)).then_some(&s.edit);
+                let edit = (screen.focus == Some(Act::Search)).then_some(&mut *edit);
                 let hint = translated(host, "catnip.ui.search_hint");
                 field(draw, w.rect, edit, &screen.search, colour, &hint);
                 continue;
@@ -763,7 +722,7 @@ fn table(
 }
 
 /// `LabeledEntry.render`.
-fn row(draw: &mut dyn DrawContext, s: &State, layout: &Layout, line: &Line) {
+fn row(draw: &mut dyn DrawContext, screen: &Screen, layout: &Layout, line: &Line) {
     let [x, y, w, h] = line.rect;
     if y > layout.list[1] + layout.list[3] || y + h < layout.list[1] {
         return;
@@ -776,10 +735,10 @@ fn row(draw: &mut dyn DrawContext, s: &State, layout: &Layout, line: &Line) {
     let (name, unit) = match &line.row {
         Row::Table(table) => (table_label(table), None),
         Row::Setting(i) => {
-            if s.screen.is_changed(*i) {
+            if screen.is_changed(*i) {
                 marker(draw, [x - 10.0, y + 6.0]);
             }
-            let e = s.screen.setting(*i).0;
+            let e = screen.setting(*i).0;
             (label(e.name), comment(e).0)
         }
     };
@@ -812,8 +771,7 @@ fn marker(draw: &mut dyn DrawContext, [x, y]: [f32; 2]) {
 }
 
 /// What stands in a row beside its label.
-fn listed(draw: &mut dyn DrawContext, s: &State, w: &Widget, lit: bool) {
-    let screen = &s.screen;
+fn listed(draw: &mut dyn DrawContext, screen: &Screen, edit: &mut TextBox, w: &Widget, lit: bool) {
     let [x, y, wide, _] = w.rect;
     let c = colours(w, lit);
     match &w.act {
@@ -838,7 +796,7 @@ fn listed(draw: &mut dyn DrawContext, s: &State, w: &Widget, lit: bool) {
             icon(draw, NEXT, [x + wide - 16.0, y], c);
         }
         Act::Number(i) => {
-            let edit = (screen.focus == Some(Act::Number(*i))).then_some(&s.edit);
+            let edit = (screen.focus == Some(Act::Number(*i))).then_some(edit);
             let colour = match (w.on, screen.is_wrong(*i)) {
                 (false, _) => DARKER[1],
                 (true, true) => FAIL[0] | 0xFF00_0000,

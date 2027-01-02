@@ -14,6 +14,7 @@
 use crate::glue::names::Named as _;
 use crate::glue::net;
 use crate::glue::owned::OwnedInventory as _;
+use crate::glue::trains::gui::toggle_button;
 use crate::platform::{
     ClientHost, Compound, DrawContext, Flow, HostSide, InteractionResult, ItemPart, ItemStack,
     PlayerRef, Registrar, RegistrationContext, ScreenCharTypedPreEvent, ScreenKeyPressedPreEvent,
@@ -610,6 +611,7 @@ fn page_indicator(host: &dyn ClientHost, page: usize, pages: usize) -> String {
 
 pub(super) fn screen_render_post(host: &dyn ClientHost, event: &mut ScreenRenderPostEvent<'_>) {
     if ours(host) {
+        crate::glue::items::gadget_gui::dim(host, event.draw);
         draw(host, event.draw, event.screen.mouse);
     }
 }
@@ -819,13 +821,7 @@ fn draw(host: &dyn ClientHost, draw: &mut dyn DrawContext, cursor: [f32; 2]) {
     let (forward, back) = open.editor.page_buttons();
     let [clear, close, next, prev] = buttons(left, top);
     for (r, icon) in [(clear, cb::ICON_CLEAR_CHECKED), (close, cb::ICON_CLOSE)] {
-        let bg = if inside(r, cursor) {
-            cb::BUTTON_HOVER
-        } else {
-            cb::BUTTON
-        };
-        draw.sprite(cb::WIDGETS, bg, r, None);
-        draw.sprite(cb::ICONS, icon, [r[0] + 1.0, r[1] + 1.0, 16.0, 16.0], None);
+        toggle_button(draw, r, [icon[0], icon[1]], false, inside(r, cursor));
     }
     for (show, r, name) in [
         (forward, next, "page_forward"),
@@ -931,7 +927,9 @@ fn key(host: &dyn ClientHost, key: &str, modifiers: u32) -> bool {
         "key.keyboard.c" if edit => Key::Copy,
         "key.keyboard.v" if edit => Key::Paste,
         "key.keyboard.x" if edit => Key::Cut,
-        _ => return false,
+        "key.keyboard.escape" => return false,
+        // While an entry is written every key is its own, the inventory's too.
+        _ => return OPEN.with_borrow(|o| o.as_ref().is_some_and(|o| o.editor.editing.is_some())),
     };
     let Some(mut open) = OPEN.with_borrow_mut(Option::take) else {
         return false;
@@ -999,9 +997,10 @@ fn mouse(host: &dyn ClientHost, at: [f32; 2], pressed: bool, shift: bool) {
             .hovered([at[0] - (left + 35.0), at[1] - (top + 41.0)], &adv);
         let toggled = open.editor.click_entry(hovered, &adv);
         let on_check = hovered.is_some_and(|(_, check)| check);
+        let random = (crate::glue::trains::gui::millis() % 100) as f32 / 100.0;
         match toggled {
-            Some(true) => ui_sound(host, "create:clipboard_check", 0.25, 0.975),
-            Some(false) => ui_sound(host, "create:clipboard_erase", 0.25, 1.0),
+            Some(true) => ui_sound(host, "create:clipboard_check", 0.25, 0.95 + random * 0.05),
+            Some(false) => ui_sound(host, "create:clipboard_erase", 0.25, 0.9 + random * 0.2),
             None => {}
         }
         if !on_check && open.editor.editing.is_some() {

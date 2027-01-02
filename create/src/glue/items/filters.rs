@@ -405,7 +405,7 @@ fn fluid_container(host: &dyn Host, id: &str) -> bool {
 
 /// The fluid in bucket `id` (its `Capabilities.FluidHandler.ITEM`): what the game says, else one
 /// of a fluid that names the bucket as its own.
-fn held_fluid(host: &dyn Host, id: &str) -> Option<Fluid> {
+pub(crate) fn held_fluid(host: &dyn Host, id: &str) -> Option<Fluid> {
     let game = || {
         let states = host.block_states();
         let bucket = host.item_key(&Identifier::parse(id).ok()?)?;

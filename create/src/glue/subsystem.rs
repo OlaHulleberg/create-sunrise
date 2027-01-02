@@ -959,6 +959,9 @@ pub trait Subsystem: Sync {
         Flow::Continue
     }
 
+    /// The text boxes of the subsystem's screen that is open, for a drag that began in one.
+    fn text_boxes(&self, _each: &mut dyn FnMut(&mut super::text_box::TextBox)) {}
+
     /// `Hooks::screen_mouse_scrolled_pre`.
     fn screen_mouse_scrolled(
         &self,

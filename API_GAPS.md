@@ -833,6 +833,9 @@ API, and remove it once the API has it and the port uses it.
   Backpressure`), and a receiver can neither ask for room, wait for it nor drop the payload. 32 trains of 40,000 blocks sent to a joining
   player in one tick did it. The port spreads large sends over ticks, at a guessed rate; another server's flood still ends the
   connection. Asked in [sunrise#8558](https://github.com/sunrise-org/sunrise/issues/8558).
+- **A double click on a mod's screen**: `ScreenMouseButtonPressedPreEvent::double_click` stays false when a mod took the press before,
+  though its docs say such a press counts (seen with two clicks 10 to 150 ms apart; the chat box gets it). The port times the presses
+  itself. sunrise-org/sunrise#9100.
 - **The title's panorama behind a mod's own screen**: nothing draws it. Create's settings, opened from the main menu, stand on
   it ([`ConfigScreen.java`](https://github.com/Creators-of-Create/Ponder/blob/43a97d70d04de90896d42939a4306aab88c3a185/common/src/main/java/net/createmod/catnip/config/ui/ConfigScreen.java)); the port's stand on a plain
   dark ground. To ask for: a call that draws it, as `screen_transparent_background` has the blur.

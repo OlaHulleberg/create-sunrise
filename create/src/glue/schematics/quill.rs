@@ -11,6 +11,8 @@ use super::super::net;
 use crate::glue::config;
 use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedEquipment as _;
+use crate::glue::text_box::{Look, TextBox};
+use crate::glue::trains::gui::toggle_button;
 use crate::platform::text::TextStyle;
 use crate::platform::{
     ClientHost, DrawContext, Flow, Hand, Identifier, InteractionKey,
@@ -29,8 +31,6 @@ pub(super) const CHANNEL: &str = "create:schematic_quill";
 const MOD: &str = "create";
 /// `AllGuiTextures.SCHEMATIC_PROMPT`: `schematics_2`, 213 × 79.
 const PROMPT: &str = "create:gui/schematics_2";
-const WIDGETS: &str = "create:gui/widgets";
-const ICONS: &str = "create:gui/icons";
 const WIDTH: f32 = 213.0;
 const HEIGHT: f32 = 79.0;
 
@@ -43,16 +43,16 @@ struct Selection {
     range: i32,
 }
 
-/// The prompt's name field, and when it opened (for the cursor's blink).
+/// The prompt's name field, always with the focus.
 struct Prompt {
-    name: String,
-    opened: std::time::Instant,
+    name: TextBox,
 }
 
 /// What waits for the client's next tick, the screen hooks having a read-only client.
 #[derive(Default)]
 struct Later {
     close: bool,
+    discarded: bool,
     save: Option<bool>,
 }
 
@@ -164,6 +164,9 @@ pub(crate) fn face_of(pos: [i32; 3], point: [f64; 3]) -> Dir {
 /// `tick`: the block a click would pick, and the face of the selection looked at.
 pub(super) fn tick(host: &mut dyn ClientHost) {
     let later = LATER.with_borrow_mut(std::mem::take);
+    if later.discarded {
+        status_key(host, "create.schematicAndQuill.abort", &[]);
+    }
     if let Some(convert) = later.save {
         save(host, convert);
     }
@@ -289,12 +292,9 @@ pub(super) fn interaction_key(
     }
     let (first, second, selected) = SELECTION.with_borrow(|s| (s.first, s.second, s.selected));
     if second.is_some() {
-        OPEN.with_borrow_mut(|o| {
-            *o = Some(Prompt {
-                name: String::new(),
-                opened: std::time::Instant::now(),
-            })
-        });
+        let mut name = TextBox::new(NAME_MAX, "");
+        name.focus();
+        OPEN.with_borrow_mut(|o| *o = Some(Prompt { name }));
         if !host.mod_screen_open(MOD) {
             OPEN.with_borrow_mut(|o| *o = None);
         }
@@ -469,6 +469,9 @@ fn corner(size: [f32; 2]) -> (f32, f32) {
     )
 }
 
+/// `nameField.setMaxLength`.
+const NAME_MAX: usize = 35;
+
 /// The buttons, as `[x, y, w, h]`: abort, confirm, convert (`IconButton`s, `guiTop + 2` down).
 fn buttons(left: f32, top: f32) -> [[f32; 4]; 3] {
     let y = top + 2.0 + 53.0;
@@ -492,6 +495,7 @@ pub(super) fn screen_render_post(host: &dyn ClientHost, event: &mut ScreenRender
         return;
     }
     let draw: &mut dyn DrawContext = event.draw;
+    crate::glue::items::gadget_gui::dim(host, draw);
     let cursor = event.screen.mouse;
     SIZE.set(draw.size());
     let (x, y) = corner(draw.size());
@@ -517,32 +521,15 @@ pub(super) fn screen_render_post(host: &dyn ClientHost, event: &mut ScreenRender
     if let Some(k) = item_key(host, super::QUILL) {
         draw.item(k, [x + WIDTH + 6.0, y + HEIGHT - 38.0], 48.0);
     }
-    let (name, blink) = OPEN.with_borrow(|o| {
-        o.as_ref().map_or((String::new(), false), |p| {
-            (
-                p.name.clone(),
-                (p.opened.elapsed().as_millis() / 300) % 2 == 0,
-            )
-        })
+    text_boxes(&mut |name| {
+        let place = [x + 49.0, y + 2.0 + 26.0, 131.0];
+        name.draw(draw, place, Look(0xFFFF_FFFF, true));
     });
-    let at = [x + 49.0, y + 2.0 + 26.0];
-    draw.text(&name, at, 0xFFFF_FFFF, true);
-    if blink {
-        let w = draw.text_width(&name);
-        draw.text("_", [at[0] + w, at[1]], 0xFFFF_FFFF, true);
-    }
     for (r, icon) in buttons(x, y)
         .into_iter()
         .zip([[16.0, 0.0], [0.0, 16.0], [0.0, 128.0]])
     {
-        let bg = if inside(r, cursor) { 18.0 } else { 0.0 };
-        draw.sprite(WIDGETS, [bg, 0.0, 18.0, 18.0], r, None);
-        draw.sprite(
-            ICONS,
-            [icon[0], icon[1], 16.0, 16.0],
-            [r[0] + 1.0, r[1] + 1.0, 16.0, 16.0],
-            None,
-        );
+        toggle_button(draw, r, icon, false, inside(r, cursor));
     }
     // The buttons' tooltips.
     let tips = [
@@ -568,10 +555,16 @@ pub(super) fn screen_mouse_pressed(
     if event.button != 0 {
         return Flow::Cancel;
     }
+    let at = event.screen.mouse;
+    text_boxes(&mut |name| {
+        if name.holds(at) {
+            let shift = event.modifiers & 1 != 0;
+            name.click(host, at[0], shift, event.double_click);
+        }
+    });
     let size = SIZE.get();
     let (x, y) = corner(size);
     let [abort, confirm, convert] = buttons(x, y);
-    let at = event.screen.mouse;
     let click = || {
         host.play_local_sound(
             &crate::glue::items::gadget_gui::ui_sound("minecraft:ui.button.click", 1.0, 1.0),
@@ -584,7 +577,10 @@ pub(super) fn screen_mouse_pressed(
             s.first = None;
             s.second = None;
         });
-        LATER.with_borrow_mut(|l| l.close = true);
+        LATER.with_borrow_mut(|l| {
+            l.discarded = true;
+            l.close = true;
+        });
         OPEN.with_borrow_mut(|o| *o = None);
     } else if inside(confirm, at) {
         click();
@@ -617,21 +613,17 @@ pub(super) fn screen_key_pressed(
             });
             Flow::Cancel
         }
-        "key.keyboard.backspace" => {
-            OPEN.with_borrow_mut(|o| {
-                if let Some(p) = o.as_mut() {
-                    p.name.pop();
-                }
+        "key.keyboard.escape" => Flow::Continue,
+        // Typing goes to the field, not to the game's keys (the inventory key closing it).
+        key => {
+            text_boxes(&mut |name| {
+                name.key(host, key, event.modifiers);
             });
             Flow::Cancel
         }
-        "key.keyboard.escape" => Flow::Continue,
-        // Typing goes to the field, not to the game's keys (the inventory key closing it).
-        _ => Flow::Cancel,
     }
 }
 
-/// `EditBox.charTyped`, at most 35 characters.
 pub(super) fn screen_char_typed(
     host: &dyn ClientHost,
     event: &mut ScreenCharTypedPreEvent<'_>,
@@ -640,16 +632,18 @@ pub(super) fn screen_char_typed(
         return Flow::Continue;
     }
     let c = event.c;
-    if c != '\u{a7}' && c >= ' ' && c != '\u{7f}' {
-        OPEN.with_borrow_mut(|o| {
-            if let Some(p) = o.as_mut()
-                && p.name.chars().count() < 35
-            {
-                p.name.push(c);
-            }
-        });
-    }
+    text_boxes(&mut |name| {
+        name.typed(c);
+    });
     Flow::Cancel
+}
+
+pub(super) fn text_boxes(each: &mut dyn FnMut(&mut TextBox)) {
+    OPEN.with_borrow_mut(|o| {
+        if let Some(p) = o {
+            each(&mut p.name);
+        }
+    });
 }
 
 /// The prompt closed (Escape, or a button): forgotten unless a save waits.
@@ -668,7 +662,7 @@ pub(super) fn screen_closing(host: &dyn ClientHost, screen: &ScreenView<'_>) {
 fn save(host: &mut dyn ClientHost, convert: bool) {
     let name = OPEN
         .with_borrow_mut(Option::take)
-        .map(|p| p.name)
+        .map(|p| p.name.value().to_owned())
         .unwrap_or_default();
     if let Some(waiting) = SAVING.take() {
         write(host, waiting);

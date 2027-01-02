@@ -8,8 +8,10 @@
 use crate::glue::addon_calls::Role;
 use crate::glue::items::gadget_gui::{scroll_sound, scroll_tooltip, selection_tooltip};
 use crate::glue::net;
+use crate::glue::text_box::{Look, TextBox};
+use crate::glue::trains::gui::{block_beside, data_area, toggle_button};
 use crate::platform::{
-    ClientHost, DrawContext, Flow, ScreenCharTypedPreEvent, ScreenKeyPressedPreEvent,
+    ClientHost, DrawContext, Flow, SceneBlock, ScreenCharTypedPreEvent, ScreenKeyPressedPreEvent,
     ScreenMouseButtonPressedPreEvent, ScreenMouseScrolledPreEvent, ScreenRenderPostEvent,
     ScreenView, SoundPlay,
 };
@@ -347,6 +349,21 @@ pub(super) fn choice(source: Source) -> Option<(&'static str, &'static [&'static
     })
 }
 
+/// What the source's choice is titled (`titled`).
+fn choice_title(source: Source) -> &'static str {
+    match source {
+        Source::KineticStress => "create.display_source.kinetic_stress.display",
+        Source::RedstonePower => "create.display_source.redstone_power.display",
+        Source::TimeOfDay => "create.display_source.time.format",
+        Source::FillLevel => "create.display_source.fill_level.display",
+        Source::ItemThroughput => "create.display_source.item_throughput.interval",
+        Source::ListItems | Source::ListFluids | Source::Scoreboard => {
+            "create.display_source.value_list.display"
+        }
+        _ => "create.gui.scrollInput.defaultTitle",
+    }
+}
+
 /// Whether the source's choice sits on the first row (`isFirstLine`), where a label would.
 /// A scoreboard's Objective text box takes the first line and its Format the second.
 fn choice_on_first_row(source: Source) -> bool {
@@ -359,8 +376,7 @@ struct Choice<'a> {
     key: &'static str,
     options: Vec<&'a str>,
     rect: [f32; 4],
-    /// An addon's modes' title.
-    title: Option<&'a str>,
+    title: &'a str,
 }
 
 fn choice_of(s: &Settings) -> Option<Choice<'_>> {
@@ -374,7 +390,7 @@ fn choice_in(offered: &Offered) -> Option<Choice<'_>> {
             key: "Mode",
             options: modes.options.iter().map(String::as_str).collect(),
             rect: choice_input(f32::from(modes.width), false),
-            title: Some(&modes.title),
+            title: &modes.title,
         });
     }
     let (key, options, width) = choice(offered.source)?;
@@ -382,21 +398,29 @@ fn choice_in(offered: &Offered) -> Option<Choice<'_>> {
         key,
         options: options.to_vec(),
         rect: choice_input(width, choice_on_first_row(offered.source)),
-        title: None,
+        title: choice_title(offered.source),
     })
 }
 
 /// `ModularGuiLine.saveValues`: the settings `from` that the source has inputs for, written over
-/// `into`'s; the others stay as they are there.
+/// `into`'s; the others stay as they are there. So does a longer text of an older link until it is changed.
 pub(super) fn save_values(offered: &Offered, from: &Config, into: &mut Config) {
+    let left = |was: Option<&String>, now: &String| {
+        crate::glue::text_box::left(was.map_or("", String::as_str), now, TEXT_MAX)
+    };
     match offered.source {
         Source::StationSummary => {
-            into.filter.clone_from(&from.filter);
+            into.filter = from.filter.as_ref().map(|f| left(into.filter.as_ref(), f));
             into.name_column = from.name_column;
             into.platform_column = from.platform_column;
         }
-        Source::Scoreboard => into.objective.clone_from(&from.objective),
-        _ if offered.labels => into.label.clone_from(&from.label),
+        Source::Scoreboard => {
+            into.objective = from
+                .objective
+                .as_ref()
+                .map(|o| left(into.objective.as_ref(), o));
+        }
+        _ if offered.labels => into.label = left(Some(&into.label), &from.label),
         _ => {}
     }
     if let Some(choice) = choice_in(offered) {
@@ -419,8 +443,8 @@ fn choice_value<'a>(config: &'a mut Config, key: &str) -> &'a mut i32 {
 
 struct Open {
     settings: Settings,
-    /// Whether the label's text box has the focus.
-    editing: bool,
+    /// The box of the first row ([`text_of`]).
+    text: TextBox,
     /// The screen's size when last drawn.
     size: [f32; 2],
 }
@@ -446,8 +470,8 @@ pub(super) fn server_message(host: &mut dyn ClientHost, channel: &str, data: &[u
     };
     OPEN.with_borrow_mut(|o| {
         *o = Some(Open {
+            text: text_box(&settings),
             settings,
-            editing: false,
             size: [0.0, 0.0],
         })
     });
@@ -491,6 +515,8 @@ fn corner(size: [f32; 2]) -> (f32, f32) {
 }
 
 /// The screen's parts, as `[x, y, w, h]` from the window's corner.
+/// `EditBox`'s own max length, which no source's box changes.
+pub(super) const TEXT_MAX: usize = 32;
 const SOURCE_INPUT: [f32; 4] = [61.0, 26.0, 135.0, 16.0];
 const LABEL_INPUT: [f32; 4] = [60.0, 47.0, 137.0, 18.0];
 const LINE_INPUT: [f32; 4] = [61.0, 105.0, 135.0, 16.0];
@@ -508,6 +534,11 @@ fn text_of(s: &mut Settings) -> &mut String {
         Some(Source::Scoreboard) => s.config.objective.get_or_insert_with(String::new),
         _ => &mut s.config.label,
     }
+}
+
+/// The chosen source's text box, its text as saved.
+fn text_box(s: &Settings) -> TextBox {
+    TextBox::new(TEXT_MAX, text_of(&mut s.clone()))
 }
 
 /// Whether the chosen source has a text box (`addTextInput`): a label, the summary's filter or
@@ -572,15 +603,19 @@ pub(super) fn screen_render_post(host: &dyn ClientHost, event: &mut ScreenRender
         return;
     }
     let size = event.draw.size();
-    let Some(open) = OPEN.with_borrow_mut(|o| {
-        o.as_mut().map(|o| {
+    OPEN.with_borrow_mut(|o| {
+        if let Some(o) = o {
             o.size = size;
-            (o.settings.clone(), o.editing)
-        })
-    }) else {
-        return;
-    };
-    draw(host, event.draw, &open.0, open.1, event.screen.mouse);
+            crate::glue::items::gadget_gui::dim(host, event.draw);
+            draw(
+                host,
+                event.draw,
+                &o.settings,
+                &mut o.text,
+                event.screen.mouse,
+            );
+        }
+    });
 }
 
 /// `DisplaySource.getName`: an addon source without that key in the client's language shows its
@@ -628,7 +663,7 @@ fn draw(
     host: &dyn ClientHost,
     draw: &mut dyn DrawContext,
     s: &Settings,
-    editing: bool,
+    text: &mut TextBox,
     mouse: [f32; 2],
 ) {
     let (x, y) = corner(draw.size());
@@ -669,48 +704,32 @@ fn draw(
                 let names: Vec<String> = s.sources.iter().map(name).collect();
                 tip = selection_tooltip(host, title, &names, s.source);
             }
-            // The station summary: its filter's text box, and its columns' scroll inputs; the
-            // scoreboard: its objective's text box.
-            if matches!(source, Source::StationSummary | Source::Scoreboard) {
+            // The first row's text box (`addTextInput`).
+            if has_text_box(s) {
                 let r = at(LABEL_INPUT, x, y);
-                draw.fill(r, 0xFF39_3939);
-                draw.fill(
-                    [r[0] + 1.0, r[1] + 1.0, r[2] - 2.0, r[3] - 2.0],
-                    0xFF0F_0F0F,
-                );
-                let mut text = if source == Source::Scoreboard {
-                    s.config.objective.clone().unwrap_or_default()
-                } else {
-                    s.config.filter.clone().unwrap_or_default()
-                };
-                if editing && (host_millis() / 300).is_multiple_of(2) {
-                    text.push('_');
-                }
-                draw.text(&text, [r[0] + 5.0, r[1] + 5.0], 0xFFFF_FFFF, true);
+                data_area(draw, [r[0], r[1] - 1.0], r[2], false);
+                let place = [r[0] + 5.0, r[1] + 4.0, r[2] - 9.0];
+                text.draw(draw, place, Look(0xFFFF_FFFF, true));
                 if inside(r, mouse) {
-                    let title = if source == Source::Scoreboard {
-                        "create.display_source.scoreboard.objective"
-                    } else {
-                        "create.display_source.station_summary.filter"
+                    let title = match source {
+                        Source::Scoreboard => "create.display_source.scoreboard.objective",
+                        Source::StationSummary => "create.display_source.station_summary.filter",
+                        _ => "create.display_source.label",
                     };
                     tip = vec![
                         styled(tr(host, title), "#5391E1", false),
                         styled(tr(host, "create.gui.schedule.lmb_edit"), "dark_gray", true),
                     ];
                 }
-                for (rect, value, _, suffix, title) in summary_inputs(&s.config)
-                    .into_iter()
-                    .filter(|_| source == Source::StationSummary)
-                {
+            }
+            // The station summary's columns.
+            if source == Source::StationSummary {
+                for (rect, value, _, suffix, title) in summary_inputs(&s.config) {
                     let r = at(rect, x, y);
-                    draw.fill(r, 0xFF39_3939);
-                    draw.fill(
-                        [r[0] + 1.0, r[1] + 1.0, r[2] - 2.0, r[3] - 2.0],
-                        0xFF5A_4A3A,
-                    );
+                    data_area(draw, [r[0], r[1] - 1.0], r[2], false);
                     draw.text(
                         &format!("{value}{suffix}"),
-                        [r[0] + 5.0, r[1] + 5.0],
+                        [r[0] + 5.0, r[1] + 4.0],
                         0xFFFF_FFFF,
                         true,
                     );
@@ -719,51 +738,22 @@ fn draw(
                     }
                 }
             }
-            // The first row: the label (`addLabelingTextBox`).
-            if chosen.labels {
-                let r = at(LABEL_INPUT, x, y);
-                draw.fill(r, 0xFF39_3939);
-                draw.fill(
-                    [r[0] + 1.0, r[1] + 1.0, r[2] - 2.0, r[3] - 2.0],
-                    0xFF0F_0F0F,
-                );
-                let mut text = s.config.label.clone();
-                if text.is_empty() && !editing {
-                    draw.text(
-                        &tr(host, "create.display_source.label"),
-                        [r[0] + 4.0, r[1] + 5.0],
-                        0xFF70_7070,
-                        false,
-                    );
-                } else {
-                    if editing && (host_millis() / 300).is_multiple_of(2) {
-                        text.push('_');
-                    }
-                    draw.text(&text, [r[0] + 4.0, r[1] + 5.0], 0xFFFF_FFFF, true);
-                }
-            }
             // The second row: the source's choice, an addon's modes among them.
             if let Some(choice) = choice_of(s) {
                 let options = &choice.options;
                 let r = at(choice.rect, x, y);
-                draw.fill(r, 0xFF39_3939);
-                draw.fill(
-                    [r[0] + 1.0, r[1] + 1.0, r[2] - 2.0, r[3] - 2.0],
-                    0xFF5A_4A3A,
-                );
+                data_area(draw, [r[0], r[1] - 1.0], r[2], false);
                 let mut c = s.config.clone();
                 let v = *choice_value(&mut c, choice.key);
                 let i = (v.max(0) as usize).min(options.len() - 1);
                 let mut option = tr(host, options[i]);
-                if choice.title.is_some() {
+                if chosen.addon.is_some() {
                     option = trimmed(&option, r[2] - 8.0, |t| draw.text_width(t));
                 }
-                draw.text(&option, [r[0] + 4.0, r[1] + 5.0], 0xFFFF_FFFF, true);
-                if let Some(title) = choice.title
-                    && inside(r, mouse)
-                {
+                draw.text(&option, [r[0] + 5.0, r[1] + 4.0], 0xFFFF_FFFF, true);
+                if inside(r, mouse) {
                     let options: Vec<String> = options.iter().map(|o| tr(host, o)).collect();
-                    tip = selection_tooltip(host, tr(host, title), &options, i);
+                    tip = selection_tooltip(host, tr(host, choice.title), &options, i);
                 }
             }
         }
@@ -810,27 +800,46 @@ fn draw(
         tip = scroll_tooltip(host, tr(host, title));
     }
     // The blocks read and written (`ElementWidget`s of their items, a barrier for none).
-    for (p, row) in [(s.source_pos, 26.0), (s.target_pos, 105.0)] {
+    let (none, some) = ("#F68989", "#F2C16D");
+    let widgets = [
+        (
+            s.source_pos,
+            26.0,
+            s.sources.is_empty(),
+            ["reading_from", "attached_side"],
+        ),
+        (
+            s.target_pos,
+            105.0,
+            s.target == 0,
+            ["writing_to", "targeted_location"],
+        ),
+    ];
+    for (p, row, missing, [does, place]) in widgets {
         let item = block_item(host, p).or_else(|| item_key(host, "minecraft:barrier"));
         if let Some(item) = item {
             draw.item(item, [x + 37.0, y + row], 16.0);
         }
+        if inside([x + 37.0, y + row, 16.0, 16.0], mouse) {
+            let line = |key: &str| tr(host, &format!("create.display_link.{key}"));
+            let color = if missing { none } else { some };
+            tip = vec![
+                styled(line(does), "white", false),
+                styled(block_named(host, p), color, false),
+                styled(line(place), "white", false),
+                styled(line("view_compatible"), "gray", false),
+            ];
+        }
+    }
+    let link = "create:display_link[facing=up,powered=false,waterlogged=false]";
+    if let Some(state) = host.block_state_id(link) {
+        let block = SceneBlock::new([0, 0, 0], state, None);
+        block_beside(draw, block, [x + SIZE[0] + 4.0, y + SIZE[1] + 4.0]);
     }
     // The confirm button (`IconButton`, `AllIcons.I_CONFIRM`).
     let b = at(CONFIRM, x, y);
     let hovered = inside(b, mouse);
-    draw.sprite(
-        "create:gui/widgets",
-        [if hovered { 18.0 } else { 0.0 }, 0.0, 18.0, 18.0],
-        b,
-        None,
-    );
-    draw.sprite(
-        "create:gui/icons",
-        [0.0, 16.0, 16.0, 16.0],
-        [b[0] + 1.0, b[1] + 1.0, 16.0, 16.0],
-        None,
-    );
+    toggle_button(draw, b, [0.0, 16.0], false, hovered);
     if !tip.is_empty() {
         let _ = draw.gui_tooltip(&tip, mouse);
     }
@@ -840,6 +849,20 @@ fn item_key(host: &dyn ClientHost, id: &str) -> Option<crate::platform::ItemKey>
     crate::platform::Identifier::parse(id)
         .ok()
         .and_then(|i| host.item_key(&i))
+}
+
+/// The name of the block at `pos`.
+fn block_named(host: &dyn ClientHost, pos: [i32; 3]) -> String {
+    let level = host.level(host.dimension());
+    let state = level.and_then(|l| l.block_state(host, pos));
+    let id = state.and_then(|s| host.block_state_string(s));
+    id.and_then(|id| {
+        Some(crate::glue::interaction::block_name(
+            host,
+            id.split('[').next()?,
+        ))
+    })
+    .unwrap_or_default()
 }
 
 /// The item of the block at `pos` this client shows (`getCloneItemStack`, by name): a nixie
@@ -857,14 +880,6 @@ fn block_item(host: &dyn ClientHost, pos: [i32; 3]) -> Option<crate::platform::I
         name
     };
     item_key(host, name)
-}
-
-/// Milliseconds for the text cursor's blink.
-fn host_millis() -> u128 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0)
 }
 
 /// A step of the input under `mouse` (`ScrollInput`): the source, the source's choice or the
@@ -934,8 +949,13 @@ pub(super) fn screen_mouse_scrolled(
     let mouse = event.screen.mouse;
     let shift = crate::glue::keys::shift(host);
     let stepped = OPEN.with_borrow_mut(|o| {
-        o.as_mut()
-            .and_then(|o| step(&mut o.settings, mouse, o.size, up, shift))
+        let o = o.as_mut()?;
+        let source = o.settings.source;
+        let pitch = step(&mut o.settings, mouse, o.size, up, shift);
+        if o.settings.source != source {
+            o.text = text_box(&o.settings);
+        }
+        pitch
     });
     if let Some(pitch) = stepped {
         scroll_sound(host, pitch);
@@ -967,7 +987,12 @@ pub(super) fn screen_mouse_pressed(
         let Some(o) = o.as_mut() else {
             return;
         };
-        o.editing = has_text_box(&o.settings) && inside(at(LABEL_INPUT, x, y), mouse);
+        if has_text_box(&o.settings) && inside(at(LABEL_INPUT, x, y), mouse) {
+            let shift = event.modifiers & 1 != 0;
+            o.text.click(host, mouse[0], shift, event.double_click);
+        } else {
+            o.text.blur();
+        }
     });
     Flow::Cancel
 }
@@ -979,31 +1004,29 @@ pub(super) fn screen_key_pressed(
     if !ours(host) {
         return Flow::Continue;
     }
-    let editing = OPEN.with_borrow(|o| o.as_ref().is_some_and(|o| o.editing));
-    if !editing {
+    if event.key == "key.keyboard.escape" {
         return Flow::Continue;
     }
-    match event.key {
-        "key.keyboard.backspace" => {
-            OPEN.with_borrow_mut(|o| {
-                if let Some(o) = o.as_mut() {
-                    text_of(&mut o.settings).pop();
-                }
-            });
+    OPEN.with_borrow_mut(|o| match o {
+        Some(o) if o.text.focused() => {
+            if matches!(
+                event.key,
+                "key.keyboard.enter" | "key.keyboard.keypad.enter"
+            ) {
+                o.text.blur();
+            } else {
+                o.text.key(host, event.key, event.modifiers);
+                keep_text(o);
+            }
             Flow::Cancel
         }
-        "key.keyboard.enter" | "key.keyboard.keypad.enter" => {
-            OPEN.with_borrow_mut(|o| {
-                if let Some(o) = o.as_mut() {
-                    o.editing = false;
-                }
-            });
-            Flow::Cancel
-        }
-        "key.keyboard.escape" => Flow::Continue,
-        // Typed letters arrive as characters; keep the game's own keys (inventory) out.
-        _ => Flow::Cancel,
-    }
+        _ => Flow::Continue,
+    })
+}
+
+/// The text typed goes to its setting.
+fn keep_text(o: &mut Open) {
+    o.text.value().clone_into(text_of(&mut o.settings));
 }
 
 pub(super) fn screen_char_typed(
@@ -1014,22 +1037,22 @@ pub(super) fn screen_char_typed(
         return Flow::Continue;
     }
     let c = event.c;
-    if c == '\u{a7}' || c < ' ' || c == '\u{7f}' {
-        return Flow::Cancel;
-    }
     OPEN.with_borrow_mut(|o| {
         if let Some(o) = o.as_mut()
-            && o.editing
+            && o.text.typed(c)
         {
-            // `EditBox`'s 32 characters for the filter.
-            let summary = o.settings.chosen_source() == Some(Source::StationSummary);
-            let text = text_of(&mut o.settings);
-            if text.chars().count() < if summary { 32 } else { 64 } {
-                text.push(c);
-            }
+            keep_text(o);
         }
     });
     Flow::Cancel
+}
+
+pub(super) fn text_boxes(each: &mut dyn FnMut(&mut TextBox)) {
+    OPEN.with_borrow_mut(|o| {
+        if let Some(o) = o {
+            each(&mut o.text);
+        }
+    });
 }
 
 /// `onClose`: the settings go to the server at the next tick.
@@ -1210,6 +1233,47 @@ mod tests {
         };
         assert_eq!(saved(&own(Source::Scoreboard, false)), scores);
         assert_eq!(saved(&addon("mymod:plain", "Plain")), before);
+    }
+
+    /// `ModularGuiLineBuilder.addTextInput`: 32 letters, whatever a client sends.
+    #[test]
+    fn a_link_s_texts_have_32_letters() {
+        let long = "x".repeat(40);
+        let sent = Config {
+            label: long.clone(),
+            filter: Some(long.clone()),
+            objective: Some(long.clone()),
+            ..Config::default()
+        };
+        let saved = |source, labels| {
+            let mut into = Config::default();
+            save_values(&own(source, labels), &sent, &mut into);
+            into
+        };
+        assert_eq!(saved(Source::KineticSpeed, true).label, long[..32]);
+        let filter = saved(Source::StationSummary, false).filter;
+        assert_eq!(filter.as_deref(), Some(&long[..32]));
+        let objective = saved(Source::Scoreboard, false).objective;
+        assert_eq!(objective.as_deref(), Some(&long[..32]));
+    }
+
+    /// The screen shows and sends 32 letters of an older link's longer label.
+    #[test]
+    fn a_longer_label_stays_until_it_is_changed() {
+        let saved = |sent: &str| {
+            let mut into = Config {
+                label: "x".repeat(40),
+                ..Config::default()
+            };
+            let sent = Config {
+                label: sent.into(),
+                ..Config::default()
+            };
+            save_values(&own(Source::KineticSpeed, true), &sent, &mut into);
+            into.label
+        };
+        assert_eq!(saved(&"x".repeat(32)), "x".repeat(40));
+        assert_eq!(saved("short"), "short");
     }
 
     #[test]

@@ -1,6 +1,11 @@
 //! Key mappings by name: vanilla's (`key.jump`) and the mod's own, resolved when asked.
 
-use crate::platform::{ClientHost, KeyRegistration, MappingError, Registrar, Text};
+use crate::platform::{ClientHost, Flow, KeyRegistration, MappingError, Registrar, Text};
+use std::cell::Cell;
+
+thread_local! {
+    static CLOSE: Cell<bool> = const { Cell::new(false) };
+}
 
 const SHIFT: &str = "shift_modifier";
 const CTRL: &str = "ctrl_modifier";
@@ -85,4 +90,20 @@ pub fn mod_consume_click(host: &mut dyn ClientHost, owner: &str, id: &str) -> bo
     host.mod_key_mapping(owner, id)
         .and_then(|m| m.consume_click(host))
         .unwrap_or(false)
+}
+
+/// `AbstractSimiScreen.keyPressed`: the inventory key closes the mod's screen that left the key
+/// alone, at the next client tick.
+pub fn inventory_closes(host: &dyn ClientHost, key: &str) -> Flow {
+    if host.mod_screen() != Some("create") || !is(host, "key.inventory", key) {
+        return Flow::Continue;
+    }
+    CLOSE.set(true);
+    Flow::Cancel
+}
+
+pub fn client_tick(host: &mut dyn ClientHost) {
+    if CLOSE.take() && host.mod_screen() == Some("create") {
+        host.mod_screen_close("create");
+    }
 }
