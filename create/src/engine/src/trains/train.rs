@@ -183,6 +183,9 @@ pub struct Train {
     pub fuel: Fuel,
     /// Driven this tick against the way its controls face, not to brake (`backwardsDriver`).
     pub backwards: bool,
+    /// Its front passed a signal into a section another train holds (`frontSignalListener`'s
+    /// `isOccupiedUnless`), until the glue takes it; not saved.
+    pub ran_red: bool,
     /// Where each carriage is in each level it is in (`Carriage.entities`), parallel to
     /// `carriages`. Worked out again from the points, not saved.
     pub presence: Vec<Vec<Dimensional>>,
@@ -298,6 +301,7 @@ impl Train {
             crashed: false,
             fuel: Fuel::default(),
             backwards: false,
+            ran_red: false,
             presence: Vec::new(),
         };
         t.remember(net);
@@ -695,7 +699,7 @@ impl Train {
 
     /// `frontSignalListener`: a signal the front passed reserves the section beyond for it, which
     /// it now occupies (`occupy`).
-    fn passed(&mut self, net: &Network, occ: &mut Occupancy, before: Point, after: Point) {
+    fn passed(&mut self, net: &Network, occ: &mut Occupancy, me: u32, before: Point, after: Point) {
         let mut on = |edge: usize, from: f64, to: f64| {
             for &(pos, mark) in &net.marks[edge] {
                 if let Mark::Signal(b) = mark
@@ -703,6 +707,7 @@ impl Train {
                     && pos <= to
                 {
                     let entered = net.beyond(b, side_of(edge));
+                    self.ran_red |= occ.occupied_unless(entered, me);
                     occ.reserve(entered, b);
                     self.reserved.retain(|p| {
                         net.signal_side(*p)
@@ -775,7 +780,7 @@ impl Train {
             let before = self.leading(g, self.speed >= 0.0);
             let (_, blocked, stress) =
                 self.travel(g, self.speed, &mut Control::Steer(steer), false);
-            self.passed(net, occ, before, self.leading(g, self.speed >= 0.0));
+            self.passed(net, occ, me, before, self.leading(g, self.speed >= 0.0));
             if blocked {
                 self.speed = 0.0;
                 return Run::Blocked;
@@ -800,8 +805,10 @@ impl Train {
             } else {
                 (self.speed + self.pace().acceleration).min(0.0)
             };
+            let before = self.leading(g, self.speed >= 0.0);
             let (_, blocked, stress) =
                 self.travel(g, self.speed, &mut Control::Steer(steer), false);
+            self.passed(net, occ, me, before, self.leading(g, self.speed >= 0.0));
             if blocked {
                 self.speed = 0.0;
                 return Run::Blocked;
@@ -887,7 +894,7 @@ impl Train {
             &mut Control::Path(&mut nav.path),
             approaching,
         );
-        self.passed(net, occ, before, self.leading(g, !nav.behind));
+        self.passed(net, occ, me, before, self.leading(g, !nav.behind));
         nav.distance -= moved * dir;
         // The stress check comes before the arrival, which a cancelled navigation does not reach.
         if !blocked && self.derail_by_stress(stress) {

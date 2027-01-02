@@ -1221,6 +1221,12 @@ pub(super) fn checkout(lv: &mut ServerLevel<'_>, player: PlayerRef, ticker: [i32
     pay_into(lv, ticker, paid);
     let address = super::text(items::custom(&stack).get(&LIST_ADDRESS.into()));
     let order = Order::simple(wanted);
+    with(dim, |n| {
+        if let Some(t) = n.tickers.get_mut(&ticker) {
+            t.previous.clone_from(&address);
+        }
+        n.unsaved.push((ticker[0] >> 4, ticker[2] >> 4));
+    });
     super::broadcast(
         lv,
         list.network,
@@ -2475,6 +2481,40 @@ mod deployer_tests {
                         }
                     }
                 });
+            },
+        );
+    }
+
+    /// `StockTickerBlockEntity.broadcastPackageRequest`: the keeper's screen opens with it.
+    #[test]
+    fn a_shopping_list_s_address_stays_on_its_ticker() {
+        use crate::glue::deployer_clicks::{PLAYER, run};
+        use crate::platform::prelude::PlayersHost as _;
+        run(
+            "glue::stock::shop::deployer_tests::a_shopping_list_s_address_stays_on_its_ticker",
+            &[("create:stock_ticker[facing=north]", 0)],
+            &["create:shopping_list"],
+            |s| {
+                let ticker = [2, 64, 2];
+                with(0, |n| {
+                    let t = super::super::Ticker {
+                        network: Some(5),
+                        ..Default::default()
+                    };
+                    n.tickers.insert(ticker, t);
+                });
+                let list = List {
+                    purchases: Vec::new(),
+                    owner: 1,
+                    network: 5,
+                };
+                let stack = list_stack(s, &list, "Depot 3").unwrap();
+                s.act(PLAYER, Some(&stack));
+                let player = s.player(PLAYER).unwrap();
+                checkout(&mut s.level(), player, ticker);
+                let previous = with(0, |n| n.tickers[&ticker].previous.clone());
+                assert_eq!(previous, "Depot 3");
+                assert!(items::held(s, player, Hand::Main).is_none());
             },
         );
     }

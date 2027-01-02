@@ -1476,6 +1476,7 @@ pub(in crate::glue) mod tests {
                 crashed: false,
                 fuel: Default::default(),
                 backwards: false,
+                ran_red: false,
                 presence: vec![vec![Dimensional {
                     dim: 0,
                     position_anchor: None,

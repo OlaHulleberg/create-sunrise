@@ -1023,7 +1023,7 @@ impl BlockPart for TrackClick {
 }
 
 /// `StationBlockEntity.trackClicked` for each station in assembly mode whose assembly area
-/// (`assemblyAreas`: its assembly track but the last block) holds `pos`: at a place a bogey
+/// (`assemblyAreas`: its assembly track but the last block, unless it is as long as it may be) holds `pos`: at a place a bogey
 /// may stand (`isValidBogeyOffset`: the first right after the station's track, the others
 /// three on from it and two clear of each other), a small bogey goes on the track (what stood
 /// there broken, one railway casing used outside creative, which needs one); elsewhere a
@@ -1049,7 +1049,8 @@ fn track_clicked(
         let Some((run, found)) = assembly_track(lv, station) else {
             continue;
         };
-        let area = &run[..run.len().saturating_sub(1)];
+        let whole = run.len() as i32 == config::rules().max_assembly_length - 1;
+        let area = &run[..run.len().saturating_sub(usize::from(!whole))];
         let Some(offset) = area.iter().position(|p| *p == pos) else {
             continue;
         };
@@ -1111,6 +1112,11 @@ fn bogey_clicked(
     else {
         return false;
     };
+    // `ProperWaterloggedBlock.withWater`, which looks at the track's place.
+    let wet = lv
+        .block_state(pos)
+        .is_some_and(|s| crate::glue::server::is_water_source(&*lv.host, s));
+    let bogey = crate::glue::server::with_waterlogged(&*lv.host, bogey, wet);
     if !lv.set_state(up, bogey, update_all()) || !crate::glue::items::use_one(lv.host, player, hand)
     {
         return false;
@@ -1845,6 +1851,34 @@ pub(super) mod tests {
                         w.railway.observers[&observer].lit
                     });
                     assert_eq!(lit, Some(true));
+                });
+            },
+        );
+    }
+
+    /// `refreshAssemblyInfo` stops at `maxAssemblyLength` with the last block still its own.
+    #[test]
+    fn the_longest_assembly_track_takes_a_bogey_on_its_last_block() {
+        use crate::glue::trains::test_server::isolated_assembly;
+        isolated_assembly(
+            "glue::trains::assembly::tests::the_longest_assembly_track_takes_a_bogey_on_its_last_block",
+            || {
+                let (mut s, mut world) = kept_rig();
+                let most = config::rules().max_assembly_length;
+                let last = TARGET.track[0] + most - 1;
+                for x in 10..=last + 20 {
+                    world.railway.set_track(at([x, 64, 0]), TrackShape::Xo);
+                }
+                world.ensure_railway();
+                with_test_world(world, || {
+                    s.fake.join(1, 1);
+                    let player = (&s as &dyn ServerHost).player(1).unwrap();
+                    s.set_game_mode(1, crate::platform::GameMode::Creative);
+                    let hand = crate::platform::Hand::Main;
+                    for (x, takes) in [(last, true), (last + 1, false)] {
+                        let clicked = track_clicked(&mut s.level(), player, hand, None, [x, 64, 0]);
+                        assert_eq!(clicked, takes, "{x}");
+                    }
                 });
             },
         );

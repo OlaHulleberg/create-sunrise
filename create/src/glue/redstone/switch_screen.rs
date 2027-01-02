@@ -211,7 +211,7 @@ pub(super) fn open(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3]) {
 }
 
 /// The client's settings (`ConfigureThresholdSwitchPacket.applySettings`, from within 20
-/// blocks of the switch) or its question for what the switch reads.
+/// blocks past the player's reach) or its question for what the switch reads.
 pub(super) fn client_message(
     host: &mut dyn ServerHost,
     player: PlayerRef,
@@ -225,22 +225,15 @@ pub(super) fn client_message(
     let (Some(what), Some(pos)) = (r.u8(), r.pos()) else {
         return true;
     };
-    let Some(dimension) = player.dimension(&*host).map(|d| d.to_string()) else {
-        return true;
-    };
-    let may = if what == 0 {
-        net::configurable(&*host, player, pos, 20.0).is_some()
+    // What the switch reads is asked for by whoever has its screen open, an adventure player too.
+    let dimension = if what == 0 {
+        net::configurable(&*host, player, pos, 20.0)
     } else {
-        player.entity().position(&*host).is_some_and(|at| {
-            (0..3)
-                .map(|i| (at[i] - (f64::from(pos[i]) + 0.5)).powi(2))
-                .sum::<f64>()
-                <= 20.0 * 20.0
-        })
+        net::reaches(&*host, player, pos, 20.0)
     };
-    if !may {
+    let Some(dimension) = dimension else {
         return true;
-    }
+    };
     let Some(mut lv) = ServerLevel::new(host, &dimension) else {
         return true;
     };

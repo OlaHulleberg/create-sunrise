@@ -69,6 +69,15 @@ pub(crate) fn drivers(train: u32) -> Vec<u128> {
     })
 }
 
+/// The player holding the controls of carriage `car` of `train` (`getControllingPlayer`).
+pub(super) fn driver_of(train: u32, car: usize) -> Option<u128> {
+    CONTROLLING.with_borrow(|c| {
+        c.iter()
+            .find(|c| c.at.train == train && usize::from(c.at.car) == car)
+            .map(|c| c.player)
+    })
+}
+
 impl Subsystem for TrainControls {
     fn world_closed(&self) {
         INPUTS.with_borrow_mut(Vec::clear);
@@ -830,6 +839,30 @@ mod tests {
     use crate::platform::prelude::*;
     use crate::platform::testing::FakeHost;
     use crate::platform::wire::Reader;
+
+    /// `Carriage`'s collision asks the carriage that hits who drives it (`getControllingPlayer`).
+    #[test]
+    fn a_carriage_s_driver_holds_its_own_controls() {
+        let held = |car, player| Controlling {
+            dim: 0,
+            at: Target {
+                train: 7,
+                car,
+                local: [0; 3],
+            },
+            player,
+            inverted: false,
+            driving: Driving::default(),
+            hud: 0,
+        };
+        CONTROLLING.with_borrow_mut(|c| *c = vec![held(0, 1), held(2, 2)]);
+        assert_eq!(
+            [0, 1, 2].map(|car| driver_of(7, car)),
+            [Some(1), None, Some(2)]
+        );
+        assert_eq!(driver_of(8, 0), None);
+        CONTROLLING.with_borrow_mut(Vec::clear);
+    }
     use crate::platform::{
         BackendRef, ClientBackendMutRef, ClientModifiers, MappingError, ModKeyMappingRef,
         ModKeyRefusal, PayloadAccepted, PayloadBytes, PayloadId, PayloadSendError, Text,

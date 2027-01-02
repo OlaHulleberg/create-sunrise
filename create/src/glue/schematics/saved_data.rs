@@ -676,20 +676,30 @@ pub(in crate::glue) fn carried(host: &dyn Host, stack: &ItemStack) -> Option<Ite
     Some(stack)
 }
 
-fn holds_components(components: &Compound) -> bool {
-    let inside = |e: &Tag| {
-        let Tag::Compound(e) = e else { return false };
-        let stack = match e.get(&"item".into()) {
-            Some(Tag::Compound(stack)) => stack,
-            _ => e,
-        };
-        matches!(stack.get(&"components".into()), Some(Tag::Compound(c)) if holds_components(c))
+/// Whether a stack in a container saved as `data` has what Create for Java kept in its components.
+pub(in crate::glue) fn holds_carried(data: &Compound) -> bool {
+    match (data.get(&"Items".into()), data.get(&"item".into())) {
+        (Some(Tag::List(all)), _) => all.iter().any(stack_holds),
+        (_, Some(one)) => stack_holds(one),
+        _ => false,
+    }
+}
+
+fn stack_holds(e: &Tag) -> bool {
+    let Tag::Compound(e) = e else { return false };
+    let stack = match e.get(&"item".into()) {
+        Some(Tag::Compound(stack)) => stack,
+        _ => e,
     };
+    matches!(stack.get(&"components".into()), Some(Tag::Compound(c)) if holds_components(c))
+}
+
+fn holds_components(components: &Compound) -> bool {
     components.iter().any(|(key, value)| {
         let key = key.to_string_lossy();
         let held = create_engine::java_contents::HOLDS.contains(&&*key);
         key.starts_with("create:") && key != create_engine::mounted::DATA_KEY
-            || held && matches!(value, Tag::List(list) if list.iter().any(inside))
+            || held && matches!(value, Tag::List(list) if list.iter().any(stack_holds))
     })
 }
 

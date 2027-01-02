@@ -42,6 +42,40 @@ the same items, promises paid in another level, networks read while the overworl
 Not tried: the End, `/tick freeze` with a network over two levels, packages travelling between levels, the "remove auto-schedule" tip, a train with an engine at both ends in the station's
 screen, item tips in the package filter.
 
+## Tracks, trains, and machines not compared before (branch `fix/machine-ticks-3`, #906), in game on Dev `814d486`
+
+Main (`b17b4312`) and the branch by the same script, in a single player world and on a dedicated server with a joined client; building in creative, playing in
+survival with 20 health and no effects. Both modes gave the same.
+
+| | Main | Branch |
+| --- | --- | --- |
+| A train stands where a curve crosses its straight track, another comes along the curve, a signal before the crossing | they crash into each other | it waits at the signal, and goes on when the first has left |
+| A schedule to the station `Ba?`, one named `Ba1` | stays | goes there |
+| The wrench on a train, six seconds later | the action bar is empty | still says what to do |
+| A bogey put on a track in water | dry | holds water |
+| Filling a cross section of nine item vaults, standing in two of its places | nine placed, the player inside them (hurt in single player) | seven placed, seven used, not hurt |
+| A nixie tube put into grass by its south side, looking steeply down | as on a wall, facing south | on the floor |
+| Two players write on one placed clipboard (server) | the last to close wins | each sees the other's lines, both are kept |
+| Its screen, 18 blocks off | stays open | closes |
+| Breaking an end of a curve (single player, in creative) | particles at the end only | along the whole curve |
+| Two scheduled trains, a curve crossing a line, 72,000 ticks (single player, most of it sprinted with the player in creative) | crashed into each other within 6,000, 0.2.15 too (server) | both still going |
+| That yard running in 0.2.15, opened with the branch, and back (server) | | trains, schedules and stations kept, both go on |
+| A package by train through a portal to a postbox in the Nether (server) | the train never leaves | there after 12 s |
+| A zombie after a villager, a track between them (single player) | walks over it | keeps off; casing, shafts, basin and harvester are passed |
+| A train driven past a red signal by hand (single player) | the advancement comes well before the signal | at the signal |
+| Poplar planks on a small and a large water wheel (single player) | refused | taken, kept after opening again |
+
+Held by tests only: the sounds of tracks, vaults and tanks; who gets the roadkill advancement; reach and game mode of the
+ejector's, package port's and threshold switch's messages; the last block of the longest assembly track; the address a shopping list
+leaves on its stock ticker. Without a test or play: waiting for idle cargo counts a tick later, a named blank clipboard on a nixie tube, the sound of clearing a tuned stock link,
+the clipboard's page and close sounds.
+
+Compared by reading Create's source: every class of the track, signal, station, observer, navigation and schedule rules, item vault, nixie tube, flywheel, redstone contact,
+clipboard, stock link and stock ticker. Not read: the stock keeper's and the station's screens, what draws signals and stations, `Carriage`, `TravellingPoint` and `TrainMigration`.
+
+Finding the crossings, when a track or signal changes or the world opens: 1.5 ms of 8.8 with 2,176 edges, 38.6 of 255 with 39,350 (busy machine). No difference in a tick with 50 trains.
+Not played: three or more trains, bridges and slopes at a crossing, relocating with two players, roadkill.
+
 ## Values, advancements, data, sounds and screens (branch `fix/values-1`, #906), in game on Dev `814d486`
 
 Main (`daf1a678`) and the branch by the same script, in a single player world and on a dedicated server with a joined client; building in creative, playing in survival
@@ -112,7 +146,19 @@ the old version, a world has what the old version gets wrong after its own crash
 A hopper over, one under and one beside a standing train's chest and a running deployer facing it moved nothing (single player).
 Create for Java's deployers pass over contraptions too.
 
-Not played: two players in one open chest at the crash, a power cut (the kill ends the game, not the disk), addons' storages, a train that passes goods from one file's
+**Two players at one train's chest** (branch `fix/release-0216`), on a server with two joined clients, both in survival with 20 health. Each has the chest open, A takes 41 of its 105 lapis, and the server is
+killed before A's own file is written. The version above asked both players' files what they had, and the one who left had theirs written.
+
+| Of 105 lapis after the kill | 0.2.15 | Before | Now |
+| --- | --- | --- | --- |
+| B leaves, killed 4 or 60 s later | 105 | 64 | 105 |
+| B takes 11 books and leaves | | 64, the books with B | 105, the books with B |
+| Nobody leaves, also with B taking the books; A puts the lapis back and B leaves; only A has it open and B leaves | 105 (two of the four) | 105 | 105 |
+
+15 rounds of both clicking at once, with saves, leaves, kills and closings: nothing twice, and nothing gone but 41 lapis in one round that saved the world just before the kill. Played by itself: a stack on the
+cursor as the world is saved and the server killed is gone, out of the train's chest and out of one on the ground, now, before and in 0.2.15; whether it was on the cursor in that round wasn't written down. Left as it is: of 41 a player took, one thrown on the ground before the kill is gone when its chunk wasn't written (0.2.15 lost all 41).
+
+Not played: a power cut (the kill ends the game, not the disk), addons' storages, a train that passes goods from one file's
 side to another's just before the crash (see [API_GAPS.md](API_GAPS.md); the tests cover it).
 
 After the merge with #1664 to #1666 played again, both modes: 8 kills, 20 of the random rounds, the cut `railway.nbt` and three kills in the opening, nothing off; after #1667 two kills a mode, nothing off. The rest
@@ -249,8 +295,34 @@ files were written after Create 6.0.10's source, not saved by Create for Java it
 
 Played again in review, both modes. Found and mended there: gold that a hopper or a player's chest took was there twice (14 of 7) when the game was killed
 before the next world save, and two stacks of one item at one wheel came back as 13 of 10; then right 16 of 16. 24 stations, 18 signals and 18 observers stayed through
-unloading, half loaded lines, `/clone`, kills and worlds of 0.2.14. An item of Create's takes one tick more at each idle hopper: ten hoppers 85 ticks, main 75; 200 busy ones
-carry as many a minute as on main at the same tick time.
+unloading, half loaded lines, `/clone`, kills and worlds of 0.2.14.
+
+### Hoppers wait for nothing again (branch `fix/release-0216`)
+
+The version above held a hopper's first move of an item of Create's back a tick, in every world, and so changed the order of what hoppers carry. Now no move is held back.
+What the game's containers hold of Java's is read as their column loads, and only in a world another game had.
+
+A new world, in single player and on a server with a joined client, a survival player with 20 health beside it: 195 containers written down at every tick, 1441 ticks, in 0.2.15, before and now. In it: lines
+of 1, 4 and 10 hoppers with 18 kinds at once, one by one and in a stream; item sorters with a filter of 18 and overflow safe ones with 41, alone and four in a row, for items of Create's and the game's, one by
+one and in streams; a hopper under a furnace, a barrel, a double chest, a chest and a shulker box, into and out of a chest minecart, a hopper minecart, and a vault between two hoppers.
+
+| | Before | Now |
+| --- | --- | --- |
+| Containers that differ from 0.2.15 in an item, its slot or its tick | 183 of 195 | none of 195 |
+
+The same for a world made as Create for Java saves it, opened in both modes (by a `level.dat` that names NeoForge; no Java game wrote it):
+
+| | Before | Now |
+| --- | --- | --- |
+| 88 chests and barrels over hoppers as the world loads, 6 in the Nether, 28 come to on foot, with filters, attribute filters and packages | all read, each in another order than it was | all read, in order |
+| The 88 after the world is opened again | as they were | as they were |
+| Two sorters built in Java, for filters and attribute filters, both passing | everything in the overflow chest | each in its own chest, also after opening again |
+| A chest whose loot isn't made yet | left alone | left alone |
+
+None of 4605 hopper moves in each mode came before its column was read. Reading took 55 to 61 ms in the first tick of the world's first opening (88 containers to read), 26 ms at most once more, 3 to 4 ms as it was opened again, and mostly
+under 0.5 ms for the columns that came later.
+
+Not read: Java's stacks that a structure or a command puts into a column that is loaded, until it loads again, and those in chest minecarts and boats, until a player or one of Create's blocks takes them.
 
 Not played, by tests only: an addon's own `create:` component on a stack in a box, an addon's block that `acts_as` Create's, signals and observers a column lacks,
 what fell beside a train written with its chunk or with a player who leaves.

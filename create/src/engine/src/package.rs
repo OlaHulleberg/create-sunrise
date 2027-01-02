@@ -151,7 +151,9 @@ impl Glob {
     /// Java's regex rejects (Create would throw): no match here.
     pub fn matches(&self, text: &str) -> bool {
         let s: Vec<char> = text.chars().collect();
-        go(&self.0, &s, 0, &mut |i| i == s.len())
+        let mut from = vec![false; s.len() + 1];
+        from[0] = true;
+        ends(&self.0, &s, from)[s.len()]
     }
 }
 
@@ -319,42 +321,60 @@ fn any(c: char) -> bool {
     !matches!(c, '\n' | '\r' | '\u{0085}' | '\u{2028}' | '\u{2029}')
 }
 
-/// Whether `toks` match `s` from `i`, ending where `k` accepts (a backtracking regex matcher).
-fn go(toks: &[Tok], s: &[char], i: usize, k: &mut dyn FnMut(usize) -> bool) -> bool {
-    let Some((t, rest)) = toks.split_first() else {
-        return k(i);
+/// Where `toks` can end in `s`, begun at any of the places `from` marks (`s.len() + 1` of them).
+/// All ways at once: a row of `*` costs no more than its length, where a matcher that goes back
+/// tries every way to share the text between them.
+fn ends(toks: &[Tok], s: &[char], mut from: Vec<bool>) -> Vec<bool> {
+    let none = || vec![false; s.len() + 1];
+    // One character on, where it is one that `takes`.
+    let step = |from: &[bool], takes: &dyn Fn(char) -> bool| {
+        let mut to = none();
+        for (i, &c) in s.iter().enumerate() {
+            to[i + 1] = from[i] && takes(c);
+        }
+        to
     };
-    match t {
-        Tok::Lit(c) => s.get(i) == Some(c) && go(rest, s, i + 1, k),
-        Tok::Any => s.get(i).is_some_and(|&c| any(c)) && go(rest, s, i + 1, k),
-        Tok::Set(negated, items) => {
-            s.get(i)
-                .is_some_and(|&c| items.iter().any(|&(a, b)| (a..=b).contains(&c)) != *negated)
-                && go(rest, s, i + 1, k)
-        }
-        Tok::Star => {
-            let mut end = i;
-            while end < s.len() && any(s[end]) {
-                end += 1;
+    let either = |alts: &[Vec<Tok>], from: &[bool]| {
+        let mut to = none();
+        for alt in alts {
+            for (to, end) in to.iter_mut().zip(ends(alt, s, from.to_vec())) {
+                *to |= end;
             }
-            (i..=end).rev().any(|j| go(rest, s, j, k))
         }
-        Tok::Group(alts) => alts
-            .iter()
-            .any(|alt| go(alt, s, i, &mut |j| go(rest, s, j, k))),
-        Tok::NotAhead(alts) => {
-            !alts.iter().any(|alt| go(alt, s, i, &mut |_| true)) && go(rest, s, i, k)
-        }
-        Tok::NotBehind(alts) => {
-            if alts.iter().flatten().any(|t| *t == Tok::Star) {
-                return false;
+        to
+    };
+    for t in toks {
+        from = match t {
+            Tok::Lit(l) => step(&from, &|c| c == *l),
+            Tok::Any => step(&from, &any),
+            Tok::Set(negated, items) => step(&from, &|c| {
+                items.iter().any(|&(a, b)| (a..=b).contains(&c)) != *negated
+            }),
+            Tok::Star => {
+                for (i, &c) in s.iter().enumerate() {
+                    from[i + 1] |= from[i] && any(c);
+                }
+                from
             }
-            !alts
-                .iter()
-                .any(|alt| (0..=i).any(|j| go(alt, s, j, &mut |e| e == i)))
-                && go(rest, s, i, k)
-        }
+            Tok::Group(alts) => either(alts, &from),
+            Tok::NotAhead(alts) => {
+                for i in 0..from.len() {
+                    if from[i] {
+                        let mut here = none();
+                        here[i] = true;
+                        from[i] = !either(alts, &here).contains(&true);
+                    }
+                }
+                from
+            }
+            Tok::NotBehind(alts) if alts.iter().flatten().any(|t| *t == Tok::Star) => none(),
+            Tok::NotBehind(alts) => {
+                let behind = either(alts, &vec![true; s.len() + 1]);
+                from.iter().zip(behind).map(|(f, b)| *f && !b).collect()
+            }
+        };
     }
+    from
 }
 
 /// A slot of an inventory as packing sees it: its stack (compared by `K`), count, the item's
@@ -570,6 +590,11 @@ mod tests {
         // A dash at the end of a set is itself.
         assert!(Glob::new("[a-]").matches("-"));
         assert!(Glob::new("x,y").matches("x,y"));
+        // Done at once, not after every way to share the text between the stars.
+        let name = "a".repeat(64);
+        assert!(!Glob::new(&format!("{}b", "*a".repeat(20))).matches(&name));
+        assert!(!Glob::new(&format!("{}b", "*".repeat(40))).matches(&name));
+        assert!(Glob::new(&"*a".repeat(20)).matches(&name));
     }
 
     fn slot(key: &'static str, count: u32) -> Option<Slot<&'static str>> {

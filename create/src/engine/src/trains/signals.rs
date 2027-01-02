@@ -3,17 +3,21 @@
 
 use super::railway::Railway;
 use super::train::TrainOnTrack;
+use crate::network::crossings::ring_of;
 use crate::network::{Network, Place, SignalType};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// The signal sections in a tick (`SignalEdgeGroup`): which trains stand in each (two distinct
 /// ones are enough to tell whether another train than the one asking does), the boundary each is
 /// reserved for this tick (`reserved`, cleared every tick as Create's `GlobalRailwayManager.tick`
-/// does), and each boundary side held red by redstone (`isForcedRed`).
+/// does), the sections that cross each other (`intersecting`), held together, and each boundary
+/// side held red by redstone (`isForcedRed`).
 #[derive(Clone, Debug, Default)]
 pub struct Occupancy {
     slots: Vec<[u32; 2]>,
     reserved: Vec<Option<usize>>,
+    crossing: Arc<[usize]>,
     pub forced: Vec<[bool; 2]>,
 }
 
@@ -23,6 +27,7 @@ impl Occupancy {
         self.slots.resize(net.section_slots(), [0, 0]);
         self.reserved.clear();
         self.reserved.resize(net.section_slots(), None);
+        self.crossing.clone_from(&net.crossing);
         if net.signals.is_empty() {
             return;
         }
@@ -52,23 +57,28 @@ impl Occupancy {
         }
     }
 
-    /// `SignalEdgeGroup.isOccupiedUnless(train)`: reserved, or held by another train.
+    /// `SignalEdgeGroup.isOccupiedUnless(train)`: it or one that crosses it is reserved, or held
+    /// by another train.
     pub fn occupied_unless(&self, section: usize, me: u32) -> bool {
-        self.reserved.get(section).is_some_and(Option::is_some)
-            || self
-                .slots
-                .get(section)
-                .is_some_and(|s| (s[0] != 0 && s[0] != me) || (s[1] != 0 && s[1] != me))
+        ring_of(&self.crossing, section).any(|section| {
+            self.reserved.get(section).is_some_and(Option::is_some)
+                || self
+                    .slots
+                    .get(section)
+                    .is_some_and(|s| (s[0] != 0 && s[0] != me) || (s[1] != 0 && s[1] != me))
+        })
     }
 
-    /// `SignalEdgeGroup.isOccupiedUnless(boundary)`: any train in it, or reserved through
-    /// another boundary.
+    /// `SignalEdgeGroup.isOccupiedUnless(boundary)`: any train in it or in one that crosses it, or
+    /// reserved through another boundary.
     pub fn occupied_unless_boundary(&self, section: usize, boundary: usize) -> bool {
-        self.slots.get(section).is_some_and(|s| s[0] != 0)
-            || self
-                .reserved
-                .get(section)
-                .is_some_and(|r| r.is_some_and(|r| r != boundary))
+        ring_of(&self.crossing, section).any(|section| {
+            self.slots.get(section).is_some_and(|s| s[0] != 0)
+                || self
+                    .reserved
+                    .get(section)
+                    .is_some_and(|r| r.is_some_and(|r| r != boundary))
+        })
     }
 
     /// `signalEdgeGroup.reserved = signal`.
@@ -903,6 +913,28 @@ mod tests {
                 }
             }
             assert_eq!(r.trains[0].train.at_station, Some(at([280, 64, 1])));
+        }
+    }
+
+    /// `Train.frontSignalListener`: one driven by hand isn't stopped, and is known to have run red.
+    #[test]
+    fn a_train_driven_past_a_red_signal_ran_red() {
+        for occupied in [true, false] {
+            let (mut r, a) = signalled();
+            if occupied {
+                assemble(&mut r, &[[150, 64, 0]], [1.0, 0.0, 0.0]);
+            }
+            r.trains[a].train.speed = 1.0;
+            let mut events = Vec::new();
+            let mut ran = 0;
+            for _ in 0..110 {
+                r.trains[a].train.speed = 1.0;
+                r.tick(&mut events);
+                ran += usize::from(std::mem::take(&mut r.trains[a].train.ran_red));
+            }
+            let x = r.trains[a].train.points[0].at(&r.net.graph)[0];
+            assert!(x > 101.0, "{x}");
+            assert_eq!(ran, usize::from(occupied));
         }
     }
 

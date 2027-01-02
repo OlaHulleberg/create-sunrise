@@ -89,6 +89,14 @@ impl Hooks for Create {
         {
             states::block_part(r, block, NoWeakPower);
         }
+        for &block in create_engine::Block::ALL.iter() {
+            if let Some(way) = create_engine::mob_paths::way(block) {
+                states::block_part(r, block, MobsWay(way));
+            }
+            if create_engine::mob_paths::closed(block) {
+                states::block_part(r, block, NoWayThrough);
+            }
+        }
         glue::drops::register(r);
         glue::net::register(r, SUBSYSTEMS);
         for s in SUBSYSTEMS {
@@ -281,6 +289,9 @@ impl Hooks for Create {
         glue::ensure_column(host, event.dimension, event.chunk);
         if let Some(dim) = world::level_index(event.dimension) {
             glue::entityless::column_came(dim, event.chunk);
+            if !event.new {
+                glue::items::column_came(&*host, dim, event.chunk);
+            }
         }
     }
 
@@ -293,6 +304,7 @@ impl Hooks for Create {
         }
         glue::forget_column(dim, event.chunk);
         glue::entityless::column_left(dim, event.chunk);
+        glue::items::column_left(dim, event.chunk);
         glue::told::column_unloaded(event.chunk);
         for s in SUBSYSTEMS {
             s.chunk_unload(dim, event.chunk);
@@ -386,6 +398,7 @@ impl Hooks for Create {
             return;
         };
         glue::entityless::give_entities(&mut lv);
+        glue::items::read_columns(&mut lv);
         glue::load_entities(&mut lv);
         for s in SUBSYSTEMS {
             s.level_turn_begins(&mut lv);
@@ -440,15 +453,6 @@ impl Hooks for Create {
         event: &mut crate::platform::PlayerInventoryChangedEvent<'_>,
     ) {
         glue::items::inventory_changed(&*host, event.player, event.stacks);
-    }
-
-    fn inventory_move_item(
-        &self,
-        host: &dyn crate::platform::Host,
-        event: &mut crate::platform::InventoryMoveItemEvent<'_>,
-    ) -> Flow {
-        glue::items::hopper_moves(host, event);
-        Flow::Continue
     }
 
     fn player_logged_in(&self, host: &mut dyn ServerHost, event: &mut PlayerLoggedInEvent<'_>) {
@@ -1638,5 +1642,37 @@ impl BlockPart for NoWeakPower {
         event: &mut ShouldCheckWeakPowerEvent,
     ) {
         event.check = false;
+    }
+}
+
+/// `getBlockPathType` of the blocks that have their own (`create_engine::mob_paths::way`).
+struct MobsWay(create_engine::mob_paths::Way);
+
+#[crate::platform::sunrise_part]
+impl BlockPart for MobsWay {
+    fn block_path_type(
+        &self,
+        _level: &dyn LevelHost,
+        _event: &mut crate::platform::BlockPathTypeEvent,
+    ) -> Option<crate::platform::PathType> {
+        use create_engine::mob_paths::Way;
+        Some(match self.0 {
+            Way::Rail => crate::platform::PathType::Rail,
+            Way::Damage => crate::platform::PathType::Damaging,
+        })
+    }
+}
+
+/// The blocks whose `isPathfindable` is false (`create_engine::mob_paths::closed`).
+struct NoWayThrough;
+
+#[crate::platform::sunrise_part]
+impl BlockPart for NoWayThrough {
+    fn is_pathfindable(
+        &self,
+        _host: &dyn crate::platform::Host,
+        event: &mut crate::platform::IsPathfindableEvent,
+    ) {
+        event.pathfindable = false;
     }
 }

@@ -455,7 +455,6 @@ fn run_over(
                 .entities_in(&*lv.host, lo.map(|v| v - 2.0), hi.map(|v| v + 2.0))
                 .unwrap_or_default()
         };
-        let drivers = super::controls::drivers(train);
         // The world's axes as the carriage has them.
         let middle = frame.to_local(frame.pivot);
         let axes = [0, 1, 2].map(|axis| {
@@ -561,12 +560,13 @@ fn run_over(
                 .host
                 .living(e)
                 .is_some_and(|l| l.alive(&*lv.host) != Some(true));
-            if dead {
-                for d in &drivers {
-                    if let Some(p) = lv.host.player(*d) {
-                        crate::glue::advancements::award(&mut *lv.host, p, "train_roadkill");
-                    }
-                }
+            // A player is hurt by their own client's word (`TrainCollisionPacket`), which gives none.
+            if dead
+                && !player
+                && let Some(p) =
+                    super::controls::driver_of(train, car).and_then(|driver| lv.host.player(driver))
+            {
+                crate::glue::advancements::award(&mut *lv.host, p, "train_roadkill");
             }
         }
     }

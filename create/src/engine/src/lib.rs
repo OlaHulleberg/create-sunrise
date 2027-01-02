@@ -104,6 +104,7 @@ pub mod linked;
 pub mod lost_hands;
 pub mod machine_fx;
 pub mod math;
+pub mod mob_paths;
 pub mod mounted;
 pub mod mounted_dispense;
 pub mod mounted_fluids;

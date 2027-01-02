@@ -27,7 +27,7 @@ pub struct Stretch {
 
 impl Network {
     /// Each section's colour (of [`COLORS`]): the first none of the sections across its signals
-    /// has (`findNextAvailable`). Create gives them out as signals are placed; here they are given
+    /// has (`findNextAvailable`), sections that cross all one. Create gives them out as signals are placed; here they are given
     /// in the track's order, so the same track always has the same ones.
     fn section_colors(&self) -> Vec<Option<u8>> {
         let mut beside: Vec<Vec<usize>> = vec![Vec::new(); self.section_slots()];
@@ -41,9 +41,15 @@ impl Network {
         let mut colors: Vec<Option<u8>> = vec![None; beside.len()];
         for section in self.sections_in_order() {
             if colors[section].is_none() {
-                let taken = |c: &u8| beside[section].iter().any(|&o| colors[o] == Some(*c));
+                let taken: Vec<u8> = (self.crossing(section))
+                    .flat_map(|s| &beside[s])
+                    .filter_map(|&o| colors[o])
+                    .collect();
                 let last = COLORS.len() as u8 - 1;
-                colors[section] = Some((0..last).find(|c| !taken(c)).unwrap_or(last));
+                let color = (0..last).find(|c| !taken.contains(c)).unwrap_or(last);
+                for s in self.crossing(section) {
+                    colors[s] = Some(color);
+                }
             }
         }
         colors
