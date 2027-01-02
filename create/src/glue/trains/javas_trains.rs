@@ -799,6 +799,7 @@ fn build(
         crashed: java.crashed,
         fuel: Fuel::of(java.fuel),
         backwards: false,
+        ran_red: false,
         presence,
     };
     let idle = java.carriages.iter().map(|c| c.idle).min();

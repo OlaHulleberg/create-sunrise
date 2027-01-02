@@ -732,24 +732,22 @@ pub(in crate::glue) fn on_disk(dim: usize, pos: [i32; 3]) -> Option<i64> {
 /// The stations a package instruction may go to (`DeliverPackagesInstruction.start`,
 /// `FetchPackagesInstruction.start`): for a delivery (`fetch` None), those with a postbox whose
 /// address takes a package in `aboard`; for a retrieval, those whose postboxes hold a package to
-/// send (not for the postbox's own address) whose address matches the filter (blank: any).
+/// send (not for the postbox's own address) whose address matches the filter (blank: any). In
+/// every level: a train's track goes on through portals.
 pub(crate) fn package_stations(
     lv: &ServerLevel<'_>,
     fetch: Option<&str>,
     aboard: &[ItemStack],
 ) -> Vec<Place> {
-    let dim = lv.dim;
-    let ports: Vec<([i32; 3], StationPort)> = PORTS.with_borrow(|m| {
+    let ports: Vec<(Place, StationPort)> = PORTS.with_borrow(|m| {
         m.iter()
-            .filter(|(k, _)| k.0 == dim)
-            .flat_map(|(k, l)| l.iter().map(|p| (k.1, p.clone())))
+            .flat_map(|(&(dim, pos), l)| l.iter().map(move |p| (Place { dim, pos }, p.clone())))
             .collect()
     });
     let stations: Vec<Place> =
         with_world(|w| w.railway.stations.keys().copied().collect()).unwrap_or_default();
     let mut out: Vec<Place> = Vec::new();
     for (station, port) in ports {
-        let station = Place { dim, pos: station };
         if !stations.contains(&station) || out.contains(&station) {
             continue;
         }
@@ -763,11 +761,11 @@ pub(crate) fn package_stations(
                 } else {
                     filter
                 };
-                slots_of(dim, &port).0.iter().flatten().any(|s| {
+                slots_of(station.dim, &port).0.iter().flatten().any(|s| {
                     let address = body::address(s);
                     is_package(lv, s)
                         && !package::match_address(&address, &port.address)
-                        && glob(filter, &address)
+                        && create_engine::schedule::station_matches(filter, &address)
                 })
             }
         };
@@ -776,22 +774,6 @@ pub(crate) fn package_stations(
         }
     }
     out
-}
-
-/// `Glob.toRegexPattern(filter, "")` matched against `text`: `*` any run, `?` any one
-/// character, the rest literal, the whole text.
-fn glob(filter: &str, text: &str) -> bool {
-    fn go(p: &[char], t: &[char]) -> bool {
-        match p.split_first() {
-            None => t.is_empty(),
-            Some(('*', rest)) => (0..=t.len()).any(|i| go(rest, &t[i..])),
-            Some(('?', rest)) => !t.is_empty() && go(rest, &t[1..]),
-            Some((c, rest)) => t.first() == Some(c) && go(rest, &t[1..]),
-        }
-    }
-    let p: Vec<char> = filter.chars().collect();
-    let t: Vec<char> = text.chars().collect();
-    go(&p, &t)
 }
 
 fn stack_tag(lv: &ServerLevel<'_>, s: &ItemStack) -> Option<Tag> {
@@ -1106,6 +1088,54 @@ mod tests {
 
     /// `runMailTransfer`: a package the first postbox has no room for goes to the next that takes
     /// its address, and stays on the train when none has room.
+    /// `Train.graph` goes on through portals, and so does the look for a postbox.
+    #[test]
+    fn a_train_finds_the_postboxes_of_another_level() {
+        isolated_assembly(
+            "glue::packages::station_ports::tests::a_train_finds_the_postboxes_of_another_level",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                let mut parcel = s.package();
+                body::set_address(&mut parcel, Some("Nether 7"));
+                let port = |address: &str, buffer| StationPort {
+                    pos: POSTBOX,
+                    address: address.into(),
+                    buffer,
+                    primed: false,
+                    news: Some(0),
+                    traded: 0,
+                    taken: None,
+                };
+                let far = Place {
+                    dim: 1,
+                    pos: STATION,
+                };
+                PORTS.with_borrow_mut(|m| {
+                    m.insert((0, STATION), vec![port("home", vec![Some(parcel.clone())])]);
+                    m.insert((1, STATION), vec![port("Nether*", vec![None])]);
+                });
+                crate::glue::world::with_test_world(world, || {
+                    with_world(|w| {
+                        w.railway.add_station(Place { dim: 0, ..far });
+                        w.railway.add_station(far);
+                    });
+                    let lv = s.level();
+                    let parcels = [parcel];
+                    assert_eq!(package_stations(&lv, None, &parcels), [far]);
+                    let here = [Place { dim: 0, ..far }];
+                    for (filter, found) in [
+                        ("", &here[..]),
+                        ("Nether ?", &here[..]),
+                        ("{Nether,End} [1-7]", &here[..]),
+                        ("Nether [1-6]", &[]),
+                    ] {
+                        assert_eq!(package_stations(&lv, Some(filter), &[]), found, "{filter}");
+                    }
+                });
+            },
+        );
+    }
+
     #[test]
     fn mail_a_full_postbox_can_t_take_stays_on_the_train() {
         isolated_assembly(

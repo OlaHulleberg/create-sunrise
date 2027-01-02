@@ -9,6 +9,40 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Tracks, trains, and machines not compared before (branch `fix/machine-ticks-3`, #906), in game on Dev `814d486`
+
+Main (`b17b4312`) and the branch by the same script, in a single player world and on a dedicated server with a joined client; building in creative, playing in
+survival with 20 health and no effects. Both modes gave the same.
+
+| | Main | Branch |
+| --- | --- | --- |
+| A train stands where a curve crosses its straight track, another comes along the curve, a signal before the crossing | they crash into each other | it waits at the signal, and goes on when the first has left |
+| A schedule to the station `Ba?`, one named `Ba1` | stays | goes there |
+| The wrench on a train, six seconds later | the action bar is empty | still says what to do |
+| A bogey put on a track in water | dry | holds water |
+| Filling a cross section of nine item vaults, standing in two of its places | nine placed, the player inside them (hurt in single player) | seven placed, seven used, not hurt |
+| A nixie tube put into grass by its south side, looking steeply down | as on a wall, facing south | on the floor |
+| Two players write on one placed clipboard (server) | the last to close wins | each sees the other's lines, both are kept |
+| Its screen, 18 blocks off | stays open | closes |
+| Breaking an end of a curve (single player, in creative) | particles at the end only | along the whole curve |
+| Two scheduled trains, a curve crossing a line, 72,000 ticks (single player, most of it sprinted with the player in creative) | crashed into each other within 6,000, 0.2.15 too (server) | both still going |
+| That yard running in 0.2.15, opened with the branch, and back (server) | | trains, schedules and stations kept, both go on |
+| A package by train through a portal to a postbox in the Nether (server) | the train never leaves | there after 12 s |
+| A zombie after a villager, a track between them (single player) | walks over it | keeps off; casing, shafts, basin and harvester are passed |
+| A train driven past a red signal by hand (single player) | the advancement comes well before the signal | at the signal |
+| Poplar planks on a small and a large water wheel (single player) | refused | taken, kept after opening again |
+
+Held by tests only: the sounds of tracks, vaults and tanks; who gets the roadkill advancement; reach and game mode of the
+ejector's, package port's and threshold switch's messages; the last block of the longest assembly track; the address a shopping list
+leaves on its stock ticker. Without a test or play: waiting for idle cargo counts a tick later, a named blank clipboard on a nixie tube, the sound of clearing a tuned stock link,
+the clipboard's page and close sounds.
+
+Compared by reading Create's source: every class of the track, signal, station, observer, navigation and schedule rules, item vault, nixie tube, flywheel, redstone contact,
+clipboard, stock link and stock ticker. Not read: the stock keeper's and the station's screens, what draws signals and stations, `Carriage`, `TravellingPoint` and `TrainMigration`.
+
+Finding the crossings, when a track or signal changes or the world opens: 1.5 ms of 8.8 with 2,176 edges, 38.6 of 255 with 39,350 (busy machine). No difference in a tick with 50 trains.
+Not played: three or more trains, bridges and slopes at a crossing, relocating with two players, roadkill.
+
 ## Values, advancements, data, sounds and screens (branch `fix/values-1`, #906), in game on Dev `814d486`
 
 Main (`daf1a678`) and the branch by the same script, in a single player world and on a dedicated server with a joined client; building in creative, playing in survival

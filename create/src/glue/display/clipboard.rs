@@ -318,21 +318,12 @@ pub(super) fn client_message(
     };
     // A placed clipboard's (`targetedBlock`): written onto the block, from within reach.
     if let Some(pos) = edit.pos {
-        let near = player.entity().position(&*host).is_some_and(|at| {
-            (0..3)
-                .map(|i| (at[i] - (f64::from(pos[i]) + 0.5)).powi(2))
-                .sum::<f64>()
-                < 24.0 * 24.0
-        });
-        let Some(dimension) = player.dimension(&*host).map(|d| d.to_string()) else {
+        let Some(dimension) = crate::glue::net::reaches(&*host, player, pos, 20.0) else {
             return true;
         };
         let Some(mut lv) = crate::glue::server::ServerLevel::new(host, &dimension) else {
             return true;
         };
-        if !near || !lv.is_loaded(pos) {
-            return true;
-        }
         let Some(stack) = crate::glue::decor::placed_clipboard(lv.dim, pos)
             .or_else(|| crate::glue::decor::clipboard_stack(&*lv.host))
         else {
@@ -343,7 +334,20 @@ pub(super) fn client_message(
             return true;
         }
         let edited = with_content(&stack, edit.content.as_ref());
-        crate::glue::decor::set_placed_clipboard(&mut lv, pos, edited, edit.content.is_some());
+        if !crate::glue::decor::set_placed_clipboard(&mut lv, pos, edited, edit.content.is_some()) {
+            return true;
+        }
+        // `onEditedBy`: who else has its screen open sees it.
+        let mut others = lv.watchers(pos);
+        others.retain(|p| *p != player);
+        if !others.is_empty() {
+            let message = cb::Open {
+                slot: 0,
+                pos: Some(pos),
+                content: edit.content.unwrap_or_default(),
+            };
+            net::send_to_players(lv.host, &others, cb::CHANNEL, &message.encode_written());
+        }
         return true;
     }
     let slot = u32::from(edit.slot);
@@ -378,6 +382,8 @@ struct Open {
     pos: Option<[i32; 3]>,
     dragging: bool,
     opened: std::time::Instant,
+    /// A placed clipboard's pages as the server was last told.
+    told: Vec<Vec<Entry>>,
     /// The screen's size in GUI pixels when last drawn, for clicks.
     size: [f32; 2],
 }
@@ -385,14 +391,44 @@ struct Open {
 impl Open {
     fn of(host: &dyn ClientHost, mut open: cb::Open) -> Open {
         read_names(host, &mut open.content);
+        let editor = Editor::open(open.content);
         Open {
-            editor: Editor::open(open.content),
+            told: editor.pages.clone(),
+            editor,
             slot: open.slot,
             pos: open.pos,
             dragging: false,
             opened: std::time::Instant::now(),
             size: [0.0, 0.0],
         }
+    }
+
+    /// `sendIfEditingBlock`: a placed clipboard's pages, when they changed since.
+    fn changed(&mut self) -> Option<cb::Edit> {
+        if self.pos.is_none() || self.editor.pages == self.told {
+            return None;
+        }
+        self.told = self.editor.pages.clone();
+        Some(cb::Edit {
+            slot: self.slot,
+            pos: self.pos,
+            content: with_names(Some(self.editor.current())),
+        })
+    }
+
+    /// `tick`: whether its clipboard is still placed where it was, within 10 blocks more than the
+    /// player's reach.
+    fn still_there(&self, host: &dyn ClientHost) -> bool {
+        let Some(pos) = self.pos else {
+            return true;
+        };
+        let Some(player) = host.local_player() else {
+            return false;
+        };
+        let state = (player.level(host)).and_then(|l| l.block_state(host, pos));
+        let block = state.and_then(|s| crate::glue::client_state(host, s));
+        block.is_some_and(|(b, _)| b == create_engine::Block::Clipboard)
+            && net::within_reach(host, player, pos, 10.0)
     }
 
     /// `ClipboardEditPacket`: the pages as they are now.
@@ -427,6 +463,11 @@ pub(super) fn server_message(host: &mut dyn ClientHost, channel: &str, data: &[u
     if channel != cb::CHANNEL {
         return false;
     }
+    if let Some(mut written) = cb::Open::decode_written(data) {
+        read_names(host, &mut written.content);
+        written_by_another(written);
+        return true;
+    }
     let Some(open) = cb::Open::decode(data) else {
         return true;
     };
@@ -441,6 +482,29 @@ pub(super) fn server_message(host: &mut dyn ClientHost, channel: &str, data: &[u
         OPEN.with_borrow_mut(|o| *o = None);
     }
     true
+}
+
+/// `ClipboardBlockEntity.readClientSide`: the screen open on that clipboard shows the pages.
+fn written_by_another(written: cb::Open) {
+    OPEN.with_borrow_mut(|o| {
+        if let Some(open) = o.as_mut().filter(|o| o.pos == written.pos) {
+            open.editor.reopen(written.content);
+            open.told = open.editor.pages.clone();
+        }
+    });
+}
+
+/// Whether somebody else plays here.
+fn others_play(host: &dyn ClientHost) -> bool {
+    let Ok(Some(list)) = host.client_session().client_tab_list() else {
+        return false;
+    };
+    let mut players = 0;
+    let _ = list.visit_entries(&mut |_| {
+        players += 1;
+        std::ops::ControlFlow::Continue(())
+    });
+    players > 1
 }
 
 /// Puts the names in the entries in this client's language. An entry that had any keeps both.
@@ -478,6 +542,13 @@ pub(super) fn tick(host: &mut dyn ClientHost) {
         host.mod_screen_close(MOD);
     }
     for edit in later.send {
+        net::send_to_server(host, cb::CHANNEL, &edit.encode());
+    }
+    if OPEN.with_borrow(|o| o.as_ref().is_some_and(|o| !o.still_there(host))) {
+        host.mod_screen_close(MOD);
+    } else if let Some(edit) = OPEN.with_borrow_mut(|o| o.as_mut()?.changed())
+        && others_play(host)
+    {
         net::send_to_server(host, cb::CHANNEL, &edit.encode());
     }
     // The screen went without a closing (another mod's replaced it): its pages go too.
@@ -770,6 +841,14 @@ fn draw(host: &dyn ClientHost, draw: &mut dyn DrawContext, cursor: [f32; 2]) {
         }
     }
     OPEN.with_borrow_mut(|o| *o = Some(open));
+    for (r, key) in [
+        (clear, "create.gui.clipboard.erase_checked"),
+        (close, "create.station.close"),
+    ] {
+        if inside(r, cursor) {
+            let _ = draw.gui_tooltip(&[Text::translate(key, Vec::new())], cursor);
+        }
+    }
 }
 
 /// The edited entry as `rebuildDisplayCache` lays it out: its lines, the selection's boxes and
@@ -904,12 +983,15 @@ fn mouse(host: &dyn ClientHost, at: [f32; 2], pressed: bool, shift: bool) {
         ui_sound(host, "minecraft:ui.button.click", 0.25, 1.0);
     } else if inside(close, at) {
         closing = true;
+        ui_sound(host, "minecraft:ui.button.click", 0.25, 1.0);
     } else if forward && inside(next, at) {
         open.editor.change_page(true);
-        ui_sound(host, "minecraft:ui.button.click", 0.25, 1.0);
+        // `PageButton.playDownSound`.
+        ui_sound(host, "minecraft:item.book.page_turn", 0.25, 1.0);
     } else if back && inside(prev, at) {
         open.editor.change_page(false);
-        ui_sound(host, "minecraft:ui.button.click", 0.25, 1.0);
+        // `PageButton.playDownSound`.
+        ui_sound(host, "minecraft:item.book.page_turn", 0.25, 1.0);
     } else {
         let adv = advance(host);
         let hovered = open
@@ -970,5 +1052,57 @@ mod tests {
         let sent = with_names(Some(content)).unwrap();
         let texts: Vec<_> = sent.pages[0].iter().map(|e| e.text.as_str()).collect();
         assert_eq!(texts, ["{disc.cat}", "Cat, two of them"]);
+    }
+
+    /// `ClipboardBlockEntity.onEditedBy`: another player's screen on the same placed clipboard
+    /// shows what was written, the writer's own is left alone.
+    #[test]
+    fn a_placed_clipboard_s_writing_goes_to_the_others_who_see_it() {
+        use crate::glue::deployer_clicks::{PLAYER, place, run};
+        const CLIPBOARD: &str =
+            "create:clipboard[face=wall,facing=north,waterlogged=false,written=false]";
+        const WRITTEN: &str =
+            "create:clipboard[face=wall,facing=north,waterlogged=false,written=true]";
+        run(
+            "glue::display::clipboard::tests::a_placed_clipboard_s_writing_goes_to_the_others_who_see_it",
+            &[(CLIPBOARD, 0), (WRITTEN, 1)],
+            &["create:clipboard"],
+            |s| {
+                const OTHER: u128 = 8;
+                let pos = [2, 1, 2];
+                crate::glue::decor::register_clipboard(s.stack_of("create:clipboard", 1).item());
+                place(s, pos, CLIPBOARD);
+                s.act(PLAYER, None);
+                s.join(OTHER);
+                s.online = vec![PLAYER, OTHER];
+                let page = vec![Entry {
+                    text: "iron".into(),
+                    ..Entry::default()
+                }];
+                let content = Content {
+                    kind: Kind::Written,
+                    pages: vec![page],
+                    ..Content::default()
+                };
+                let edit = cb::Edit {
+                    slot: 0,
+                    pos: Some(pos),
+                    content: Some(content.clone()),
+                };
+                let player = crate::glue::player_of(s, PLAYER).unwrap();
+                s.sent.clear();
+                assert!(client_message(s, player, cb::CHANNEL, &edit.encode()));
+                let sent = s.sent.iter().filter(|m| m.1 == cb::CHANNEL);
+                let sent: Vec<_> = sent
+                    .map(|m| (m.0, cb::Open::decode_written(&m.2)))
+                    .collect();
+                let open = cb::Open {
+                    slot: 0,
+                    pos: Some(pos),
+                    content,
+                };
+                assert_eq!(sent, [(OTHER, Some(open))]);
+            },
+        );
     }
 }

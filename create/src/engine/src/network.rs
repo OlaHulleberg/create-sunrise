@@ -21,6 +21,8 @@
 //! where a track observer picked with the item could stand; each adds its cost to route searches
 //! that cross it.
 
+pub(crate) mod crossings;
+
 use crate::bezier::{Curve, Vec3};
 use crate::graph::{Graph, Point};
 use crate::track::{TrackShape, TrackType};
@@ -285,6 +287,8 @@ pub struct Network {
     /// consecutive slots), and each slot's section.
     slot_base: Vec<usize>,
     section_of: Vec<usize>,
+    /// The next section of those that cross each other, for each slot (`intersecting`).
+    pub(crate) crossing: Arc<[usize]>,
 }
 
 /// A track observer on the graph (`TrackObserver`), Create's own or an addon's edge point: its
@@ -651,6 +655,7 @@ impl Network {
             m.sort_by(|a, b| a.0.total_cmp(&b.0));
         }
         net.sections();
+        net.cross_sections();
         net.chains();
         net
     }

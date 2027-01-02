@@ -3822,7 +3822,7 @@ fn template_rarity(template: &str) -> &'static str {
 /// The woods a water wheel takes (`#minecraft:planks`, `create:water_wheel_planks`): each one's
 /// name and its log's side and top textures (`WaterWheelRenderer.getLogBlockState`: `<wood>_log`,
 /// `<wood>_stem` or `<wood>_block`).
-pub const WHEEL_WOODS: [(&str, &str, &str); 12] = [
+pub const WHEEL_WOODS: [(&str, &str, &str); 13] = [
     ("acacia", "acacia_log", "acacia_log_top"),
     ("bamboo", "bamboo_block", "bamboo_block_top"),
     ("birch", "birch_log", "birch_log_top"),
@@ -3833,6 +3833,7 @@ pub const WHEEL_WOODS: [(&str, &str, &str); 12] = [
     ("mangrove", "mangrove_log", "mangrove_log_top"),
     ("oak", "oak_log", "oak_log_top"),
     ("pale_oak", "pale_oak_log", "pale_oak_log_top"),
+    ("poplar", "poplar_log", "poplar_log_top"),
     ("spruce", "spruce_log", "spruce_log_top"),
     ("warped", "warped_stem", "warped_stem_top"),
 ];

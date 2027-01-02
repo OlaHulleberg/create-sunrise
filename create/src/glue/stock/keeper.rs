@@ -614,33 +614,13 @@ pub(super) fn check_viewers(lv: &mut ServerLevel<'_>) {
                 .is_some_and(|d| d.to_string() == lv.dimension)
                 && super::super::logistics::info_at(lv, pos).map(|(b, _)| b)
                     == Some(Block::StockTicker)
-                && within_reach(host, p, pos, 4.0)
+                && crate::glue::net::within_reach(host, p, pos, 4.0)
         });
         if !valid {
             VIEWERS.with_borrow_mut(|v| v.remove(&uuid));
             crate::glue::close_menu(lv.host, uuid);
         }
     }
-}
-
-/// `Player.canInteractWithBlock`: the block's box within the block interaction range and `extra`
-/// of the eyes.
-fn within_reach(host: &dyn Host, player: PlayerRef, pos: [i32; 3], extra: f64) -> bool {
-    let Some(eye) = player.entity().eye_position(host) else {
-        return false;
-    };
-    let range = host
-        .living(player.entity())
-        .and_then(|l| l.attribute_value(host, "minecraft:block_interaction_range"))
-        .unwrap_or(4.5)
-        + extra;
-    let d2: f64 = (0..3)
-        .map(|i| {
-            let lo = f64::from(pos[i]);
-            (eye[i] - eye[i].clamp(lo, lo + 1.0)).powi(2)
-        })
-        .sum();
-    d2 < range * range
 }
 
 // ---------------------------------------------------------------------------------------------

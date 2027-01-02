@@ -597,12 +597,11 @@ pub fn look_angle(yaw: f32, pitch: f32) -> [f64; 3] {
 }
 
 /// `NixieTubeBlock.getStateForPlacement` over `DoubleFaceAttachedBlock`'s: the first of the
-/// nearest looking directions (`BlockPlaceContext.getNearestLookingDirections` puts the clicked
-/// face's opposite first; a nixie tube survives anywhere) gives its face. Up or down: on the
+/// [`nearest_looking_directions`] (a nixie tube survives anywhere) gives its face. Up or down: on the
 /// ceiling or the floor, facing the player's horizontal direction turned clockwise; else on the
 /// wall it was clicked on, reversed when the look points against the wall's clockwise side.
-pub fn nixie(ctx: Context) -> (DoubleFace, Dir) {
-    let direction = ctx.clicked_face.opposite();
+pub fn nixie(ctx: Context, replace_clicked: bool) -> (DoubleFace, Dir) {
+    let direction = nearest_looking_directions(ctx, replace_clicked)[0];
     match direction {
         Dir::Up | Dir::Down => {
             let face = if direction == Dir::Up {
@@ -1099,13 +1098,14 @@ mod tests {
     #[test]
     fn nixie_tubes_hang_as_create_places_them() {
         let on = |face: Dir, yaw: f32, pitch: f32| {
-            nixie(Context {
+            let ctx = Context {
                 yaw,
                 pitch,
                 sneaking: false,
                 clicked_face: face,
                 operator: false,
-            })
+            };
+            nixie(ctx, false)
         };
         // On a floor, looking south: south turned clockwise, west.
         assert_eq!(on(Dir::Up, 0.0, 45.0), (DoubleFace::Floor, Dir::West));
@@ -1122,6 +1122,13 @@ mod tests {
             on(Dir::South, 170.0, 0.0),
             (DoubleFace::WallReversed, Dir::South)
         );
+        // Into grass it replaces, the look counts and not the face of the grass clicked.
+        let down = Context {
+            clicked_face: Dir::South,
+            ..ctx(0.0, 80.0, false)
+        };
+        assert_eq!(nixie(down, true), (DoubleFace::Floor, Dir::West));
+        assert_eq!(nixie(down, false).0, DoubleFace::Wall);
         // The look itself: yaw 0, pitch 0 is south.
         let l = look_angle(0.0, 0.0);
         assert!(l[0].abs() < 1e-6 && l[1].abs() < 1e-6 && (l[2] - 1.0).abs() < 1e-6);

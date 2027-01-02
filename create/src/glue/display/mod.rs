@@ -2365,7 +2365,7 @@ pub(super) fn use_nixie(
     };
     let item = item.unwrap_or_default();
     let clipboard = item == "create:clipboard";
-    let name = if item == "minecraft:name_tag" {
+    let name = if clipboard || item == "minecraft:name_tag" {
         filters::plain_name(filters::component(
             &*lv.host,
             stack,
@@ -2388,6 +2388,7 @@ pub(super) fn use_nixie(
             .get(page)
             .and_then(|p| p.first())
             .map(|e| e.text.clone())
+            .or(name)
             .unwrap_or_default()
     } else {
         name.unwrap_or_default()

@@ -89,6 +89,14 @@ impl Hooks for Create {
         {
             states::block_part(r, block, NoWeakPower);
         }
+        for &block in create_engine::Block::ALL.iter() {
+            if let Some(way) = create_engine::mob_paths::way(block) {
+                states::block_part(r, block, MobsWay(way));
+            }
+            if create_engine::mob_paths::closed(block) {
+                states::block_part(r, block, NoWayThrough);
+            }
+        }
         glue::drops::register(r);
         glue::net::register(r, SUBSYSTEMS);
         for s in SUBSYSTEMS {
@@ -1634,5 +1642,37 @@ impl BlockPart for NoWeakPower {
         event: &mut ShouldCheckWeakPowerEvent,
     ) {
         event.check = false;
+    }
+}
+
+/// `getBlockPathType` of the blocks that have their own (`create_engine::mob_paths::way`).
+struct MobsWay(create_engine::mob_paths::Way);
+
+#[crate::platform::sunrise_part]
+impl BlockPart for MobsWay {
+    fn block_path_type(
+        &self,
+        _level: &dyn LevelHost,
+        _event: &mut crate::platform::BlockPathTypeEvent,
+    ) -> Option<crate::platform::PathType> {
+        use create_engine::mob_paths::Way;
+        Some(match self.0 {
+            Way::Rail => crate::platform::PathType::Rail,
+            Way::Damage => crate::platform::PathType::Damaging,
+        })
+    }
+}
+
+/// The blocks whose `isPathfindable` is false (`create_engine::mob_paths::closed`).
+struct NoWayThrough;
+
+#[crate::platform::sunrise_part]
+impl BlockPart for NoWayThrough {
+    fn is_pathfindable(
+        &self,
+        _host: &dyn crate::platform::Host,
+        event: &mut crate::platform::IsPathfindableEvent,
+    ) {
+        event.pathfindable = false;
     }
 }

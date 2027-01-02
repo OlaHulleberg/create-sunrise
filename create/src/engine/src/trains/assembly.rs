@@ -245,6 +245,7 @@ impl Train {
             crashed: false,
             fuel: Default::default(),
             backwards: false,
+            ran_red: false,
             presence: Vec::new(),
         };
         t.remember(net);

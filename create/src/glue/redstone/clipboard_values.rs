@@ -905,19 +905,13 @@ pub(super) fn client_message(
     if items::sneaking(&*host, player) || player.is_spectator(&*host) == Some(true) {
         return true;
     }
-    let near = player.entity().position(&*host).is_some_and(|at| {
-        (0..3)
-            .map(|i| (at[i] - (f64::from(pos[i]) + 0.5)).powi(2))
-            .sum::<f64>()
-            <= 20.0 * 20.0
-    });
-    let Some(dimension) = player.dimension(&*host).map(|d| d.to_string()) else {
+    let Some(dimension) = crate::glue::net::reaches(&*host, player, pos, 1.0) else {
         return true;
     };
     let Some(stack) = items::held(&*host, player, Hand::Main) else {
         return true;
     };
-    if !near || stack.item().name(&*host) != "create:clipboard" {
+    if stack.item().name(&*host) != "create:clipboard" {
         return true;
     }
     if let Some(mut lv) = ServerLevel::new(host, &dimension) {

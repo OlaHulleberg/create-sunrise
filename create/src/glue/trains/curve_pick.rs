@@ -425,6 +425,7 @@ pub fn destroy_particles(host: &mut dyn ClientHost, data: &[u8]) {
     let Some(state) = level
         .block_state(&*host, pos)
         .filter(|s| super::tracks::is_track_state(&*host, *s))
+        .or_else(|| host.block_state_id("create:track"))
     else {
         return;
     };

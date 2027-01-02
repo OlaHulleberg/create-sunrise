@@ -2510,6 +2510,7 @@ mod tests {
                 crashed: false,
                 fuel: Default::default(),
                 backwards: false,
+                ran_red: false,
                 presence: Vec::new(),
             },
         )
