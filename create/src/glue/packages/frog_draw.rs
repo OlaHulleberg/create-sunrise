@@ -641,7 +641,7 @@ pub(crate) fn address(host: &dyn ClientHost, pos: [i32; 3]) -> Option<String> {
         return None;
     };
     let address = address.to_string_lossy();
-    (!address.trim().is_empty()).then(|| address)
+    (!address.trim().is_empty()).then_some(address)
 }
 
 /// `renderNameplateOnHover` with the address (`FrogportRenderer`): while the crosshair is on

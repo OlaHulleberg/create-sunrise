@@ -795,7 +795,7 @@ fn toolbox_draw(
         [bx, oy, BACKGROUND[0], BACKGROUND[1]],
         None,
     );
-    // `ToolboxBlockEntity.getDisplayName`: the name it was given, else its block's.
+    // `ToolboxScreen.renderBg`: the menu's title.
     let title = title.map(|t| host.text_string(t)).unwrap_or_default();
     draw.text(&title, [bx + 15.0, oy + 4.0], 0xFF59_2424, false);
     let iy = oy + SCREEN_HEIGHT - 108.0;

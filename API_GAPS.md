@@ -836,7 +836,6 @@ API, and remove it once the API has it and the port uses it.
 - **A double click on a mod's screen**: `ScreenMouseButtonPressedPreEvent::double_click` stays false when a mod took the press before,
   though its docs say such a press counts (seen with two clicks 10 to 150 ms apart; the chat box gets it). The port times the presses
   itself. Not asked yet.
-
 - **The title's panorama behind a mod's own screen**: nothing draws it. Create's settings, opened from the main menu, stand on
   it ([`ConfigScreen.java`](https://github.com/Creators-of-Create/Ponder/blob/43a97d70d04de90896d42939a4306aab88c3a185/common/src/main/java/net/createmod/catnip/config/ui/ConfigScreen.java)); the port's stand on a plain
   dark ground. To ask for: a call that draws it, as `screen_transparent_background` has the blur.
