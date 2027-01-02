@@ -4546,8 +4546,14 @@ impl LevelBlocksBackend for TestServer {
         at: BlockSide,
         visit: &mut dyn FnMut(&dyn LevelHost, BlockCapabilitySite),
     ) -> Result<(), LevelReadError> {
-        // A block entity a test gave a kind answers with that kind's providers.
-        let Some(&kind) = self.entity_kinds.get(&at.pos) else {
+        // A block entity a test gave a kind answers with that kind's providers, a container of the
+        // game's as the fake does.
+        let games = |kind| {
+            let id = self.block_entity_type_key_id(kind);
+            id.is_some_and(|id| id.starts_with("minecraft:")) && self.containers.contains(&at.pos)
+        };
+        let Some(kind) = (self.entity_kinds.get(&at.pos).copied()).filter(|kind| !games(*kind))
+        else {
             return self.fake.level_with_capability_site(at, visit);
         };
         let state = self

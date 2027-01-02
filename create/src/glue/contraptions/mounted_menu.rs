@@ -22,7 +22,7 @@ use crate::platform::{
 use create_engine::kinetics::Dir;
 use create_engine::mounted_menu::{self as mm, Carried, ChestType, Menu, Storage as Kind};
 use create_engine::trade_log::add;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
 /// A carried storage block's slots.
@@ -128,11 +128,14 @@ thread_local! {
     static OPEN: RefCell<Vec<Open>> = const { RefCell::new(Vec::new()) };
     /// Openings whose menu installs when the transaction they were asked in commits.
     static OPENING: RefCell<Vec<Opening>> = const { RefCell::new(Vec::new()) };
+    /// Who clicked last in one of these menus.
+    static CLICKED: Cell<Option<u128>> = const { Cell::new(None) };
 }
 
 pub(super) fn forget() {
     OPEN.with_borrow_mut(Vec::clear);
     OPENING.with_borrow_mut(Vec::clear);
+    CLICKED.set(None);
 }
 
 /// Openings no menu came for (another mod refused it) are over with the server tick: every
@@ -328,10 +331,14 @@ impl CarriedItems {
         }
         let source = self.source;
         RootCommitJournal::new(move |_: &mut dyn ServerHost| {
-            let players: Vec<u128> = OPEN.with_borrow(|o| {
+            let mut players: Vec<u128> = OPEN.with_borrow(|o| {
                 let here = o.iter().filter(|o| o.of.source == source);
                 here.map(|o| o.of.uuid).collect()
             });
+            // Of several only who clicked traded: the others' files never have it.
+            if let Some(player) = CLICKED.get().filter(|p| players.contains(p)) {
+                players = vec![player];
+            }
             let key = crate::glue::trains::cargo_key(train, car);
             for (good, count) in &goods {
                 trades::by_hand(key, &players, good.clone(), *count);
@@ -814,6 +821,15 @@ struct Closing;
 
 #[crate::platform::sunrise_part]
 impl crate::platform::MenuPart for Closing {
+    fn menu_clicked(
+        &self,
+        _host: &mut dyn ServerHost,
+        event: &mut crate::platform::MenuClickedEvent<'_>,
+    ) -> crate::platform::Flow {
+        CLICKED.set(Some(event.uuid));
+        crate::platform::Flow::Continue
+    }
+
     fn menu_removed(
         &self,
         host: &mut dyn ServerHost,
@@ -1375,6 +1391,56 @@ mod tests {
     fn crate_with_menu(r: &mut dyn Registrar) {
         crate::api::contraptions::register_simple_storage(r, CRATE).unwrap();
         custom_menu(r, MENU);
+    }
+
+    /// What is taken out of a carriage is told of the player who clicked, also while another has
+    /// the same chest open; of all who have it open when no click is known.
+    #[test]
+    fn who_clicked_traded_with_the_carriage() {
+        use crate::platform::HostTransaction as _;
+        use create_engine::trade_log::File;
+        on_structure(
+            "who_clicked_traded_with_the_carriage",
+            CRATE,
+            crate_with_menu,
+            |rig| {
+                crate::glue::trains::test_train(0.0);
+                let train = with_world(|w| w.railway.trains[0].id).unwrap();
+                let key = crate::glue::trains::cargo_key(train, 0);
+                let source = Source::Carriage { train, car: 0 };
+                // Two players have the same chest open.
+                for uuid in [7, 8] {
+                    rig.click();
+                    rig.installed(MENU, None);
+                    OPEN.with_borrow_mut(|o| {
+                        let last = o.last_mut().unwrap();
+                        (last.of.uuid, last.of.source) = (uuid, source);
+                    });
+                }
+                let s = &mut rig.s;
+                let five = s.barrel([20, 64, 20], 5);
+                let items = CarriedItems { source };
+                let mut takes = || {
+                    let _ = s.transaction(|host, tx| {
+                        items.by_hand(host, tx, Some(five.clone()), None).unwrap();
+                        Ok::<(), ()>(())
+                    });
+                };
+                takes();
+                for player in [8, 7] {
+                    CLICKED.set(Some(player));
+                    takes();
+                }
+                let players = |all: &[u128]| all.iter().map(|p| File::Player(*p)).collect();
+                let goods = vec![("minecraft:diamond".to_owned(), -5)];
+                let told: Vec<(Vec<File>, _)> = vec![
+                    (players(&[7, 8]), goods.clone()),
+                    (players(&[8]), goods.clone()),
+                    (players(&[7]), goods),
+                ];
+                assert_eq!(trades::told_of(key), told);
+            },
+        );
     }
 
     #[test]

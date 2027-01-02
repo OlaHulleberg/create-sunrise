@@ -281,6 +281,9 @@ impl Hooks for Create {
         glue::ensure_column(host, event.dimension, event.chunk);
         if let Some(dim) = world::level_index(event.dimension) {
             glue::entityless::column_came(dim, event.chunk);
+            if !event.new {
+                glue::items::column_came(&*host, dim, event.chunk);
+            }
         }
     }
 
@@ -293,6 +296,7 @@ impl Hooks for Create {
         }
         glue::forget_column(dim, event.chunk);
         glue::entityless::column_left(dim, event.chunk);
+        glue::items::column_left(dim, event.chunk);
         glue::told::column_unloaded(event.chunk);
         for s in SUBSYSTEMS {
             s.chunk_unload(dim, event.chunk);
@@ -386,6 +390,7 @@ impl Hooks for Create {
             return;
         };
         glue::entityless::give_entities(&mut lv);
+        glue::items::read_columns(&mut lv);
         glue::load_entities(&mut lv);
         for s in SUBSYSTEMS {
             s.level_turn_begins(&mut lv);
@@ -440,15 +445,6 @@ impl Hooks for Create {
         event: &mut crate::platform::PlayerInventoryChangedEvent<'_>,
     ) {
         glue::items::inventory_changed(&*host, event.player, event.stacks);
-    }
-
-    fn inventory_move_item(
-        &self,
-        host: &dyn crate::platform::Host,
-        event: &mut crate::platform::InventoryMoveItemEvent<'_>,
-    ) -> Flow {
-        glue::items::hopper_moves(host, event);
-        Flow::Continue
     }
 
     fn player_logged_in(&self, host: &mut dyn ServerHost, event: &mut PlayerLoggedInEvent<'_>) {
