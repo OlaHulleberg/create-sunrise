@@ -32,14 +32,32 @@ barrels and in the packagers' parcels before and after each step. The rows from 
 | Shift-click on an item in the requester's inventory | nothing | goes to the first empty slot |
 | A train driven off by its schedule with the station's screen open | gone at once (read in the code) | drives out of the picture |
 | A train's name too long for its box | runs on past its box (read in the code) | its end, after "..." |
+| A factory gauge in the overworld, its network also with a link in the Nether, where nobody is and nothing is force-loaded (single player) | asks | waits, as in Create |
+| That link's chunk force-loaded, or the link broken | | asks again |
+| Category editor in the Nether: two filters put in and named, one moved up, the world saved and opened, one deleted | not played | names and order kept, both shown as headings in the keeper, the filter comes back once |
+
+After the merge of main `c259634d`, on the branch, in both modes: the rows down to the shop passed again. The shop in the Nether once more: 2 overworld iron for 3 of the player's 8 diamonds, counted in the barrel, the packager, the inventory
+and the stock ticker after opening the world again. Each of these gave all or nothing of it: closing the game or server 0, 30, 60 and 100 ms after handing over the list, killing it after 0, 50 and 150 ms.
+Bought while the server was frozen (`/tick freeze`), then stopped, or saved and killed: paid, and packed after the restart.
+
+A shop and its store both in the overworld, bought from while the server was frozen, then stopped, or saved and killed (both modes): on main the 3 diamonds and the 2 iron are in nobody's hands after
+the restart; on the branch the ticker has the diamonds and the packager the iron.
+
+A second reviewer played: the End; 5 iron ordered in the Nether and brought there by train; freeze, step and sprint; two players ordering the same items; 0.2.15, the branch, 0.2.15 and the branch
+again with the same items and promises. Their run also saw 200 links in two dimensions without an error.
 
 With 200 links in the overworld and 26 kinds in each barrel, the average tick in single player, three runs of each on a machine others were using (so between runs it varies more than
 between builds): opening the keeper's screen in the overworld added 2.8, 1.0 and 1.0 ms on main, 0.5, -0.2 and 1.2 ms on the branch. In the Nether, on the branch only, one run: 2.8 ms.
+The reviewer's runs varied too much to confirm or refute this.
+Memory, which one run of theirs had 300 MB above main: a server and one player, builds in turns, three each. The same world opened again: 807, 818 and 808 MB on main, 809, 816 and 810 MB on the
+branch after two minutes. A new world each time: 845, 852 and 853 MB on main, 844, 854 and 846 MB on the branch. No difference.
 
 Held by tests only, each seen to fail without its change: a level nobody is in counts as unloaded, an order waits for a level that has not looked for a while, two orders don't count on
-the same items, promises paid in another level, networks read while the overworld stands still, a requester's recipes kept when its screen closes.
+the same items, promises paid in another level, networks read while the overworld stands still, a requester's recipes kept when its screen closes, an order for another level read back after a
+restart and waiting for its packager's chunks, both waits of a gauge, nothing waiting taken into the next world, no waiting while frozen, stores at one position of two levels, 25 letters in
+the requester's address.
 
-Not tried: the End, `/tick freeze` with a network over two levels, packages travelling between levels, the "remove auto-schedule" tip, a train with an engine at both ends in the station's
+Not tried: shops, requesters or gauges with more than one player at once, the "remove auto-schedule" tip, a train with an engine at both ends in the station's
 screen, item tips in the package filter.
 
 ## Tracks, trains, and machines not compared before (branch `fix/machine-ticks-3`, #906), in game on Dev `814d486`
