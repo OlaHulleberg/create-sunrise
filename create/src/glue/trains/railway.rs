@@ -99,6 +99,7 @@ impl Subsystem for Trains {
         super::structure_renderer::register(r);
         super::bogey::register(r);
         super::aloud::register(r);
+        super::portal_cubes::register(r);
         states::block_part(r, Block::TrackStation, assembly::Station);
         states::block_part(r, Block::Track, assembly::TrackClick);
         states::block_part(r, Block::TrackObserver, Observer);
@@ -117,6 +118,10 @@ impl Subsystem for Trains {
     fn world_opened(&self, host: &mut dyn ServerHost) {
         let _ = super::track_materials::check(&*host);
         super::track_materials::tell_railway();
+    }
+
+    fn particle_providers(&self, providers: &mut dyn crate::platform::ParticleProviders) {
+        super::portal_cubes::particle_providers(providers);
     }
 
     fn entity_renderers(&self, renderers: &mut dyn crate::platform::EntityRenderers) {
@@ -501,7 +506,7 @@ impl Subsystem for Trains {
             super::schedule_screen::CHANNEL => {
                 super::schedule_screen::client_message(host, player, data);
             }
-            super::relocate::CHANNEL => super::relocate::client_message(player, data),
+            super::relocate::CHANNEL => super::relocate::client_message(host, player, data),
             _ => return false,
         }
         true

@@ -15,19 +15,26 @@ pub struct Manual {
     pub throttle: f64,
     pub steer: i8,
     pub inverted: bool,
+    /// The carriage its controls are on.
+    pub car: usize,
 }
 
 impl Train {
     /// The controls held (`CarriageContraptionEntity.control`): toward the throttle's way at
     /// 75% of top speed scaled by the throttle and the train's (`cappedTopSpeed`), the turning
-    /// speed on a curve, a quarter of it backwards, braking twice as hard against the way it
-    /// runs; it leaves the station.
+    /// speed while the driver's carriage is on a curve, a quarter of it backwards, braking twice
+    /// as hard against the way it runs; it leaves the station.
     pub(super) fn drive(&mut self, g: &Graph, m: Manual) {
         let way = m.throttle.signum();
         let mut top = self.pace().top * self.pace().manual;
         let capped = top * m.throttle.abs().min(1.0) * self.throttle;
-        let (lead, trail) = (self.points[0], self.points[self.points.len() - 1]);
-        if g.edges[lead.edge].turn.is_some() || g.edges[trail.edge].turn.is_some() {
+        let Some((lead, trail)) = (m.car < self.carriages.len()).then(|| self.ends(m.car)) else {
+            return;
+        };
+        if [lead, trail]
+            .iter()
+            .any(|p| g.edges[self.points[*p].edge].turn.is_some())
+        {
             top = self.pace().turn;
         }
         // `slow`: driven against the way the controls face.
@@ -90,8 +97,8 @@ impl Railway {
         }
     }
 
-    /// `CarriageContraptionEntity.control` for train `id`, after the player's checks: the keys
-    /// held (`train_controls` bits) on controls facing its back or not. Space at a station
+    /// `CarriageContraptionEntity.control` for train `id` from carriage `car`, after the player's checks: the
+    /// keys held (`train_controls` bits) on controls facing its back or not. Space at a station
     /// tells its name; driving off it, the station departed; without a station, space follows
     /// the navigation to the station ahead (`findNearestApproachable`, started by space and
     /// kept only while space is held) with its progress, else the station ahead is offered;
@@ -100,6 +107,7 @@ impl Railway {
     pub fn control(
         &mut self,
         id: u32,
+        car: usize,
         held: u8,
         inverted: bool,
         driving: &mut crate::train_controls::Driving,
@@ -196,6 +204,7 @@ impl Railway {
             throttle: f64::from(speed),
             steer,
             inverted,
+            car,
         });
         if speed != 0 {
             t.cancel_navigation();
@@ -233,6 +242,7 @@ mod tests {
                     throttle: 1.0,
                     steer,
                     inverted: false,
+                    car: 0,
                 },
             )
             .unwrap();
@@ -254,6 +264,7 @@ mod tests {
                     throttle: 0.0,
                     steer,
                     inverted: false,
+                    car: 0,
                 },
             )
             .unwrap();
@@ -307,7 +318,7 @@ mod tests {
                 let keys = 1 << FORWARD | key.map_or(0, |k| 1 << k);
                 let (mut d, mut events) = (Driving::default(), Vec::new());
                 for _ in 0..90 {
-                    r.control(id, keys, inverted, &mut d);
+                    r.control(id, 0, keys, inverted, &mut d);
                     r.tick(&mut events);
                 }
                 let t = &r.trains[a].train;
@@ -350,11 +361,41 @@ mod tests {
         use crate::train_controls::{FORWARD, Prompt};
         let id = r.trains[0].id;
         let mut offered = |r: &mut Railway| {
-            let prompt = r.control(id, 1 << FORWARD, false, d);
+            let prompt = r.control(id, 0, 1 << FORWARD, false, d);
             r.tick(&mut Vec::new());
             matches!(prompt, Some(Prompt::Approach(_)))
         };
         assert!((0..1000).any(|_| offered(r)));
+    }
+
+    #[test]
+    fn a_driver_out_of_a_curve_gathers_speed_with_the_last_carriage_still_in_it() {
+        for car in [0, 1] {
+            let mut r = l_shape();
+            r.ensure(std::iter::once((0, &l_curves())));
+            let a = assemble(&mut r, &[[-20, 64, 0], [-26, 64, 0]], [1.0, 0.0, 0.0]);
+            let id = r.trains[a].id;
+            let manual = Manual {
+                throttle: 1.0,
+                steer: 0,
+                inverted: false,
+                car,
+            };
+            let mut events = Vec::new();
+            let mut fastest = 0.0_f64;
+            for _ in 0..200 {
+                r.drive(id, manual).unwrap();
+                r.tick(&mut events);
+                let t = &r.trains[a].train;
+                let curved = |p: usize| r.net.graph.edges[t.points[p].edge].turn.is_some();
+                if !curved(0) && !curved(1) && curved(3) {
+                    fastest = fastest.max(t.speed);
+                }
+            }
+            let turn = Pace::default().turn;
+            assert!(fastest > 0.0);
+            assert_eq!(fastest > turn, car == 0, "{fastest} {turn}");
+        }
     }
 
     /// `Train.getNavigationPenalty`.
@@ -370,6 +411,7 @@ mod tests {
                 throttle,
                 steer,
                 inverted: false,
+                car: 0,
             };
             r.drive(id, manual).unwrap();
             r.trains[a].navigation_penalty()
@@ -409,7 +451,7 @@ mod tests {
             assert_eq!(r.trains[0].runtime.state, State::PreTransit);
             until_offered(&mut r, &mut d);
             for _ in 0..200 {
-                r.control(id, keys, false, &mut d);
+                r.control(id, 0, keys, false, &mut d);
                 r.tick(&mut events);
             }
             let brought = (keys == 1 << JUMP).then(|| at([300, 64, 1]));
@@ -435,7 +477,7 @@ mod tests {
             let id = r.trains[0].id;
             r.trains[0].train.stalled = true;
             r.trains[0].train.speed_before_stall = Some(0.5);
-            r.control(id, keys, false, &mut Driving::default());
+            r.control(id, 0, keys, false, &mut Driving::default());
             assert_eq!(r.trains[0].train.stalled, !out);
             assert_eq!(r.unstalled.contains(&id), out);
         }
@@ -458,7 +500,7 @@ mod tests {
                     r.trains[0].set_schedule(schedule.clone(), false);
                     assert_eq!(r.trains[0].train.nav.is_some(), under_way);
                 }
-                r.control(id, keys, false, &mut d);
+                r.control(id, 0, keys, false, &mut d);
                 r.tick(&mut events);
             }
             r.release(id);
@@ -479,7 +521,7 @@ mod tests {
         assert!(r.start_controlling(id));
         r.trains[0].runtime.paused = false;
         for _ in 0..60 {
-            r.control(id, 1 << BACK, false, &mut d);
+            r.control(id, 0, 1 << BACK, false, &mut d);
             r.tick(&mut events);
         }
         let t = &r.trains[0].train;
@@ -500,7 +542,7 @@ mod tests {
         r.trains[a].train.throttle = 0.5;
         let (mut d, mut events) = (Driving::default(), Vec::new());
         for _ in 0..200 {
-            r.control(id, 1 << FORWARD, false, &mut d);
+            r.control(id, 0, 1 << FORWARD, false, &mut d);
             r.tick(&mut events);
         }
         let top = Pace::default().top * Pace::default().manual;
@@ -522,7 +564,7 @@ mod tests {
         let (mut d, mut events) = (Driving::default(), Vec::new());
         let mut burns = |r: &mut Railway, held| {
             let had = r.trains[a].train.fuel.left;
-            r.control(id, held, false, &mut d);
+            r.control(id, 0, held, false, &mut d);
             r.tick(&mut events);
             had - r.trains[a].train.fuel.left
         };
@@ -542,7 +584,7 @@ mod tests {
         // On its last tick of fuel, the second one takes the next item.
         r.trains[a].train.fuel.left = 1;
         assert!(!r.trains[a].train.looks_for_fuel());
-        r.control(id, w | space, false, &mut Driving::default());
+        r.control(id, 0, w | space, false, &mut Driving::default());
         assert!(r.trains[a].train.looks_for_fuel());
         r.trains[a].train.fuel.offered = 30;
         r.tick(&mut Vec::new());
@@ -573,18 +615,18 @@ mod tests {
         let mut d = Driving::default();
         // Space at the station names it; W departs from it.
         assert_eq!(
-            r.control(id, 1 << JUMP, false, &mut d),
+            r.control(id, 0, 1 << JUMP, false, &mut d),
             Some(Prompt::Arrived("Home".into()))
         );
         assert_eq!(
-            r.control(id, w, false, &mut d),
+            r.control(id, 0, w, false, &mut d),
             Some(Prompt::Departing("Home".into()))
         );
         // Held: it speeds up at 3 m/s² to 75% of top speed.
         let mut events = Vec::new();
         let mut speeds = Vec::new();
         for _ in 0..200 {
-            r.control(id, w, false, &mut d);
+            r.control(id, 0, w, false, &mut d);
             r.tick(&mut events);
             speeds.push(r.trains[a].train.speed);
         }
@@ -597,13 +639,13 @@ mod tests {
         // Controls facing its back: W drives it backwards, braking twice as hard against its
         // motion first; S forward at a quarter of the speed.
         let top = Pace::default().top * Pace::default().manual;
-        r.control(id, w, true, &mut d);
+        r.control(id, 0, w, true, &mut d);
         r.tick(&mut events);
         assert!(
             (r.trains[a].train.speed - (top - 2.0 * Pace::default().acceleration)).abs() < 1e-9
         );
         for _ in 0..200 {
-            r.control(id, 1 << BACK, true, &mut d);
+            r.control(id, 0, 1 << BACK, true, &mut d);
             r.tick(&mut events);
         }
         assert!((r.trains[a].train.speed - top / 4.0).abs() < 1e-9);
@@ -617,19 +659,22 @@ mod tests {
         // it is offered; space then drives there by itself while space is held, telling the
         // progress, and stops at it.
         while r.trains[a].train.points[0].at(&r.net.graph)[0] < 410.0 {
-            r.control(id, w, false, &mut d);
+            r.control(id, 0, w, false, &mut d);
             r.tick(&mut events);
         }
         assert_eq!(
-            r.control(id, 0, false, &mut d),
+            r.control(id, 0, 0, false, &mut d),
             Some(Prompt::Approach("Far".into()))
         );
         r.tick(&mut events);
-        assert_eq!(r.control(id, 1 << JUMP, false, &mut d), Some(Prompt::None));
+        assert_eq!(
+            r.control(id, 0, 1 << JUMP, false, &mut d),
+            Some(Prompt::None)
+        );
         assert!(r.trains[a].train.nav.is_some());
         let mut progress = Vec::new();
         for _ in 0..1000 {
-            if let Some(Prompt::Progress(p)) = r.control(id, 1 << JUMP, false, &mut d) {
+            if let Some(Prompt::Progress(p)) = r.control(id, 0, 1 << JUMP, false, &mut d) {
                 progress.push(p);
             }
             r.tick(&mut events);
@@ -640,6 +685,6 @@ mod tests {
         assert_eq!(r.trains[a].train.at_station, Some(at([500, 64, 1])));
         assert!(progress.windows(2).all(|p| p[1] <= p[0]), "{progress:?}");
         // A train that is gone lets the controls go.
-        assert!(r.control(9, 0, false, &mut d).is_none(), "no such train");
+        assert!(r.control(9, 0, 0, false, &mut d).is_none(), "no such train");
     }
 }

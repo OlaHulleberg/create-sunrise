@@ -5,6 +5,7 @@
 
 use super::super::states;
 use super::bogeys::{Look, STOCK_COUPLING};
+use super::portal_cubes::Cut;
 use super::railway::{Changed, decode_state_names};
 use crate::glue::config;
 use crate::platform::HostBlockStates as _;
@@ -12,7 +13,7 @@ use crate::platform::{BlockState, ClientHost};
 use create_engine::train_controls::{Frame, Target, ray_trace};
 use create_engine::trains::{
     BogeySize, Clock, Course, Drawn, LocalRange, Motion, On, Pace, Paces, Part, Pose, Rolling,
-    Stance, Way, block_coord, derail_angle, derail_smoke, has_room,
+    Slice, Stance, Way, block_coord, derail_angle, derail_smoke, has_room,
 };
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
@@ -116,6 +117,36 @@ pub fn tick(host: &mut dyn ClientHost) {
         }
     }
     super::aloud::tick(host, stands);
+    if !stands {
+        super::portal_cubes::tick(host);
+    }
+}
+
+/// The carriages a portal cuts off here.
+pub fn cuts() -> Vec<Cut> {
+    let trains = trains();
+    let all = trains.values().flat_map(|t| {
+        let cars = t.cars_at.iter().zip(&t.cars);
+        cars.filter_map(|(at, blocks)| {
+            let (drawn, range) = at.as_ref().filter(|(_, r)| *r != LocalRange::WHOLE)?;
+            let coord = |o: &[i32; 3]| block_coord(t.heading, *o);
+            let f = frame(&drawn.at(1.0), t.heading);
+            let seam: Vec<[i32; 3]> = (blocks.iter().map(|(o, _)| *o))
+                .filter(|o| range.slice(coord(o)) == Slice::Seam)
+                .collect();
+            let along = f64::from(coord(seam.first()?));
+            let [x, z] = t.heading.map(|h| f64::from(h) * along + 0.5);
+            Some(Cut {
+                seam: (seam.iter())
+                    .map(|o| f.to_world(o.map(|v| f64::from(v) + 0.5)))
+                    .collect(),
+                rail: f.to_world([x, -0.5, z]),
+                along: forward(&f),
+                speed: drawn.per_tick().iter().map(|v| v * v).sum::<f64>().sqrt(),
+            })
+        })
+    });
+    all.collect()
 }
 
 /// The trains' carriages in this tick, by train, as they sound ([`super::aloud`]).

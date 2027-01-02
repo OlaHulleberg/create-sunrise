@@ -805,14 +805,19 @@ impl Network {
                 Location { edge: e, position }
             });
         }
-        let axis = shape.axes()[0];
         // Toward the front node: against the axis by the step.
-        let s = -target.step();
-        let toward = [axis[0] * s, 0.0, axis[2] * s];
+        let toward = scale(shape.axes()[0], -target.step());
+        self.location_along(track, shape, toward)
+    }
+
+    /// `TrackGraphHelper.getGraphLocationAt`: the middle of the track block `track` of `shape`, on
+    /// the edge that runs there the way `axis` points.
+    fn location_along(&self, track: Place, shape: TrackShape, axis: Vec3) -> Option<Location> {
+        let toward = [axis[0], 0.0, axis[2]];
         if shape.axes().len() > 1 {
-            // A crossing's centre is a node ("Case 1"): the way out of it along its first axis.
+            // A crossing's centre is a node ("Case 1"): the way out of it along the axis.
             let centre = *self.nodes.get(&NodeKey {
-                dim,
+                dim: track.dim,
                 key: key(centre(track, shape)),
             })?;
             let toward = normalize(toward);
@@ -834,6 +839,27 @@ impl Network {
                 position: self.graph.length(loc.edge) - loc.position,
             }
         })
+    }
+
+    /// Where a train clicked onto `target` starts (`TrainRelocator.relocate`): on a curve its
+    /// point, `front` as there; on a track block its middle, along the axis nearest `look` and the
+    /// way it points (`getNearestTrackAxis`), `front` left aside.
+    pub fn relocation_start(
+        &self,
+        tracks: &HashMap<Place, TrackShape>,
+        dim: usize,
+        target: &Target,
+        look: Vec3,
+    ) -> Option<Location> {
+        if target.bezier.is_some() {
+            return self.target_location(tracks, dim, target);
+        }
+        let track = Place {
+            dim,
+            pos: target.track,
+        };
+        let shape = *tracks.get(&track)?;
+        self.location_along(track, shape, shape.nearest_axis(look))
     }
 
     /// Which way `target` points along its track (`TrackTargetingBehaviour.prevDirection`:

@@ -773,7 +773,11 @@ pub fn before_trains(lv: &mut ServerLevel<'_>) {
         let result = if spectator || !in_reach || held & (1 << tc::SNEAK) != 0 {
             None
         } else {
-            with_world(|w| w.railway.control(at.train, held, inverted, &mut driving)).flatten()
+            with_world(|w| {
+                w.railway
+                    .control(at.train, usize::from(at.car), held, inverted, &mut driving)
+            })
+            .flatten()
         };
         CONTROLLING.with_borrow_mut(|c| {
             if let Some(c) = c.iter_mut().find(|c| c.at == at) {

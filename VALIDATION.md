@@ -47,6 +47,47 @@ Held by tests only: rails and latches by the rigid rim, a bell on a wall, climbi
 After the merge of main `69055fb4`, on the branch, in both modes: placing, belts and chutes passed again; the other rows were not repeated. Every check passes: `cargo fmt`, `clippy` and the tests of the mod (2626), the engine (2700),
 `tools/create-data` (87) and `tools/create-fuzz` (176 and 1); `create-data compile` writes the committed files and `registry --check` is clean. `./run.sh fuzz check` was not run.
 
+## Relocating onto a curve, and how carriages move (branch `fix/relocate-curve`, #1675, #906), in game on Dev `814d486`
+
+Main (`c259634d`) and the branch by the same script, in a single player world and on a dedicated server with a joined client; building in creative, playing in
+survival with 20 health and no effects.
+
+| | Main | Branch |
+| --- | --- | --- |
+| A train picked with the wrench, a click on a curve between two tracks | nothing | the preview runs along the curve, the train is put there; the wrench is kept |
+| A sneaking click in the air while a train is picked (single player) | still picked | "Relocation aborted" |
+| Two players with the same train picked, the first puts it on a curve (server) | not onto a curve | it goes there; the second hears "Cannot relocate a moving Train" and their click moves nothing |
+| A curve with a junction right behind it, where straight on comes back round a ring | the train is torn apart and never arrives (single player) | arrives whole |
+| A sculk sensor by a standing train | silent (single player) | hears it; one 16 blocks off doesn't |
+| A train through a Nether portal | no cubes (single player) | purple cubes at the portal |
+
+The picked train drives off: both let it go, and say so.
+
+A client of main on a server of the branch, and the reverse: both join, relocate onto a track block and stay in. The network version is the same; a curve needs the
+branch on both sides.
+
+The same on main and the branch: four trains at once over a signalled crossing, a bridge, a slope and a diagonal (server), all arrive; a pig run over in the driven train's
+way gives the driver "Road Kill" (on the server seen for the branch only). A pig that jumps as the train comes is pushed along instead, as Create hurts only what stands on the ground.
+
+50 standing trains (server, busy machine, eight samples of the mean tick): 9.1 to 12.3 ms on main, 9.8 to 15.0 on the branch; without the first sample, 15.0 and 12.1, 9.1 to 12.3 and 9.8 to 12.0.
+
+By hand, a train of three carriages out of a curve (server): it gathers speed again 1 block past the curve with the driver in the first carriage, 11 to 12 in the middle one, 21 in the
+last. On main 8 to 19 blocks past, wherever the driver sits.
+
+Compared by reading Create's source: `Carriage`, `CarriageBogey`, `TravellingPoint`, `TrainMigration`, `CarriageContraptionEntity`, `CarriageSyncData`, `TrainRelocator`,
+`GlobalRailwayManager` and mail transfer. Left as they are, because nobody sees them: mail for a station whose chunk loads is handed over at once, not after a second, and the
+gaps of a standing train don't settle (off by 0.0006 blocks behind a curve, 0.02 in it).
+
+Also played: relocating onto a sloped curve, a tight turn, a girder, a diagonal and an S-bend, four carriages over two curves, and two carriages half through a portal; the
+flat and sloped curve, the four carriages and the portal through a kill and a reload too.
+
+A siding of two S-curves inside one chunk with a station on it, one carriage with 11 blocks between its bogeys: the rear bogey takes the siding, as on main (single
+player). By Create's own rule it would take the straight, and the bogeys would stay 1.7 blocks too close.
+
+A 0.2.15 client can't join a server of this branch, nor the reverse: the game asks for the same content mods.
+
+Not played: blocks in a curve's way (Create doesn't look for them either), Create for Java beside it.
+
 ## Stock networks over all dimensions, and the keeper's and station's screens (branch `fix/stock-dimensions`, #1674, #906), in game on Dev `814d486`
 
 Main (`b17b4312`) and the branch by the same script, in a single player world and on a dedicated server with a joined client; building in creative, playing in survival with
