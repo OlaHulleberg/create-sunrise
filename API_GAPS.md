@@ -406,8 +406,13 @@ API, and remove it once the API has it and the port uses it.
   [Ponder](https://github.com/Creators-of-Create/Ponder/blob/43a97d70d04de90896d42939a4306aab88c3a185/common/src/main/java/net/createmod/ponder/foundation/element/WorldSectionElementImpl.java).
 - **See-through quads in a scene**: a `textured_quad` of a dynamic texture answers true in `draw_scene` and isn't drawn, and `quad` has
   no alpha, so the outlines in Ponder get thinner at their end where Create's also fade. To ask for: dynamic textures drawn there.
+  sunrise-org/sunrise#9090.
   Create uses: `Outliner.renderOutlines` in
   [Catnip](https://github.com/Creators-of-Create/Ponder/tree/43a97d70d04de90896d42939a4306aab88c3a185).
+- **Particles that live in a scene**: `draw_scene` forgets a scene's living particles after a frame that gives it none, so Ponder gives it
+  a tiny one inside a block each frame. To ask for: they live out their time. sunrise-org/sunrise#9091.
+- **A child screen over the player's inventory**: `mod_screen_open_child` closes to the world there, not to its parent as over a chest, so
+  Ponder opens the inventory again; in the creative one the pointer is then in the middle. sunrise-org/sunrise#9092.
 - **A kept draw that ends at a distance**: `keep()` holds a block entity's draw until its state, data or light changes, so what depends
   on how far the player is can't be kept, and a block with an item in a filter slot is drawn anew each frame:
   `filterItemRenderDistance` (10 blocks) hides such items. 400 filtered funnels in view cost about 1.5 to 2.5 ms a frame more
