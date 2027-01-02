@@ -2041,6 +2041,10 @@ pub fn perform_requests(
             pk.activate(pos);
         });
     }
+    // At once, as a frozen server ticks no packager.
+    if !boxed.is_empty() {
+        persist::mark_pos_unsaved(dim, pos);
+    }
     boxed
 }
 

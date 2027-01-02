@@ -1726,6 +1726,27 @@ fn stores_at_one_position_of_two_levels_are_two() {
     });
 }
 
+/// Packed while the server is frozen, the box is saved as what it holds left the store.
+#[test]
+fn a_box_packed_on_a_frozen_server_is_saved() {
+    in_world("a_box_packed_on_a_frozen_server_is_saved", |s| {
+        let barrel = coal_store(s, POS, 20);
+        let coal = Key::of(&s.stack("minecraft:coal", 1));
+        persist::clear();
+        let order = Order::simple(vec![(coal, 2)]);
+        broadcast(
+            &mut s.level(),
+            NET,
+            RequestType::Player,
+            &order,
+            None,
+            "Home",
+        );
+        assert_eq!(coal_in(s, barrel), 18);
+        assert!(persist::marked(0, POS));
+    });
+}
+
 /// What a shopper paid while the server was frozen is saved.
 #[test]
 fn a_payment_to_a_frozen_server_is_saved() {
