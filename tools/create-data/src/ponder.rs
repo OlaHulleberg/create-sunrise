@@ -12,6 +12,7 @@ use create_engine::ponder::{Point, Pos};
 use serde_json::Value;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::io::{Cursor, Read, Seek};
 use std::path::Path;
 use std::rc::Rc;
 use tree_sitter::{Node, Parser};
@@ -1415,8 +1416,74 @@ fn shipped(entries: &[Entry], played: &BTreeMap<String, Ran<Played>>) -> Ran<Boo
     Ok(book)
 }
 
-/// Writes the shipped scenes, and says which others could be and what the rest wait for.
-pub fn generate(create: &Path, out: &Path) -> Result<(), String> {
+/// What Ponder's own screen says, by its keys. Create's jar has Ponder's in it, whose texts are MIT.
+const SAID: &[&str] = &[
+    "key.categories.ponder",
+    "key.ponder.ponder",
+    "ponder.ponder.shared.ctrl_and",
+    "ponder.ponder.shared.sneak_and",
+    "ponder.ui.close",
+    "ponder.ui.exit",
+    "ponder.ui.hold_to_ponder",
+    "ponder.ui.identify",
+    "ponder.ui.identify_mode",
+    "ponder.ui.next",
+    "ponder.ui.next_up",
+    "ponder.ui.pondering",
+    "ponder.ui.previous",
+    "ponder.ui.replay",
+    "ponder.ui.slow_text",
+    "ponder.ui.subject",
+    "ponder.ui.think_back",
+];
+
+type Jar<R> = zip::ZipArchive<R>;
+
+fn names<R: Read + Seek>(jar: &Jar<R>, start: &str) -> Vec<String> {
+    let mut all: Vec<String> = jar.file_names().map(str::to_owned).collect();
+    all.retain(|n| n.starts_with(start) && !n.ends_with('/'));
+    all.sort();
+    all
+}
+
+fn bytes<R: Read + Seek>(jar: &mut Jar<R>, name: &str) -> Result<Vec<u8>, String> {
+    let mut all = Vec::new();
+    let mut file = jar.by_name(name).map_err(|e| format!("{name}: {e}"))?;
+    file.read_to_end(&mut all)
+        .map_err(|e| format!("{name}: {e}"))?;
+    Ok(all)
+}
+
+/// `lang` and a language, then its texts by their keys.
+fn said(jar: &Path) -> Result<String, String> {
+    const INNER: &str = "META-INF/jarjar/ponder-";
+    let file = std::fs::File::open(jar).map_err(|e| format!("{}: {e}", jar.display()))?;
+    let mut jar = Jar::new(file).map_err(|e| e.to_string())?;
+    let inner = names(&jar, INNER)
+        .pop()
+        .ok_or("no Ponder in Create's jar")?;
+    let inner = Cursor::new(bytes(&mut jar, &inner)?);
+    let mut ponder = Jar::new(inner).map_err(|e| e.to_string())?;
+    let mut out = String::new();
+    for file in names(&ponder, "assets/ponder/lang/") {
+        let name = Path::new(&file).file_stem().and_then(|s| s.to_str());
+        let texts: BTreeMap<String, String> = serde_json::from_slice(&bytes(&mut ponder, &file)?)
+            .map_err(|e| format!("{file}: {e}"))?;
+        out += &format!("lang {}\n", name.unwrap_or_default());
+        for key in SAID {
+            if let Some(text) = texts.get(*key) {
+                out += &format!("{key} {}\n", text.replace('\n', "\\n"));
+            } else if name == Some("en_us") {
+                return Err(format!("Ponder has no text {key}"));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Writes the shipped scenes and the texts of Ponder's screen, and says which other scenes could be and what the
+/// rest wait for.
+pub fn generate(create: &Path, jar: &Path, out: &Path) -> Result<(), String> {
     let mut files = Vec::new();
     crate::java::collect(&create.join(SOURCE), &mut files);
     files.sort();
@@ -1444,6 +1511,10 @@ pub fn generate(create: &Path, out: &Path) -> Result<(), String> {
     crate::write(
         &out.join("create/src/glue/ponder/scenes.txt"),
         text.as_bytes(),
+    );
+    crate::write(
+        &out.join("create/src/glue/ponder/lang.txt"),
+        said(jar)?.as_bytes(),
     );
     Ok(())
 }

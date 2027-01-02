@@ -33,7 +33,7 @@ use std::path::{Path, PathBuf};
 fn usage() -> ! {
     eprintln!(
         "usage:\n  create-data compile --create <Create checkout> --out <this repository>\n  \
-         create-data ponder --create <Create checkout> --out <this repository>\n  \
+         create-data ponder --create <Create checkout> --out <this repository> [--jar <pinned jar>]\n  \
          create-data registry --out <mod folder> [--check] [--jar <pinned jar>] [--tree <tree.json>] [--audit <file>]"
     );
     std::process::exit(2)
@@ -46,6 +46,11 @@ fn main() {
             .position(|a| a == name)
             .and_then(|i| args.get(i + 1))
             .map(PathBuf::from)
+    };
+    let jar = || {
+        flag("--jar")
+            .or_else(|| std::env::var_os("CREATE_JAR").map(PathBuf::from))
+            .map_or_else(|| jar::fetch(&jar::CREATE), Ok)
     };
     match args.first().map(String::as_str) {
         Some("compile") => {
@@ -61,18 +66,15 @@ fn main() {
         Some("ponder") => {
             let create = flag("--create").unwrap_or_else(|| usage());
             let out = flag("--out").unwrap_or_else(|| usage());
-            if let Err(e) = ponder::generate(&create, &out) {
+            let result = jar().and_then(|jar| ponder::generate(&create, &jar, &out));
+            if let Err(e) = result {
                 eprintln!("create-data ponder: {e}");
                 std::process::exit(1);
             }
         }
         Some("registry") => {
             let out = flag("--out").unwrap_or_else(|| usage());
-            let jar = flag("--jar")
-                .or_else(|| std::env::var_os("CREATE_JAR").map(PathBuf::from))
-                .map(Ok)
-                .unwrap_or_else(|| jar::fetch(&jar::CREATE));
-            let result = jar.and_then(|jar| {
+            let result = jar().and_then(|jar| {
                 registry::generate(
                     &out,
                     &jar,
