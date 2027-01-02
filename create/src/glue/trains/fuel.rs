@@ -332,6 +332,7 @@ mod tests {
                             throttle: 1.0,
                             steer: 0,
                             inverted: false,
+                            car: 0,
                         });
                     });
                     s.server_tick(true, &[OVERWORLD]);
@@ -379,6 +380,7 @@ mod tests {
                                 throttle: 1.0,
                                 steer: 0,
                                 inverted: false,
+                                car: 0,
                             });
                         });
                         s.server_tick(true, &[OVERWORLD]);
@@ -449,6 +451,7 @@ mod tests {
                                 throttle: 1.0,
                                 steer: 0,
                                 inverted: false,
+                                car: 0,
                             });
                         });
                         s.server_tick(true, &[OVERWORLD]);
@@ -502,6 +505,7 @@ mod tests {
                             throttle: 1.0,
                             steer: 0,
                             inverted: false,
+                            car: 0,
                         });
                     });
                     // Offered, but the train doesn't burn.
@@ -596,6 +600,7 @@ mod tests {
                                 throttle: 1.0,
                                 steer: 0,
                                 inverted: false,
+                                car: 0,
                             });
                         });
                         let offers = offer(&mut s.level());
@@ -649,6 +654,7 @@ mod tests {
                                 throttle: 1.0,
                                 steer: 0,
                                 inverted: false,
+                                car: 0,
                             });
                         });
                         let offers = offer(&mut s.level());

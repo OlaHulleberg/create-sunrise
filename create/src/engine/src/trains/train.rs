@@ -1495,6 +1495,7 @@ mod tests {
                 throttle,
                 steer: 0,
                 inverted: false,
+                car: 0,
             })
         };
         r.trains[i].train.fuel.left = 50;
@@ -1560,6 +1561,7 @@ mod tests {
                     throttle: 1.0,
                     steer: -1,
                     inverted: false,
+                    car: 0,
                 });
             } else {
                 assert!(r.navigate(i, &[0]));

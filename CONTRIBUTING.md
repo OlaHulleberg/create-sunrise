@@ -25,7 +25,8 @@ and record it in [API_GAPS.md](API_GAPS.md). Create's English UI text
 (`src/generated/resources/assets/create/lang/en_us.json`) is MIT and may be used.
 
 A test in `tools/create-data` (`committed_assets`) allows generated block states and models, item definitions
-that name models by id, the port's connected-texture rules, atlas declarations and shaders, and Catnip's placement indicator under
+that name models by id, the port's connected-texture rules, atlas declarations and shaders,
+particles that name only vanilla's textures, and Catnip's placement indicator under
 `create/assets`. When Create's jar is at hand
 (`$CREATE_JAR` or the download cache), it refuses any file under `create/assets` or `create/data` that copies one of
 the jar's assets, byte for byte or as JSON. Code that copies a model's numbers is for review to catch.

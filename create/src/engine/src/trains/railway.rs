@@ -1586,7 +1586,13 @@ mod tests {
         }
         assert_eq!(r.trains[a].runtime, rested);
         let id = r.trains[a].id;
-        assert!(r.relocate(id, at([40, 64, 0]), EAST));
+        let target = crate::network::Target {
+            track: [40, 64, 0],
+            front: false,
+            bezier: None,
+        };
+        let start = r.net.relocation_start(&r.tracks, 0, &target, EAST);
+        assert!(r.relocate(id, start.unwrap()));
         let arrives = (0..2000).any(|_| {
             r.tick(&mut events);
             r.trains[a].train.at_station == Some(at([300, 64, 1]))

@@ -1,6 +1,6 @@
 //! What the repository may hold under `create/assets`: generated block states, models, item
-//! definitions naming models by id, connected-texture rules and atlas references, the port's
-//! shader and Catnip's MIT placement indicator. Everything under Create's
+//! definitions naming models by id, connected-texture rules and atlas references, particles
+//! drawn with vanilla's textures, the port's shader and Catnip's MIT placement indicator. Everything under Create's
 //! `src/main/resources/assets/` is All Rights Reserved: textures, models, particles, sounds and
 //! translations of Create's come from the player's jar through the manifest's `[[jar]]` layer,
 //! never from a committed file. Where Create's jar is at hand (`$CREATE_JAR`, else the registry's
@@ -65,6 +65,12 @@ fn only_approved_asset_types_are_committed() {
             if let Some(name) = f.strip_prefix("create/equipment/").and_then(|n| n.strip_suffix(".json")) {
                 let doc = std::fs::read(root.join(f)).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok());
                 return !worn_looks().into_iter().any(|(look, layers)| look == name && doc == Some(layers));
+            }
+            if f.starts_with("create/particles/") {
+                // A particle of the port's own, drawn with vanilla's textures.
+                let doc = std::fs::read(root.join(f)).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+                let textures = doc.as_ref().and_then(|d| d.as_object().filter(|o| o.len() == 1)?.get("textures")?.as_array());
+                return !textures.is_some_and(|t| !t.is_empty() && t.iter().all(|t| t.as_str().is_some_and(|t| t.starts_with("minecraft:"))));
             }
             !(f.starts_with("create/blockstates/") && f.ends_with(".json")
                 || f.starts_with("create/models/block/") && f.ends_with(".json")

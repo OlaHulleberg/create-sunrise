@@ -225,11 +225,47 @@ pub fn pick(host: &dyn ClientHost, event: &mut ClientPickEvent<'_>) {
     *event.result = None;
 }
 
-/// `CurvedTrackInteraction.onClickInput` with a curve segment picked.
+/// The curve segment under the crosshair as a target, `front` when the look runs against the curve
+/// there.
+pub(super) fn curve_looked_at(host: &dyn ClientHost) -> Option<Target> {
+    let found = RESULT.with_borrow(|r| *r)?;
+    let look = look(host, host.local_player()?.entity())?;
+    let d = found.direction;
+    Some(Target {
+        track: found.track,
+        front: look[0] * d[0] + look[1] * d[1] + look[2] * d[2] < 0.0,
+        bezier: Some(Bezier {
+            key: found.key,
+            segment: found.segment,
+        }),
+    })
+}
+
+/// `CurvedTrackInteraction.onClickInput`, and `TrainRelocator.onClicked` after it.
 pub fn interaction_key(
     host: &mut dyn ClientHost,
     event: &mut InteractionKeyMappingTriggeredEvent,
 ) -> Flow {
+    if on_curve(host, event) == Flow::Cancel {
+        return Flow::Cancel;
+    }
+    if event.key != InteractionKey::Use || event.hand != Hand::Main || event.cancelled {
+        return Flow::Continue;
+    }
+    let Some(player) = host.local_player() else {
+        return Flow::Continue;
+    };
+    let sneaking = player.entity().is_shift_key_down(&*host) == Some(true);
+    let curve = curve_looked_at(&*host);
+    if super::relocate::use_click(host, sneaking, curve) {
+        event.swing_hand = true;
+        return Flow::Cancel;
+    }
+    Flow::Continue
+}
+
+/// `onClickInput` with a curve segment picked.
+fn on_curve(host: &mut dyn ClientHost, event: &mut InteractionKeyMappingTriggeredEvent) -> Flow {
     let Some(found) = RESULT.with_borrow(|r| *r) else {
         return Flow::Continue;
     };
@@ -256,12 +292,9 @@ pub fn interaction_key(
                 return Flow::Cancel;
             }
             if super::tracks::is_targeting_item(&*host, item) {
-                // `useOnCurve`: `front` when the look runs against the curve there.
-                let Some(look) = look(&*host, player.entity()) else {
+                let Some(Target { front, .. }) = curve_looked_at(&*host) else {
                     return Flow::Continue;
                 };
-                let d = found.direction;
-                let front = look[0] * d[0] + look[1] * d[1] + look[2] * d[2] < 0.0;
                 let slot = player
                     .selected_slot(&*host)
                     .and_then(|s| i32::try_from(s).ok())
@@ -471,21 +504,10 @@ fn hovered(host: &dyn ClientHost) -> Option<(PointKind, Target)> {
     if let Some(t) = super::tracks::stack_pick(&stack) {
         return Some((kind, t));
     }
-    let look = look(host, player.entity())?;
-    if let Some(found) = RESULT.with_borrow(|r| *r) {
-        let d = found.direction;
-        return Some((
-            kind,
-            Target {
-                track: found.track,
-                front: look[0] * d[0] + look[1] * d[1] + look[2] * d[2] < 0.0,
-                bezier: Some(Bezier {
-                    key: found.key,
-                    segment: found.segment,
-                }),
-            },
-        ));
+    if let Some(target) = curve_looked_at(host) {
+        return Some((kind, target));
     }
+    let look = look(host, player.entity())?;
     let Some(CrosshairTarget::Block { pos, state, .. }) = host.crosshair_target() else {
         return None;
     };

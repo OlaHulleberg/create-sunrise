@@ -117,6 +117,7 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
         if !here(lv, &frame) {
             continue;
         }
+        hum(lv, colliders::Owner::Carriage(train, car), frame.anchor());
         let key = (dim, train, car);
         let mut carried = match CARRIED.with_borrow_mut(|m| m.remove(&key)) {
             Some(c) => c,
@@ -155,6 +156,19 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
             }
         }
     });
+}
+
+/// A carriage is heard by sculk sensors and wardens, standing too
+/// (`CarriageContraptionEntity.tickContraption`).
+fn hum(lv: &mut ServerLevel<'_>, carriage: colliders::Owner, at: [f64; 3]) {
+    let Some(entity) = colliders::carrier(lv.dim, carriage) else {
+        return;
+    };
+    let context = crate::platform::GameEventContext {
+        source_entity: Some(entity),
+        affected_state: None,
+    };
+    (lv.level).game_event(&mut *lv.host, "minecraft:resonate_8", at, context);
 }
 
 /// The actors of the trains in level `lv` whose stall was cancelled let go.
@@ -1000,6 +1014,34 @@ mod tests {
                 });
                 let hurt: Vec<_> = s.hurts.iter().map(|h| h.0).collect();
                 assert_eq!(hurt, people[2..]);
+            },
+        );
+    }
+
+    #[test]
+    fn a_standing_carriage_is_heard_while_its_chunk_is_loaded() {
+        isolated_assembly(
+            "glue::trains::actors::tests::a_standing_carriage_is_heard_while_its_chunk_is_loaded",
+            || {
+                let (mut s, mut world) = TestServer::with_carts(&[], |_| {});
+                let id = super::super::riding::tests::one_car_train(&mut world);
+                world.railway.trains[0].cars = vec![vec![([0, 1, 0], num(s.state(STONE)))]];
+                with_test_world(world, || {
+                    for _ in 0..3 {
+                        tick(&mut s.level());
+                    }
+                    let owner = colliders::Owner::Carriage(id, 0);
+                    let stands = colliders::pose(0, owner).unwrap().centre;
+                    assert_eq!(s.game_events.len(), 3, "each tick");
+                    for (event, at) in s.game_events.drain(..) {
+                        assert_eq!(event, "minecraft:resonate_8");
+                        assert!((0..3).all(|i| (at[i] - stands[i]).abs() < 1.0), "{at:?}");
+                    }
+                    let chunk = [stands[0].floor() as i32 >> 4, stands[2].floor() as i32 >> 4];
+                    s.unloaded.insert(chunk);
+                    tick(&mut s.level());
+                    assert!(s.game_events.is_empty());
+                });
             },
         );
     }
