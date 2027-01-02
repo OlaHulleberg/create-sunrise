@@ -3,6 +3,9 @@
 //! (`data/create/sunrise/`), the partial models' block states (`assets/create/`) and the engine's
 //! typed block table (`src/engine/src/generated.rs`).
 //!
+//! `create-data ponder`: writes Ponder's scenes as Create's Java builds them (`ponder.rs`), one line
+//! a step, for the mod to play (`src/glue/ponder/scenes.txt`).
+//!
 //! `create-data registry`: converts the pinned jar's MIT data to 26.3, and writes the item
 //! definitions, atlas references and connected-texture rules that name the jar's assets by id. It
 //! can also check that these committed outputs are current. With no jar given it downloads the
@@ -16,6 +19,7 @@ mod ct;
 mod equipment;
 mod jar;
 mod java;
+mod ponder;
 mod registry;
 mod shapes;
 mod tabs;
@@ -29,6 +33,7 @@ use std::path::{Path, PathBuf};
 fn usage() -> ! {
     eprintln!(
         "usage:\n  create-data compile --create <Create checkout> --out <this repository>\n  \
+         create-data ponder --create <Create checkout> --out <this repository>\n  \
          create-data registry --out <mod folder> [--check] [--jar <pinned jar>] [--tree <tree.json>] [--audit <file>]"
     );
     std::process::exit(2)
@@ -52,6 +57,14 @@ fn main() {
             let create = flag("--create").unwrap_or_else(|| usage());
             let out = flag("--out").unwrap_or_else(|| usage());
             advancements(&create.join("src/generated/resources"), &out.join("create"));
+        }
+        Some("ponder") => {
+            let create = flag("--create").unwrap_or_else(|| usage());
+            let out = flag("--out").unwrap_or_else(|| usage());
+            if let Err(e) = ponder::generate(&create, &out) {
+                eprintln!("create-data ponder: {e}");
+                std::process::exit(1);
+            }
         }
         Some("registry") => {
             let out = flag("--out").unwrap_or_else(|| usage());

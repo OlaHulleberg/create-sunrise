@@ -1,0 +1,1013 @@
+item create:shaft shaft shaft_casing
+item create:andesite_encased_shaft shaft_casing
+item create:brass_encased_shaft shaft_casing
+item create:cogwheel cogwheel cog_speedup cogwheel_casing
+item create:large_cogwheel cog_speedup large_cogwheel cogwheel_casing
+item create:belt_connector belt_connector belt_directions
+item create:andesite_casing shaft_casing
+item create:brass_casing shaft_casing
+item create:gearbox gearbox
+item create:vertical_gearbox gearbox
+item create:clutch clutch
+item create:gearshift gearshift
+item create:creative_motor creative_motor
+item create:water_wheel water_wheel
+item create:large_water_wheel large_water_wheel
+item create:hand_crank hand_crank
+item create:copper_valve_handle valve_handle
+item create:white_valve_handle valve_handle
+item create:orange_valve_handle valve_handle
+item create:magenta_valve_handle valve_handle
+item create:light_blue_valve_handle valve_handle
+item create:yellow_valve_handle valve_handle
+item create:lime_valve_handle valve_handle
+item create:pink_valve_handle valve_handle
+item create:gray_valve_handle valve_handle
+item create:light_gray_valve_handle valve_handle
+item create:cyan_valve_handle valve_handle
+item create:purple_valve_handle valve_handle
+item create:blue_valve_handle valve_handle
+item create:brown_valve_handle valve_handle
+item create:green_valve_handle valve_handle
+item create:red_valve_handle valve_handle
+item create:black_valve_handle valve_handle
+item create:encased_chain_drive chain_drive chain_gearshift
+item create:adjustable_chain_gearshift chain_gearshift
+item create:speedometer speedometer
+item create:stressometer stressometer
+scene belt_connector belt/connect
+plate 0,0,5
+show 0,0,0..4,0,4 up
+show 3,0,5 up
+idle 5
+show 4,1,3..4,1,5 down
+show 0,1,3..4,1,3 down 1
+move 1 0,0,-1 0
+speed 0,1,3 =0
+idle 20
+input 57 4.5,2,2.5 down button=right item=create:belt_connector
+idle 7
+box 42 @4,1,2 4.3125,1.3125,2,4.6875,1.6875,3 green
+box 50 4.5,1.5,2.5 4.5,1.5,2.5,4.5,1.5,2.5 black
+idle 20
+input 37 0.5,2,2.5 down button=right item=create:belt_connector
+idle 7
+box 17 @0,1,2 0.3125,1.3125,2,0.6875,1.6875,3 green
+box 20 4.5,1.5,2.5 0.5,1.5,2.5,4.5,1.5,2.5 black
+idle 20
+move 1 0,-2,0 0
+show 0,1,2..4,1,2 south
+idle 20
+text 80 1 at=2.5,2,2.5 near
+keyframe late
+idle 90
+input 37 4.5,2,3.5 down button=right item=create:belt_connector
+idle 7
+box 50 @4,1,2 4.3125,1.3125,3,4.6875,1.6875,4 red
+text 80 2 at=4.5,1.5,3.5 near color=red
+keyframe late
+idle 43
+input 20 4.5,2,3.5 down button=right held=sneak_and item=create:belt_connector
+idle 60
+input 50 1.5,2,2.5 down button=right item=create:shaft
+idle 7
+change 1,1,2 part=pulley debris
+idle 10
+text 43 3 at=1.5,1.5,2 near
+keyframe late
+idle 50
+show 0,1,1..1,1,1 south
+speed 0,1,1..1,1,1 =32
+idle 10
+ring 0,1,1 direction
+ring 1,1,1 direction
+idle 20
+text 50 4 at=0.5,1.5,1 near
+idle 60
+hide 0,1,1..1,1,1 north
+idle 20
+input 50 1.5,2,2.5 down button=right item=create:wrench
+idle 7
+change 1,1,2 part=middle debris
+idle 10
+text 50 5 at=1.5,1.5,2 near
+keyframe late
+idle 70
+input 50 2.5,2,2.5 down button=right item=minecraft:blue_dye
+idle 7
+data 0,1,2..4,1,2 Dye "BLUE
+idle 20
+text 80 6 at=2.5,2,2.5 near color=blue
+idle 50
+scene belt_directions belt/directions
+plate 0,0,5
+lift -1
+show 0,0,0..4,0,4 up
+idle 5
+show 4,1,0 down 1
+show 0,1,0 down 2
+move 1 0,0,2 0
+move 2 0,0,2 0
+idle 1
+move 1 -1,0,0 10
+move 2 1,1,0 10
+idle 20
+line 70 3.5,1.5,2.5 1.5,2.5,2.5 red
+idle 10
+line 60 0.5,1.5,2.5 3.5,1.5,2.5 green
+line 60 3.5,4.5,2.5 3.5,1.5,2.5 green
+idle 20
+text 60 1 at=1.5,2.5,2.5 near color=red
+idle 70
+move 1 1,0,0 10
+move 2 -1,-1,0 10
+idle 10
+line 40 4.5,1.5,2.5 0.5,1.5,2.5 green
+idle 10
+text 40 2 at=0.5,1.5,2.5 near color=green
+keyframe late
+idle 20
+show 0,1,1..4,1,1 south 3
+move 3 0,0,1 0
+idle 20
+hide-link 3 south
+idle 15
+move 1 -1,2,0 10
+move 2 1,0,0 10
+idle 10
+turn 1 0,0,25 5
+turn 2 0,0,25 5
+line 40 3.5,3.5,2.5 1.5,1.5,2.5 green
+idle 10
+text 40 3 at=1.5,1.5,2.5 near color=green
+keyframe late
+idle 20
+show 1,1,2..3,3,2 south 4
+idle 20
+hide-link 4 south
+idle 15
+move 1 -1,1,0 10
+move 2 1,0,0 10
+idle 10
+turn 2 0,0,-25 5
+line 40 2.5,4.5,2.5 2.5,1.5,2.5 green
+idle 10
+text 40 4 at=2.5,1.5,2.5 near color=green
+keyframe late
+idle 20
+show 2,1,3..2,4,3 south 5
+move 5 0,0,-1 0
+idle 20
+hide-link 5 south
+idle 15
+move 1 2,-3,0 10
+move 2 -2,0,0 10
+idle 10
+turn 2 90,0,-25 5
+turn 1 90,0,-50 5
+line 60 4.5,1.5,2.5 0.5,1.5,2.5 green
+idle 10
+text 60 5 at=0.5,1.5,2.5 near color=green
+keyframe late
+idle 20
+show 0,1,4..4,1,4 down 6
+move 6 0,0.001953,-2 0
+idle 40
+hide-link 6 up
+idle 15
+hide-link 1 up
+hide-link 2 up
+idle 15
+show 0,1,1..4,1,1 down
+idle 5
+show 1,1,2..3,3,2 down
+idle 5
+show 2,1,3..2,4,3 down
+idle 5
+show 0,1,4..4,1,4 down
+idle 10
+text 160 6
+finish
+scene chain_gearshift chain_drive/gearshift
+plate 0,0,5
+lift -1
+show *,0,*..*,0,* up
+show 3,1,0..3,1,1 up 1
+idle 5
+show 4,1,3..4,2,3 down
+idle 10
+show 1,1,2..3,1,2+3,2,2 down
+idle 10
+text 60 1 at=3.5,1.5,2 near
+keyframe late
+idle 60
+show 3,3,2..3,4,2 down
+idle 5
+show 2,2,2..2,3,2 down
+idle 5
+show 1,2,2 down
+idle 5
+idle 5
+text 50 rpm16_source at=3.5,4.5,2 near color=medium
+idle 5
+text 50 rpm16 at=2.5,3.5,2 near color=medium
+idle 5
+text 50 rpm16 at=1.5,2.5,2 near color=medium
+idle 60
+power 3,1,0..3,1,2
+dust 3,1,0 ff0000
+speed 1,1,2..2,3,2 *2
+idle 10
+box 160 @3,1,2 3,1,2,4,2,3 medium
+box 160 @2,1,2 1,1,2,2.9375,2,3 fast
+idle 20
+text 80 2 at=1,1.5,2.5 near color=fast
+keyframe late
+idle 80
+idle 5
+text 70 rpm16_source at=3.5,4.5,2 near color=medium
+idle 5
+text 70 rpm32 at=2.5,3.5,2 near color=fast
+idle 5
+text 70 rpm32 at=1.5,2.5,2 near color=fast
+idle 80
+hide 1,1,2..3,1,2 south
+idle 15
+power 3,1,0..3,1,2
+show 1,1,4..3,1,4 north 2
+speed 1,1,2..2,3,2 *0.5
+speed 1,1,4..3,1,4 =-32
+move 2 0,0,-2 0
+move 1 -2,0,0 10
+idle 40
+power 3,1,0..3,1,1
+power 1,1,4
+dust 1,1,0 ff0000
+speed 1,2,2 *0.5
+idle 10
+box 160 @3,1,2 2.0625,1,2,4,2,3 medium
+box 160 @2,1,2 1,1,2,2,2,3 slow
+idle 20
+text 80 3 at=1,1.5,2.5 near color=slow
+keyframe late
+idle 80
+idle 5
+text 180 rpm16_source at=3.5,4.5,2 near color=medium
+idle 5
+text 180 rpm16 at=2.5,3.5,2 near color=medium
+idle 5
+text 180 rpm8 at=1.5,2.5,2 near color=slow
+idle 80
+text 100 4 at=1,1.5,2.5 near
+keyframe late
+idle 100
+power 3,1,0..3,1,2
+power 1,1,4
+speed 1,2,2 *2
+hide-link 1 up
+idle 15
+show 1,1,0..1,1,1 down
+idle 15
+data 1,1,0 State 8
+change 1,1,1 power=8
+power 1,1,4
+speed 1,2,2 *0.75
+dust 1,1,0 ff0000
+idle 20
+text 100 5 at=1,1.5,2.5 near
+keyframe late
+idle 40
+idle 5
+text 180 rpm16_source at=3.5,4.5,2 near color=medium
+idle 5
+text 180 rpm16 at=2.5,3.5,2 near color=medium
+idle 5
+text 180 6 at=1.5,2.5,2 near color=slow
+scene chain_drive chain_drive/relay
+plate 0,0,5
+show *,0,*..*,0,* up
+show 0,1,3 up
+speed 0,1,3 =0
+idle 5
+show 4,1,2..5,1,2 down
+idle 10
+idle 5
+show 3,1,2 down
+idle 5
+show 3,1,1 down
+show 3,1,3 down
+idle 5
+show 3,1,0 down
+show 3,1,4 down
+idle 10
+show 2,1,3 down
+idle 5
+show 1,1,3 down
+idle 5
+speed 0,1,3 =64
+dust 0,1,3 80ffaa
+idle 20
+text 60 1 at=3,1.5,4.5 near
+keyframe late
+idle 60
+show 2,1,0..2,1,1 east
+idle 10
+ring 2,1,0 direction
+ring 2,1,1 direction
+idle 20
+text 60 2 at=2,1.5,1.5 near
+keyframe late
+idle 50
+hide 2,1,0..2,1,1 west
+idle 25
+keyframe
+input 30 3.5,2,0.5 down button=right item=create:wrench
+idle 7
+change 3,1,0 axis=y debris
+idle 40
+show 3,2,0..3,3,0 down
+idle 10
+ring 3,3,0 direction
+idle 10
+text 60 3 at=3.5,2.5,0.5 near
+finish
+scene clutch clutch
+plate 0,0,5
+show *,0,*..*,0,* up
+show 3,1,0..3,1,1 up
+show 0,1,2 up
+speed 0,1,2 =0
+idle 5
+show 5,1,2 down
+idle 10
+idle 5
+show 4,1,2 down
+idle 5
+show 3,1,2 down
+idle 5
+show 2,1,2 down
+idle 5
+show 1,1,2 down
+speed 0,1,2 =32
+dust 0,1,2 80ffaa
+idle 10
+text 50 1 at=3.5,2,2.5 near
+idle 60
+power 3,1,0..3,1,2
+dust 3,1,0 ff0000
+speed 0,1,2..2,1,2 =0
+idle 10
+idle 10
+text 50 2 at=3.5,2,2.5 near color=red
+keyframe late
+idle 70
+power 3,1,0..3,1,2
+dust 3,1,0 ff0000
+speed 0,1,2..2,1,2 =32
+dust 0,1,2 80ffaa
+scene cogwheel cog/small
+plate 0,0,5
+show *,0,*..*,0,* up
+show 4,1,1 up
+speed 4,1,1 =0
+idle 5
+show 1,1,3..1,1,5 down
+idle 10
+idle 5
+show 1,1,2 down
+idle 5
+show 0,1,2 down
+show 2,1,2 down
+idle 5
+show 3,1,2 down
+idle 5
+show 4,1,2 down
+speed 4,1,1 =64
+dust 4,1,1 80ffaa
+idle 10
+text 60 1 at=1,1.5,2.5
+idle 60
+show 1,1,1..2,1,1 south
+idle 10
+ring 1,1,1 direction
+ring 2,1,1 direction
+idle 20
+text 100 2 at=1.5,1.5,2 near
+keyframe late
+idle 70
+scene cog_speedup cog/speedup
+plate 0,0,5
+show *,0,*..*,0,* up
+idle 5
+show 4,1,2..5,1,2 down
+idle 10
+put 3,1,2 create:large_cogwheel[axis=x,waterlogged=false]
+put 3,2,3 create:cogwheel[axis=x,waterlogged=false]
+speed 0,2,3..3,2,3 =-64
+show 3,1,2..3,2,3 east
+text 60 1 at=3,2.5,3.5 near
+idle 80
+show 0,1,2..2,2,3 down
+text 80 2 at=1.5,2.5,3 near color=green
+keyframe late
+idle 30
+ring 3,2,3 speed
+idle 60
+text 30 rpm32 at=0,2.5,3.5 near color=fast
+idle 5
+text 30 rpm16 at=0,1.5,2.5 near color=medium
+idle 45
+speed 0,1,2..3,2,3 =0
+free 3,1,2..3,2,3 1
+move 1 0,1,0 5
+idle 5
+turn 1 180,0,0 10
+idle 10
+put 3,1,2 create:cogwheel[axis=x,waterlogged=false]
+put 3,2,3 create:large_cogwheel[axis=x,waterlogged=false]
+turn 1 180,0,0 0
+move 1 0,-1,0 5
+idle 5
+speed 0,1,2..3,1,2 =32
+speed 0,2,3..3,2,3 =-16
+text 80 3 at=1.5,2.5,3 near color=red
+keyframe late
+idle 10
+ring 3,2,3 speed
+idle 80
+text 60 rpm8 at=0,2.5,3.5 near color=slow
+idle 5
+text 60 rpm16 at=0,1.5,2.5 near color=medium
+idle 40
+scene cogwheel_casing cog/encasing
+plate 0,0,5
+show *,0,*..*,0,* up
+speed 2,2,2 =0
+idle 10
+show 4,1,3 down
+idle 5
+show 3,1,2..3,2,2 down
+show 2,1,2 down
+idle 5
+show 1,1,3..1,1,4 east
+idle 20
+input 100 3.5,1,2.5 up button=right item=create:andesite_casing
+idle 7
+put 3,1,2 create:andesite_encased_cogwheel[axis=y,bottom_shaft=false,top_shaft=true] debris
+speed 3,1,2 =-32
+idle 15
+input 30 2.5,2,2.5 down button=right item=create:andesite_casing
+idle 7
+put 2,1,2 create:andesite_encased_cogwheel[axis=y,bottom_shaft=false,top_shaft=false] debris
+speed 2,1,2 =32
+idle 15
+input 60 1.5,1,3.5 up button=right item=create:brass_casing
+idle 7
+put 1,1,3 create:brass_encased_large_cogwheel[axis=y,bottom_shaft=false,top_shaft=false] debris
+speed 1,1,3 =-16
+idle 10
+text 70 1 at=1.5,2,3.5 near
+keyframe late
+idle 80
+show 2,2,2 down 1
+idle 15
+text 90 2 at=2.5,2.5,2.5 near color=red
+keyframe late
+idle 90
+move 1 0,0.5,0 10
+idle 10
+keyframe
+input 25 2.75,2,2.25 right button=right item=create:wrench
+idle 7
+flip 2,1,2 top_shaft
+idle 15
+move 1 0,-0.5,0 10
+idle 10
+speed 2,2,2 =32
+ring 2,2,2 direction
+idle 20
+text 90 3 at=2.25,2,2.75 near color=green
+idle 40
+input 25 2.75,2,2.25 right button=right item=create:wrench
+idle 7
+flip 2,1,2 top_shaft
+speed 2,2,2 =0
+scene creative_motor creative_motor
+plate 0,0,5
+show *,0,*..*,0,* up
+idle 5
+show 1,1,2 down
+idle 5
+show 2,1,2 down
+idle 5
+show 3,1,2 down
+idle 10
+ring 3,1,2 speed
+text 50 1 at=3.5,2,2.5 near
+idle 70
+value-box 80 3.5625,1.5,2.210938 0.085938,0.085938,0
+input 60 3.5625,1.5,2.1875 down button=right
+idle 20
+text 60 2 at=3.5625,1.5,2.1875 near
+keyframe late
+idle 10
+idle 50
+speed 1,1,2..3,1,2 *4
+idle 10
+ring 3,1,2 speed
+scene gearbox gearbox
+plate 1,1,5
+lift -1
+show *,0,*..*,0,* up
+show 3,1,5..4,2,6 up
+idle 10
+show 3,2,4 south
+idle 5
+show 4,2,3 west
+show 5,2,3 west
+show 2,2,3 east
+show 1,2,3 east
+idle 5
+show 3,2,2 south
+show 3,2,1 south
+idle 10
+text 80 1 at=1,2.5,3.5 near color=red
+idle 80
+hide 2,2,2..4,2,4~3,2,3 up
+idle 20
+put 3,2,4 create:shaft[axis=z,waterlogged=false]
+put 3,2,2 create:shaft[axis=z,waterlogged=false]
+put 2,2,3 create:shaft[axis=x,waterlogged=false]
+put 4,2,3 create:shaft[axis=x,waterlogged=false]
+show 2,2,2..4,2,4 down
+idle 20
+text 80 2 at=3.5,3,3.5 near color=green
+keyframe late
+idle 90
+put 3,2,1 create:cogwheel[axis=z,waterlogged=false] debris
+put 1,2,3 create:cogwheel[axis=x,waterlogged=false] debris
+idle 10
+ring 3,2,1 direction
+ring 1,2,3 direction
+idle 15
+text 60 3 at=3,2.5,3 near
+idle 70
+hide 1,2,3..2,2,3 west
+hide 4,2,3..5,2,3 east
+put 3,2,5 create:cogwheel[axis=z,waterlogged=false] debris
+idle 10
+ring 3,2,1 direction
+ring 3,2,5 direction
+idle 15
+text 60 4 at=3.5,2.5,5.5 near
+scene gearshift gearshift
+plate 0,0,5
+show *,0,*..*,0,* up
+show 3,1,0..3,1,1 up
+idle 5
+show 5,1,2 down
+idle 10
+idle 5
+show 4,1,2 down
+idle 5
+show 3,1,2 down
+idle 5
+show 2,1,2 down
+idle 5
+show 1,1,2 down
+idle 10
+text 50 1 at=3.5,2,2.5 near
+idle 60
+power 3,1,0..3,1,2
+dust 3,1,0 ff0000
+speed 0,1,2..2,2,2 *-1
+ring 5,1,2 direction
+ring 1,1,2 direction
+idle 30
+text 50 2 at=3.5,2,2.5 near color=red
+keyframe late
+idle 60
+power 3,1,0..3,1,2
+dust 3,1,0 ff0000
+speed 0,1,2..2,2,2 *-1
+ring 5,1,2 direction
+ring 1,1,2 direction
+idle 60
+power 3,1,0..3,1,2
+dust 3,1,0 ff0000
+speed 0,1,2..2,2,2 *-1
+ring 5,1,2 direction
+ring 1,1,2 direction
+idle 60
+power 3,1,0..3,1,2
+dust 3,1,0 ff0000
+speed 0,1,2..2,2,2 *-1
+ring 5,1,2 direction
+ring 1,1,2 direction
+scene hand_crank hand_crank
+plate 0,0,5
+show *,0,*..*,0,* up
+idle 5
+show *,1,*..*,*,*~2,2,2 down
+idle 10
+show 2,2,2 down
+idle 20
+text 70 1 at=2,2.5,2.5 near
+idle 80
+input 40 2.5,2.5,2.5 down button=right
+idle 7
+speed *,*,*..*,*,* =32
+speed 1,1,3..1,*,3 *-2
+ring 2,2,2 direction
+dust 1,3,3 80ffaa
+idle 10
+text 50 2 at=2,2.5,2.5 near
+keyframe late
+idle 35
+speed *,*,*..*,*,* =0
+idle 15
+input 40 2.5,2.5,2.5 down button=right held=sneak_and
+idle 7
+speed *,*,*..*,*,* =-32
+speed 1,1,3..1,*,3 *-2
+ring 2,2,2 direction
+dust 1,3,3 80ffaa
+idle 10
+text 90 3 at=2,2.5,2.5 near
+keyframe late
+idle 35
+speed *,*,*..*,*,* =0
+idle 45
+scene large_cogwheel cog/large
+plate 1,1,5
+put 4,2,3 create:large_cogwheel[axis=x,waterlogged=false]
+show 1,0,1..5,0,5 up
+idle 5
+show *,1,*..*,1,* down
+idle 5
+show 3,2,4 north
+idle 5
+show 3,2,5 down
+show 3,2,3 down
+idle 5
+show 3,2,2 down
+idle 5
+show 3,2,1 down
+text 70 1 at=3.5,1.5,4.5 near
+idle 70
+hide 3,2,1..3,2,5 south
+idle 15
+change 3,2,3 axis=x
+speed 1,2,3..5,2,3 =16
+show 4,2,3 west
+idle 5
+show 5,2,3 down
+show 3,2,3 down
+idle 5
+show 2,2,3 down
+idle 5
+show 1,2,3 down
+idle 5
+text 90 2 at=1,2.5,3.5 near
+ring 3,1,3 speed
+ring 4,2,3 speed
+idle 60
+scene large_water_wheel large_water_wheel
+plate 0,0,5
+show *,0,*..*,0,*~3,0,0 up
+show 1,0,0..1,0,4 up 1
+move 1 2,0,0 0
+idle 10
+show 3,1,3..3,2,3 down
+speed *,*,*..*,*,* =0
+idle 5
+hide-link 1 down
+show 1,1,2 down
+idle 5
+show 2,1,2 down
+idle 5
+show 3,1,2 down
+idle 5
+show 4,1,2 down
+idle 10
+idle 5
+show 3,3,3 down
+idle 5
+show 3,3,2 down
+idle 5
+show 3,3,1 down
+speed *,*,*..*,*,* =-4
+dust 1,1,2 80ffaa
+ring 3,1,2 speed
+text 60 1 at=3.5,2,2.5 near
+idle 10
+box 80 #1 2.875,3,1,4.125,3.25,4 medium
+idle 5
+box 75 #2 2.875,0,0.75,4.125,3,1 medium
+idle 5
+box 70 #3 2.875,-0.25,1,4.125,0,4 medium
+idle 5
+box 65 #4 2.875,0,4,4.125,3,4.25 medium
+idle 75
+keyframe
+show 3,3,0 down
+idle 5
+show 3,2,0 down
+idle 5
+show 3,1,0 down
+idle 5
+show 3,0,0 down
+idle 10
+text 50 2 at=3.5,1.5,2 near color=red
+idle 80
+idle 10
+text 70 3 at=1.5,1.5,2 near
+keyframe late
+idle 78
+text 60 4 at=1,1.5,2.5 near
+idle 80
+keyframe
+free 3,0,0..3,3,0+3,3,1..3,3,3 2
+move 2 1,0.5,-0.5 15
+idle 5
+speed *,*,*..*,*,* =0
+idle 5
+input 20 3.5,3,3.5 down button=right item=minecraft:crimson_planks
+idle 7
+data 3,1,2 Material "minecraft:crimson_planks
+text 50 5 at=3,2.5,3.5 near color=blue
+idle 40
+input 20 3.5,3,3.5 down button=right item=minecraft:birch_planks
+idle 7
+data 3,1,2 Material "minecraft:birch_planks
+idle 40
+input 20 3.5,3,3.5 down button=right item=minecraft:jungle_planks
+idle 7
+data 3,1,2 Material "minecraft:jungle_planks
+idle 20
+move 2 -1,-0.5,0.5 15
+idle 10
+speed *,*,*..*,*,* =-4
+dust 1,1,2 80ffaa
+scene shaft shaft/relay
+plate 0,0,5
+show *,0,*..*,0,* up
+show 0,1,2 up
+speed 0,1,2 =0
+idle 5
+show 5,1,2 down
+idle 10
+idle 5
+show 4,1,2 down
+idle 5
+show 3,1,2 down
+camera 70
+idle 5
+show 2,1,2 down
+idle 5
+show 1,1,2 down
+speed 0,1,2 =64
+dust 0,1,2 80ffaa
+idle 10
+text 1000 1 at=3,1.5,2.5 near
+idle 20
+finish
+scene shaft_casing shaft/encasing
+plate 0,0,5
+show *,0,*..*,0,* up
+show 0,1,2..5,1,4 down
+idle 20
+input 60 3.5,2,2.5 down button=right item=create:andesite_casing
+idle 7
+put 3,1,2 create:andesite_encased_shaft[axis=x] debris
+speed 0,1,2..5,1,4 =32
+idle 10
+input 60 1.5,1,2.5 up button=right item=create:brass_casing
+idle 7
+put 1,1,2 create:brass_encased_shaft[axis=x] debris
+speed 0,1,2..5,1,4 =32
+idle 10
+text 100 1 at=1.5,2,2.5 near
+idle 70
+scene speedometer gauges
+plate 1,0,5
+show *,0,*..*,0,* up
+idle 5
+idle 2
+show 6,1,3 down
+idle 2
+show 5,1,3 down
+idle 2
+show 4,1,3 down
+idle 2
+show 3,1,3 down
+idle 2
+show 2,1,3 down
+idle 2
+show 1,1,3 down
+idle 2
+show 0,1,3 down
+idle 10
+put 2,1,3 create:speedometer[axis_along_first=true,facing=up] debris
+speed 2,1,3 =32
+idle 10
+text 80 1 at=2.5,2,3.5 near
+keyframe late
+idle 90
+speed *,*,*..*,*,* *4
+ring 6,1,3 speed
+idle 5
+dust 2,1,3 80ffaa
+idle 30
+input 80 2.5,1.5,3 right item=create:goggles
+idle 7
+text 80 2 at=2.5,1.5,3 near color=medium
+keyframe late
+idle 100
+show 2,1,1..2,1,2 south
+idle 10
+power 2,1,1..2,1,2
+dust 2,1,2 ff0000
+idle 20
+text 120 3 at=2.5,1.15,2.5 near color=red
+keyframe late
+idle 130
+finish
+scene stressometer gauges
+plate 1,0,5
+show *,0,*..*,0,* up
+idle 5
+idle 2
+show 6,1,3 down
+idle 2
+show 5,1,3 down
+idle 2
+show 4,1,3 down
+idle 2
+show 3,1,3 down
+idle 2
+show 2,1,3 down
+idle 2
+show 1,1,3 down
+idle 2
+show 0,1,3 down
+idle 10
+put 2,1,3 create:stressometer[axis_along_first=true,facing=up] debris
+speed 2,1,3 =32
+idle 10
+text 80 1 at=2.5,2,3.5 near
+keyframe late
+idle 90
+put 5,1,3 create:crushing_wheel[axis=x] debris
+speed 5,1,3 =32
+data 2,1,3 Value 0.5
+dust 2,1,3 ff0000
+idle 20
+put 4,1,3 create:crushing_wheel[axis=x] debris
+speed 4,1,3 =32
+data 2,1,3 Value 0.9
+dust 2,1,3 ff0000
+idle 10
+idle 30
+input 80 2.5,1.5,3 right item=create:goggles
+idle 7
+text 80 2 at=2.5,1.5,3 near color=medium
+keyframe late
+idle 100
+show 2,1,1..2,1,2 south
+idle 10
+power 2,1,1..2,1,2
+dust 2,1,2 ff0000
+idle 20
+text 120 3 at=2.5,1.15,2.5 near color=red
+keyframe late
+idle 130
+finish
+scene valve_handle valve_handle
+plate 0,0,5
+show *,0,*..*,0,* up
+idle 5
+show 2,1,2..2,2,2 down
+idle 3
+show 1,2,3..3,2,3 north 1
+idle 3
+show 2,2,1 south 2
+turn 2 0,0,45 0
+idle 20
+text 70 1 at=2,2.5,1.5 near
+idle 20
+turn 2 0,0,45 15
+turn 1 0,0,45 15
+angle 2,2,2 45 15
+speed *,*,*..*,*,* =16
+idle 15
+speed *,*,*..*,*,* =0
+idle 60
+box 1 2.5,2.5,1.75 2.5,2.5,1.75,2.5,2.5,1.75 white
+idle 1
+box 80 2.5,2.5,1.75 2.375,2.375,1.6875,2.625,2.625,1.8125 white
+input 60 2.5,2.5,1.75 down button=right
+idle 10
+text 60 2 at=2.5,2.5,1.75 near
+keyframe late
+idle 70
+input 40 2.5,3,1.5 down button=right
+idle 7
+turn 2 0,0,90 30
+turn 1 0,0,90 30
+angle 2,2,2 90 30
+speed *,*,*..*,*,* =16
+idle 10
+text 40 3 at=2,2.5,1.5 near
+keyframe late
+idle 20
+speed *,*,*..*,*,* =0
+idle 25
+input 40 2.5,3,1.5 down button=right held=sneak_and
+idle 7
+turn 2 0,0,-90 30
+turn 1 0,0,-90 30
+angle 2,2,2 -90 30
+speed *,*,*..*,*,* =-16
+idle 10
+text 50 4 at=2,2.5,1.5 near
+idle 15
+speed *,*,*..*,*,* =0
+idle 40
+box 1 2.5,3,2.375 2.5,3,2.375,2.5,3,2.375 white
+idle 1
+box 80 2.5,3,2.375 2.375,3,2.25,2.625,3,2.5 white
+idle 10
+text 70 5 at=2.5,3,2.375 near
+idle 90
+keyframe
+input 40 2.5,3,1.5 down button=right item=minecraft:blue_dye
+idle 7
+put 2,2,1 create:blue_valve_handle[facing=north,waterlogged=false] over debris
+idle 10
+text 70 6 at=2,2.5,1.5 near color=blue
+idle 60
+scene water_wheel water_wheel
+plate 0,0,5
+show *,0,*..*,0,* up
+idle 5
+show 3,1,3..3,2,3 down
+speed *,*,*..*,*,* =0
+idle 5
+show 1,1,2..1,2,2 down
+idle 5
+show 2,1,2..2,2,2 down
+idle 5
+show 3,1,2..3,2,2 down
+idle 5
+show 4,1,2..4,2,2 down
+idle 10
+idle 5
+show 3,3,3 down
+idle 5
+show 3,3,2 down
+speed *,*,*..*,*,* =-8
+dust 1,2,2 80ffaa
+ring 3,2,2 speed
+text 60 1 at=3.5,3,2.5 near
+idle 10
+box 80 #1 2.9375,3,2,4.0625,3.25,3 medium
+idle 5
+box 75 #2 2.9375,2,1.75,4.0625,3,2 medium
+idle 5
+box 70 #3 2.9375,1.75,2,4.0625,2,3 medium
+idle 5
+box 65 #4 2.9375,2,3,4.0625,3,3.25 medium
+idle 75
+keyframe
+show 3,3,1 down
+idle 5
+show 3,2,1 down
+idle 5
+show 3,1,1 down
+idle 10
+text 50 2 at=3.5,2.5,2 near color=red
+idle 80
+keyframe
+free 3,1,1..3,3,1+3,3,2..3,3,3 1
+move 1 1,0.5,-0.5 15
+idle 5
+speed *,*,*..*,*,* =0
+idle 5
+input 20 3.5,3,2.5 down button=right item=minecraft:crimson_planks
+idle 7
+data 3,2,2 Material "minecraft:crimson_planks
+text 50 3 at=3,2.5,2.5 near color=blue
+idle 40
+input 20 3.5,3,2.5 down button=right item=minecraft:birch_planks
+idle 7
+data 3,2,2 Material "minecraft:birch_planks
+idle 40
+input 20 3.5,3,2.5 down button=right item=minecraft:jungle_planks
+idle 7
+data 3,2,2 Material "minecraft:jungle_planks
+idle 20
+move 1 -1,-0.5,0.5 15
+idle 10
+speed *,*,*..*,*,* =-8
+dust 1,2,2 80ffaa
