@@ -125,7 +125,7 @@ pub(crate) fn mail(
     Some(id)
 }
 
-/// The carriage got `count` of `good` from the `players` who have it open.
+/// The carriage got `count` of `good` from who clicked in it: one of `players`, if that isn't known.
 pub(crate) fn by_hand(key: [i32; 3], players: &[u128], good: Good, count: i64) {
     if !players.is_empty() {
         let files = players.iter().map(|p| File::Player(*p)).collect();
@@ -578,6 +578,32 @@ pub(crate) fn read_back(list: Option<&Tag>) {
             None => crate::create_log!("[create] skipped a damaged trade of the log"),
         }
     }
+}
+
+/// A trade's files and its goods, by name.
+#[cfg(test)]
+type Told = (Vec<File>, Vec<(String, i64)>);
+
+/// What the train whose carriage has mounted storage key `key` traded that a file may lack: with
+/// which files, and of what, by name.
+#[cfg(test)]
+pub(crate) fn told_of(key: [i32; 3]) -> Vec<Told> {
+    let name = |good: &Good| match good {
+        Good::Item(one) => match one.get(&"id".into()) {
+            Some(Tag::String(id)) => id.to_string_lossy(),
+            _ => String::new(),
+        },
+        Good::Fluid(f) => f.key(),
+        Good::Schedule(_) => SCHEDULE.to_owned(),
+    };
+    let Some((on, _)) = carriage(key) else {
+        return Vec::new();
+    };
+    with(|l| {
+        let goods = |t: &Trade<Good>| t.goods.iter().map(|g| (name(&g.0), g.1)).collect();
+        let all = l.trades().iter().filter(|t| t.train == on);
+        all.map(|t| (t.files.clone(), goods(t))).collect()
+    })
 }
 
 fn uuid_nbt(uuid: u128) -> Tag {

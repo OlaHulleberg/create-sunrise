@@ -263,8 +263,8 @@ ambience), packages, stock, schematics, decor, copycats, items and equipment, ad
    waits, and those columns then stop naming it; until each is written so, the file lists them.
    What a train trades at a stop is in two files too: in the railway's, and in a column, the postboxes' file or a player's. So that
    log also has each trade, numbered, with what the train got of each item and fluid or gave (`engine/src/trade_log.rs`,
-   `glue/trains/trades.rs`): mail, what goes through an interface, what players take out of a carriage or put in, and
-   schedules. The column names the last one it has, the postboxes' file one for each postbox (`Traded`), a player's own data theirs
+   `glue/trains/trades.rs`): mail, what goes through an interface, what players take out of a carriage or put in (by the one
+   who clicked, where several have it open), and schedules. The column names the last one it has, the postboxes' file one for each postbox (`Traded`), a player's own data theirs
    (`create:traded`), the railway's file the last of all (`traded`). The log is on disk before any of these but the railway's. As
    the world opens, the train gets or loses what the world's side has and it lacks, or the other way around, in one write
    with the log that says so no more. The railway's file itself isn't written at a stop. A postbox that took what waited in the
