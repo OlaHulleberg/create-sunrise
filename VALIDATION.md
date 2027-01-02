@@ -9,6 +9,36 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Ponder, its first 20 scenes (branch `feat/ponder-1`, #898), in game on Dev `814d486`
+
+Main has no Ponder, so there is nothing to put beside it but the costs. Single player and a dedicated server with a joined client, in survival with 20 health and no effects; the scenes were looked at with the difficulty on peaceful.
+All 20 scenes were compared with Create's Java by reading, step by step (which part when, which text where, which speeds), and looked at in game at every keyframe.
+
+| | Main | Branch |
+| --- | --- | --- |
+| The mouse on a shaft in the inventory, a chest, the creative screen | name only | and "Hold [W] to Ponder" |
+| On dirt, on andesite alloy | name only | name only |
+| W held | nothing | the line fills, the border turns blue, the scene opens |
+| Exit, or Backspace | | back in the inventory, the chest, the creative screen |
+| E, Escape | | back in the game |
+| The screen's buttons, A, D, S, Q and the wheel; a click on the bar | | as in Create; the bar goes to a keyframe, the start or the end |
+| Q, then the mouse on the speedometer of a shaft's scene, then W | | its name and the line, then its own scene; Backspace goes back |
+| Comfy Reading | | slower while a text shows, kept in `ponder-client.toml` |
+| The key set to G | | the line says G, G opens it, W doesn't |
+| A zombie beside the player, a scene open (both modes) | | the player is hurt, and dies to the death screen |
+| Kicked, or the server stopped, a scene open | | "Connection Lost" |
+| F3+T in a scene; a resource pack that changes snow, concrete and shafts put on in a scene | | it plays on, with the pack's textures |
+| German, Japanese | | Create's and Ponder's own texts in them |
+| GUI scales 1 to 4; windows of 640x480, 1280x720 and 1920x1080, in German | | all in place |
+
+Costs, on a machine others were using: to the title, main 4.8, 4.1 and 3.3 s, the branch 4.5, 3.6 and 3.3 s (after a first start each). Memory in the same world, three runs each, in turns: 1551, 1543 and 1542 MB on main,
+1545, 1543 and 1550 MB on the branch. A frame with the mouse on a shaft in the inventory: 0.9 and 1.1 ms on main, 1.1 and 1.0 ms on the branch. A frame with a scene open takes 0.4 to 1.1 ms more than the inventory (middle values),
+of which the port's own code is 0.3 to 0.7 ms, and up to 1.3 ms when the machine was busiest. The picture of a water wheel's item comes on top, with about 1 ms, or 2 ms for a large one, as in any slot.
+
+Seen to differ from Create: the game isn't paused, parts of a scene slide in fully bright, and outlines get thinner at their end without fading (all three in API_GAPS.md); the page before isn't shown fading out as the next one comes.
+
+Not tried: without Create's jar (the game doesn't start without it), a gamepad, a right-to-left language, Ponder's tags and index, which aren't in.
+
 ## Stock networks over all dimensions, and the keeper's and station's screens (branch `fix/stock-dimensions`, #1674, #906), in game on Dev `814d486`
 
 Main (`b17b4312`) and the branch by the same script, in a single player world and on a dedicated server with a joined client; building in creative, playing in survival with
