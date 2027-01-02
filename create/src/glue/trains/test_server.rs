@@ -548,6 +548,7 @@ pub(in crate::glue) struct TestServer {
     pub(in crate::glue) barrels_bring_entities: bool,
     /// The states whose break particles the level showed, where (`levelEvent(2001)`).
     pub(in crate::glue) break_effects: Vec<([i32; 3], BlockState)>,
+    pub(in crate::glue) game_events: Vec<(String, [f64; 3])>,
     /// While held, the mod's `block_changed` notices wait here, as the game holds those of the
     /// mod's own writes until after the block-entity walk ([`TestServer::release_notices`]).
     pub(in crate::glue) held_notices: Option<Vec<Notice>>,
@@ -845,6 +846,7 @@ impl TestServer {
             keep_entities_of_same_block: false,
             barrels_bring_entities: false,
             break_effects: Vec::new(),
+            game_events: Vec::new(),
             held_notices: None,
             fluids: Vec::new(),
             tells_all: false,
@@ -2919,6 +2921,17 @@ impl LevelEffectsBackendMut for TestServer {
         true
     }
 
+    fn level_game_event(
+        &mut self,
+        _: LevelRef,
+        event: &str,
+        at: [f64; 3],
+        _: crate::platform::GameEventContext,
+    ) -> bool {
+        self.game_events.push((event.to_owned(), at));
+        true
+    }
+
     fn level_block_break_effect(&mut self, _: LevelRef, pos: [i32; 3], state: BlockState) -> bool {
         self.break_effects.push((pos, state));
         true
@@ -3403,6 +3416,32 @@ impl LevelHost for LevelView<'_> {
 
     fn has_neighbor_signal(&self, pos: [i32; 3]) -> Option<bool> {
         Some(self.0.signals.contains(&pos))
+    }
+
+    fn block_face_sturdy(
+        &self,
+        pos: [i32; 3],
+        face: crate::platform::BlockFace,
+        support: crate::platform::SupportType,
+    ) -> Option<bool> {
+        let level = self.0.fake.level.level();
+        self.0.level_block_face_sturdy(level, pos, face, support)
+    }
+
+    fn collision_shape(&self, pos: [i32; 3]) -> Option<crate::platform::VoxelShape> {
+        let level = self.0.fake.level.level();
+        let mut boxes = Vec::new();
+        let _ = self.0.level_visit_block_shape(
+            level,
+            self.block_state(pos)?,
+            pos,
+            BlockShapeKind::Collision,
+            &mut |b| {
+                boxes.push(b);
+                ControlFlow::Continue(())
+            },
+        )?;
+        crate::platform::VoxelShape::try_from_boxes(&boxes).ok()
     }
 }
 

@@ -5,7 +5,8 @@
     "explosion_resistance": 2.0,
     "requires_tool": false,
     "push_reaction": "PUSH_PULL",
-    "sounds": "minecraft:stripped_spruce_wood"
+    "sounds": "minecraft:stripped_spruce_wood",
+    "spawn_rule": "never"
   },
   "item": true,
   "shapes": {

@@ -8,13 +8,15 @@
 //! `Cull`.
 //!
 //! A side counts as culled (`Block.shouldRenderFace` false) beside another table cloth or a
-//! carpet (the same face) and beside a block whose face toward the cloth is sturdy (a full,
-//! solid face).
+//! carpet (the same face) and beside a block that occludes and covers the cloth's edge.
 
 use super::super::server::ServerLevel;
 use super::super::states;
-use super::{add, face_of};
-use crate::platform::{BlockEntityPart, BlockPart, ClientHost, Compound, SupportType, Tag};
+use super::add;
+use crate::glue::names::Named as _;
+use crate::platform::{
+    BlockEntityPart, BlockPart, BlockShapeKind, ClientHost, Compound, HostBlockStates as _, Tag,
+};
 use create_engine::Block;
 use create_engine::kinetics::Dir;
 
@@ -49,11 +51,7 @@ pub(super) fn check(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         let same = lv
             .block_name(p)
             .is_some_and(|n| n.ends_with("_table_cloth") || n.ends_with("_carpet"));
-        let full =
-            lv.level
-                .block_face_sturdy(&*lv.host, p, face_of(d.opposite()), SupportType::Full)
-                == Some(true);
-        if same || full {
+        if same || hides(lv, p, d.opposite()) {
             mask |= 1 << i;
         }
     }
@@ -71,6 +69,22 @@ pub(super) fn check(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     }
     let data = Compound::from([(CULL.into(), Tag::Byte(mask))]);
     let _ = entity.merge_data(&mut *lv.host, data);
+}
+
+/// Whether the block at `pos` occludes and its `face` covers a cloth's edge.
+fn hides(lv: &ServerLevel<'_>, pos: [i32; 3], face: Dir) -> bool {
+    let host = &*lv.host;
+    let Some(state) = lv.block_state(pos) else {
+        return false;
+    };
+    if host.block_states().is_solid_render(state) == Some(true) {
+        return true;
+    }
+    let tagged =
+        |tag: &str| crate::glue::block_in_tag(host.tags(), state.block(), tag) == Some(true);
+    create_engine::seat::occludes(&state.block().name(host), tagged)
+        && crate::glue::block_shape(lv.level, host, state, pos, BlockShapeKind::Outline)
+            .is_some_and(|boxes| create_engine::shapes::covers_cloth(&boxes, face))
 }
 
 pub(crate) struct ClothDraw;

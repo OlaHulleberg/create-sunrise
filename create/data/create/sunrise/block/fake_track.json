@@ -6,7 +6,8 @@
     "push_reaction": "PUSH_PULL",
     "sounds": "minecraft:stone",
     "render_shape": "INVISIBLE",
-    "occludes": false
+    "occludes": false,
+    "spawn_rule": "never"
   },
   "item": false,
   "shapes": {

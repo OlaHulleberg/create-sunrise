@@ -776,17 +776,7 @@ fn valid_outputs_of(lv: &ServerLevel<'_>, t: [i32; 3], own: bool) -> Vec<([i32; 
 
 /// `BlockHelper.hasBlockSolidSide` of the block at `pos` on side `face`.
 fn solid_toward(lv: &ServerLevel<'_>, pos: [i32; 3], face: Dir) -> bool {
-    let face = match face {
-        Dir::Down => crate::platform::BlockFace::Down,
-        Dir::Up => crate::platform::BlockFace::Up,
-        Dir::North => crate::platform::BlockFace::North,
-        Dir::South => crate::platform::BlockFace::South,
-        Dir::West => crate::platform::BlockFace::West,
-        Dir::East => crate::platform::BlockFace::East,
-    };
-    lv.level
-        .block_face_sturdy(&*lv.host, pos, face, crate::platform::SupportType::Full)
-        == Some(true)
+    crate::glue::faces::solid_side(lv.level, &*lv.host, pos, face)
 }
 
 /// `insertIntoTunnel`: `n` of the stack out of side `d` of the brass tunnel `t` (None: that side

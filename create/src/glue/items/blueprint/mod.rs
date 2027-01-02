@@ -14,6 +14,7 @@ pub(crate) mod click;
 pub(crate) mod overlay;
 pub(crate) mod screen;
 
+use crate::glue::faces::{self, Support};
 use crate::glue::names::Named as _;
 use crate::glue::nested;
 use crate::platform::{
@@ -25,7 +26,7 @@ use crate::platform::{
     GeneralSavePolicy, Holder, Host, HostBlockStates as _, HostSide, HostTransaction as _,
     Identifier, InteractionKey, InteractionKeyMappingTriggeredEvent, InteractionResult,
     ItemDisplayContext, ItemPart, ItemStack, LevelRef, ModelRef, PlayerRef, ProjectileImpactEvent,
-    Registrar, RemovalReason, ServerHost, SoundSource, SpawnBody, SupportType, Tag, UseOnEvent,
+    Registrar, RemovalReason, ServerHost, SoundSource, SpawnBody, Tag, UseOnEvent,
 };
 use create_engine::blueprint::{self as bp, ENTITY, Moved, Plate, RESULT, SECOND, SLOTS};
 use create_engine::collider::overlaps;
@@ -497,17 +498,16 @@ fn hangs(host: &dyn Host, level: LevelRef, plate: &Plate) -> bool {
         return false;
     }
     let states = host.block_states();
-    let face = crate::glue::decor::face_of(plate.facing);
     plate.supports().into_iter().all(|pos| {
         let Some(state) = level.block_state(host, pos) else {
             return true;
         };
-        let centre = level.block_face_sturdy(host, pos, face, SupportType::Center);
+        let centre = faces::sturdy(level, host, pos, plate.facing, Support::Center);
         let diode = || {
             let name = state.block().name(host);
             matches!(&*name, "minecraft:repeater" | "minecraft:comparator")
         };
-        centre == Some(true) || states.is_solid(state) == Some(true) || diode()
+        centre || states.is_solid(state) == Some(true) || diode()
     })
 }
 

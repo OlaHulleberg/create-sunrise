@@ -5,7 +5,8 @@
     "explosion_resistance": 6.0,
     "requires_tool": true,
     "sounds": "minecraft:gold_block",
-    "light": 0
+    "light": 0,
+    "spawn_rule": "never"
   },
   "item": true,
   "shapes": {

@@ -11,8 +11,8 @@ Read [README.md](README.md) and [docs/architecture.md](docs/architecture.md) fir
 - Never commit Create's All Rights Reserved assets, anything derived from them, the jar itself, binaries or
   `create/.sunrise/`. Draw Create's models by id and sample its textures; never transcribe their numbers. The
   `committed_assets` test allows generated block states and models, item definitions naming models by id, the port's
-  atlas declarations, connected-texture rules and shaders, and Catnip's placement indicator in `create/assets`. It refuses copies of the jar's assets when the jar is at
-  hand. Details: [CONTRIBUTING.md](CONTRIBUTING.md).
+  atlas declarations, connected-texture rules and shaders, particles naming only vanilla's textures, and Catnip's placement
+  indicator in `create/assets`. It refuses copies of the jar's assets when the jar is at hand. Details: [CONTRIBUTING.md](CONTRIBUTING.md).
 - Keep the repository MIT: never read or copy NeoForge source or data (LGPL), horizon-rust/horizon at or after
   `fb1135c6` (LGPL), addons under the LGPL or another licence MIT can't take from, or Sunrise's own code and tables.
 - Run the checks in [VALIDATION.md](VALIDATION.md) and report honestly what was run and what was tried in game.

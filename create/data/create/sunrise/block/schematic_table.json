@@ -4,7 +4,8 @@
     "hardness": 2.5,
     "explosion_resistance": 2.5,
     "push_reaction": "IMMOVEABLE",
-    "sounds": "minecraft:lectern"
+    "sounds": "minecraft:lectern",
+    "spawn_rule": "never"
   },
   "item": true,
   "shapes": {

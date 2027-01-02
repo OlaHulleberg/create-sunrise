@@ -507,7 +507,7 @@ API, and remove it once the API has it and the port uses it.
   `814d486` no read gives it: section geometry's `BlockAndTintGetter` gives only states, fluids, light, shade and
   tints; `BlockStates` has no face occlusion shape; `ClientHost::set_block_extra_models` culls a quad only by its own
   cull side. So the server estimates the culled sides when a cloth is placed or a neighbour changes (beside another
-  cloth or a carpet, or a full sturdy face by `block_face_sturdy`; `section_visibility` reads states, not shapes), keeps them as `Cull` in the cloth's block entity
+  cloth or a carpet, or a block that occludes, as far as it is told, with a full lowest pixel; `section_visibility` reads states, not shapes), keeps them as `Cull` in the cloth's block entity
   data and update tag, and the block entity draws the corners (`create:part_table_cloth_<kind>`, `decor/cloth.rs`).
   Create uses: `TableClothModel` adding the corner partials' quads, with their UVs moved onto the cloth's own sprite,
   to each side's quads of the baked model, culled by `Block.shouldRenderFace` in `gatherModelData` against the
@@ -740,14 +740,15 @@ API, and remove it once the API has it and the port uses it.
 - **`/clone` over a block of the same state notifies of no change**: only the new block entity's `load_additional` comes
   (Dev `814d486`). The port sees by its new `BlockEntityRef` that the old one is gone (`entity_data::attached`).
   sunrise-org/sunrise#8354.
-- **Whether a mod block's face is sturdy** (`BlockState.isFaceSturdy`): on Dev `814d486` `block_face_sturdy` answers for
-  the vanilla block a mod's block is declared from, whatever its `shapes` and `collision_shapes`: the top of a track,
-  depot, drill or sail is sturdy, even of a ramp with no shape at all. Track placement asks the block's collision
-  shape instead. Still wrong: what vanilla itself puts on or against such a block (inferred from the same answer, not
-  tried), and the port's other callers that still take Sunrise's answer (pipes, girders, ladders, scaffolding, chutes,
-  tunnels, gauges and others).
+- **Whether a mod block's face is sturdy** (`BlockState.isFaceSturdy`): on Dev `814d486` `block_face_sturdy` and everything
+  of the game's own take the vanilla block a mod's block is declared from, whatever its `shapes` and `collision_shapes`.
+  For a mod's block the port asks its shape instead (`glue::faces`), and no mob spawns on a block whose top is never full
+  (`spawn_rule`, set by `create-data`). Still wrong is what vanilla's blocks do there: a torch, lever, button, rail,
+  repeater or redstone dust stands on a depot or track as on a full block, and mobs spawn on a block whose top is full in some states only, such as a deployer. sunrise-org/sunrise#8920, merged after this build, answers by
+  the declared shape and adds `support_shapes`, for girders (a pole beside the collision) and fluid tanks (a full block);
+  with a build that has it `glue::faces` can go.
   Create uses: vanilla's `getBlockSupportShape`, the collision shape unless overridden
-  ([`TrackBlock.java:178-183`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/trains/track/TrackBlock.java#L178-L183)). sunrise-org/sunrise#5518.
+  ([`GirderBlock.java:95`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/decoration/girder/GirderBlock.java#L95)). sunrise-org/sunrise#5518.
 
 - **Whether a state occludes** (`BlockState.canOcclude`): only `is_solid_render`, a full cube, is told; `can_occlude` is in
   face rules alone. A moving seat puts its rider off over a block that occludes (`SeatMovementBehaviour.visitNewPosition`), so

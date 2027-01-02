@@ -15,12 +15,14 @@
 
 use super::super::server::ServerLevel;
 use crate::glue::clients::PerClient;
+use crate::glue::faces::{self, Support};
 use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedEquipment as _;
 use crate::platform::{
-    BlockFace, Hand, LightLayer, ParticleKey, ParticleOptions, ParticleProvider, PlayerRef,
-    Registrar, ServerHost, SoundSource, SupportType,
+    Hand, LightLayer, ParticleKey, ParticleOptions, ParticleProvider, PlayerRef, Registrar,
+    ServerHost, SoundSource,
 };
+use create_engine::kinetics::Dir;
 use create_engine::soul::{self, Pulse, SoulAnimation};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -137,11 +139,7 @@ fn dark(lv: &ServerLevel<'_>, at: [i32; 3]) -> bool {
 fn soul_fits(lv: &ServerLevel<'_>, at: [i32; 3]) -> bool {
     let host = &*lv.host;
     let below = [at[0], at[1] - 1, at[2]];
-    if lv
-        .level
-        .block_face_sturdy(host, below, BlockFace::Up, SupportType::Full)
-        != Some(true)
-    {
+    if !faces::sturdy(lv.level, host, below, Dir::Up, Support::Full) {
         return false;
     }
     let empty = |p: [i32; 3]| {
