@@ -153,6 +153,8 @@ pub struct Stage {
     pub time: u32,
     pub total: u32,
     pub keyframes: Vec<u32>,
+    /// Another number each time a block changes or goes to another section.
+    pub revision: u32,
 }
 
 impl Stage {
@@ -173,6 +175,7 @@ impl Stage {
             time: 0,
             total: 0,
             keyframes: Vec::new(),
+            revision: 0,
         };
         stage.begin();
         stage
@@ -189,6 +192,7 @@ impl Stage {
     /// Starts the scene over.
     pub fn begin(&mut self) {
         self.world = self.start.clone();
+        self.revision += 1;
         self.sections = vec![Section {
             visible: true,
             fade: Lerp::still(1.0),
@@ -318,6 +322,7 @@ impl Stage {
     fn add_section(&mut self, what: &Selection) -> usize {
         let section = Section::of(self.cells(what), what.center(&self.bounds));
         self.sections.push(section);
+        self.revision += 1;
         self.sections.len() - 1
     }
 
@@ -362,6 +367,7 @@ impl Stage {
                         s.visible = false;
                         let cells = s.cells.clone();
                         self.sections[0].cells.extend(cells);
+                        self.revision += 1;
                     }
                 }
             }
@@ -539,6 +545,7 @@ impl Stage {
 
     fn put(&mut self, at: Pos, state: String, debris: bool, blocks: &mut impl Blocks) {
         let before = self.world.remove(&at);
+        self.revision += 1;
         if debris && let Some(before) = &before {
             blocks.debris(at, &before.state);
         }

@@ -1,14 +1,16 @@
 //! Ponder's scenes (Ponder and Catnip, MIT): what a scene does ([`program`]), playing it tick by
 //! tick ([`stage`]), its outlines ([`outline`]), how it is seen ([`view`]) and what the screen
-//! around it lays out ([`screen`]). Nothing here knows Create or the game: blocks are their state's
+//! around it lays out ([`screen`]); [`water`] is how water in it looks. Nothing here knows Create or the game: blocks are their state's
 //! text, and what a block entity is comes from [`stage::Blocks`].
 
+pub mod hold;
 pub mod outline;
 pub mod program;
 pub mod screen;
 pub mod select;
 pub mod stage;
 pub mod view;
+pub mod water;
 
 pub type Pos = [i32; 3];
 pub type Point = [f64; 3];
