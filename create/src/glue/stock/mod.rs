@@ -1171,6 +1171,16 @@ impl Subsystem for Stock {
         level_tick(lv);
     }
 
+    /// Also while the server is frozen, as players still pay and set things then.
+    fn write_entities(&self, lv: &mut ServerLevel<'_>) {
+        if present() {
+            let unsaved = with(lv.dim, |n| std::mem::take(&mut n.unsaved));
+            for (cx, cz) in unsaved {
+                persist::mark_unsaved(lv.dim, [cx, cz]);
+            }
+        }
+    }
+
     /// The networks are read with everyone in another level too.
     fn idle_tick(&self, lv: &mut ServerLevel<'_>) {
         open(lv);
@@ -1683,15 +1693,6 @@ fn level_tick(lv: &mut ServerLevel<'_>) {
     }
     gauge::send_redraws(lv);
     linked::tell_clients(lv);
-    let unsaved = with(dim, |n| {
-        let mut u = std::mem::take(&mut n.unsaved);
-        u.sort_unstable();
-        u.dedup();
-        u
-    });
-    for (cx, cz) in unsaved {
-        persist::mark_unsaved(dim, [cx, cz]);
-    }
 }
 
 /// A packager's stock (`getAvailableItems`), and what arrived since it was last summed handed

@@ -1250,7 +1250,7 @@ fn payment_slots(host: &dyn Host, payment: &Summary<Key>) -> i32 {
 }
 
 /// `ItemHandlerHelper.insertItemStacked` into the ticker's `receivedPayments`.
-fn pay_into(lv: &mut ServerLevel<'_>, ticker: [i32; 3], taken: Vec<ItemStack>) {
+pub(super) fn pay_into(lv: &mut ServerLevel<'_>, ticker: [i32; 3], taken: Vec<ItemStack>) {
     let host = &*lv.host;
     let maxes: Vec<u32> = taken
         .iter()

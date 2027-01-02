@@ -1725,3 +1725,22 @@ fn stores_at_one_position_of_two_levels_are_two() {
         assert_eq!((stock.count_of(&coal), stock.contributing_links), (40, 2));
     });
 }
+
+/// What a shopper paid while the server was frozen is saved.
+#[test]
+fn a_payment_to_a_frozen_server_is_saved() {
+    in_world("a_payment_to_a_frozen_server_is_saved", |s| {
+        s.place(POS, TICKER);
+        let paid = s.stack("minecraft:diamond", 3);
+        with(0, |n| {
+            n.tickers.insert(POS, Ticker::default());
+        });
+        tick(s);
+        persist::clear();
+        shop::pay_into(&mut s.level(), POS, vec![paid]);
+        for system in crate::glue::SUBSYSTEMS {
+            system.write_entities(&mut s.level());
+        }
+        assert!(persist::marked(0, POS));
+    });
+}
