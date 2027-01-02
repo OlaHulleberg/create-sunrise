@@ -65,7 +65,7 @@ literals, so fields added later don't break your code.
   rejects an invalid offset with `RegisterPointError::InvalidOffset`. `.with_offset`
   clears `top_face` and `.with_top_face` clears any offset. That offset is fixed along the
   world's axes: for a block that can be turned, keep its x and z at 0.5 or use the next one.
-- From the release after `6.0.11-0.2.15`, `.with_offset_by_state(offset)` asks
+- From `6.0.11-0.2.16`, `.with_offset_by_state(offset)` asks
   `fn(BlockState, &[(&str, &str)]) -> [f32; 3]` for that offset, with the block's state and its
   properties, as a Java point can read its `cachedState` in `getInteractionPositionVector`:
 
