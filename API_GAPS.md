@@ -392,6 +392,15 @@ API, and remove it once the API has it and the port uses it.
   coupling rocks with it in Create; here the end tilts with the slope alone. Both reads answering on the client would do.
   Create uses: `cart.getDamage()` and `cart.getHurtTime()`
   ([`CouplingRenderer.java:129`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/minecart/CouplingRenderer.java#L129)). sunrise-org/sunrise#8663.
+- **Light in a scene**: `set_light` changes nothing on what a block entity draws in `draw_scene`, which is always full bright.
+  In Ponder a part of a scene brightens as it slides in; here it slides in bright. To ask for: `set_light`
+  respected there. sunrise-org/sunrise#9087.
+  Create uses: `WorldSectionElementImpl.renderStructure` in
+  [Ponder](https://github.com/Creators-of-Create/Ponder/blob/43a97d70d04de90896d42939a4306aab88c3a185/common/src/main/java/net/createmod/ponder/foundation/element/WorldSectionElementImpl.java).
+- **See-through quads in a scene**: a `textured_quad` of a dynamic texture answers true in `draw_scene` and isn't drawn, and `quad` has
+  no alpha, so the outlines in Ponder get thinner at their end where Create's also fade. To ask for: dynamic textures drawn there.
+  Create uses: `Outliner.renderOutlines` in
+  [Catnip](https://github.com/Creators-of-Create/Ponder/tree/43a97d70d04de90896d42939a4306aab88c3a185).
 - **A kept draw that ends at a distance**: `keep()` holds a block entity's draw until its state, data or light changes, so what depends
   on how far the player is can't be kept, and a block with an item in a filter slot is drawn anew each frame:
   `filterItemRenderDistance` (10 blocks) hides such items. 400 filtered funnels in view cost about 1.5 to 2.5 ms a frame more
@@ -831,7 +840,8 @@ API, and remove it once the API has it and the port uses it.
   file system. sunrise-org/sunrise#5967.
 - **A mod screen that pauses the game**: `mod_screen_open` doesn't (its docs say so), where Java's `Screen.isPauseScreen` does. The
   settings opened over the pause menu keep it paused, as a mod can stop the unpausing (`client_pause_change_pre`);
-  opened by `/create overlay` they don't pause. To ask for: a choice in the call. sunrise-org/sunrise#8672.
+  opened by `/create overlay` they don't pause, nor does Ponder (`PonderUI.isPauseScreen`), so a player can be hurt while
+  reading. To ask for: a choice in the call. sunrise-org/sunrise#8672.
 - **What a player reads whose version of the mod doesn't fit the server's**: Sunrise refuses them with `incompatible payload create:net
   (Play): Version`, and a mod can neither change the text nor add to it. To ask for: a text of the mod's own, or a plain one that
   names the mod and both versions. sunrise-org/sunrise#8353.

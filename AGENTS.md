@@ -6,8 +6,8 @@ Read [README.md](README.md) and [docs/architecture.md](docs/architecture.md) fir
 - Rules go in the engine (`create/src/engine`); the glue (`create/src/glue`) only reads the world, calls the
   engine and writes back. Only `mod_api` and `create_engine`; no game internals or mixins.
 - If the API can't do something, leave it out and record it in [API_GAPS.md](API_GAPS.md). No stubs or shims.
-- Never edit generated files by hand (`create/src/engine/src/generated.rs`, `create/data/`, `create/assets/`); they
-  come from `tools/create-data compile` and `tools/create-data registry`.
+- Never edit generated files by hand (`create/src/engine/src/generated.rs`, `create/data/`, `create/assets/`,
+  `create/src/glue/ponder/*.txt`); they come from `tools/create-data` (`compile`, `registry`, `ponder`).
 - Never commit Create's All Rights Reserved assets, anything derived from them, the jar itself, binaries or
   `create/.sunrise/`. Draw Create's models by id and sample its textures; never transcribe their numbers. The
   `committed_assets` test allows generated block states and models, item definitions naming models by id, the port's
