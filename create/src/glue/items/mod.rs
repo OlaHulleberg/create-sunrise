@@ -29,7 +29,7 @@ pub(crate) mod gadgets;
 pub(crate) mod filters;
 mod javas;
 pub(in crate::glue) use javas::read_in;
-pub(crate) use javas::{hopper_moves, inventory_changed};
+pub(crate) use javas::{column_came, column_left, inventory_changed, read_columns};
 mod legacy;
 mod nugget;
 // The potato cannon: a subsystem of its own (its projectiles' flight and hits).
@@ -634,7 +634,6 @@ impl Subsystem for Items {
     fn level_tick(&self, lv: &mut ServerLevel<'_>) {
         blueprint::level_tick(&mut *lv.host, lv.level);
         symmetry::settle(lv);
-        javas::level_tick(lv);
         if crate::glue::world::running() {
             filters::drop_gone(lv);
             symmetry::level_tick(lv);

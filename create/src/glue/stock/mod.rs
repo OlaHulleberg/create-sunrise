@@ -3263,7 +3263,7 @@ fn open(lv: &mut ServerLevel<'_>) {
 
 /// `LogisticsNetworkSavedData.load` of the world as Create for Java saved it.
 fn javas_networks(host: &dyn ServerHost) -> Option<Compound> {
-    let data = super::world_data::read_javas(host, "create_logistics")?;
+    let data = super::world_data::read_javas(host, super::world_data::LOGISTICS)?;
     super::schematics::javas_networks(host, &data)
 }
 

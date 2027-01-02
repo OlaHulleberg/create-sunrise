@@ -140,7 +140,10 @@ ambience), packages, stock, schematics, decor, copycats, items and equipment, ad
    (`kinetics::unmarked`), since a loading block entity has no server to bring stacks up with. A world of Create for Java
    takes the same way. Its logistics networks are read from its own file in the world's folder (`world_data::read_javas`), once, where the
    port has none, and a stack's components as it comes into a player's inventory, or as one of
-   Create's blocks or a hopper is to take it out of a container (`items::javas`).
+   Create's blocks is to take it out of a container (`items::javas`). In a world another game had (`world_data::may_be_javas`:
+   its `create_tracks.dat` or `create_logistics.dat`, or a brand in `level.dat` that isn't Sunrise's or the game's own) what the game's
+   containers hold is read as their column loads, before the level ticks, so no hopper has to wait for it. In any other
+   world no container is looked into.
    A structure on a minecart, kept as an item, is read as its cart is placed: `create_engine::java_contraption` reads
    `Contraption.writeNBT` in its new and old forms, each block's data with what its mounted storage and its actor hold by
    then, and `contraptions::java` writes it as the port saves its own. A block's subsystem says what of its saved state
@@ -260,8 +263,8 @@ ambience), packages, stock, schematics, decor, copycats, items and equipment, ad
    waits, and those columns then stop naming it; until each is written so, the file lists them.
    What a train trades at a stop is in two files too: in the railway's, and in a column, the postboxes' file or a player's. So that
    log also has each trade, numbered, with what the train got of each item and fluid or gave (`engine/src/trade_log.rs`,
-   `glue/trains/trades.rs`): mail, what goes through an interface, what players take out of a carriage or put in, and
-   schedules. The column names the last one it has, the postboxes' file one for each postbox (`Traded`), a player's own data theirs
+   `glue/trains/trades.rs`): mail, what goes through an interface, what players take out of a carriage or put in (by the one
+   who clicked, where several have it open), and schedules. The column names the last one it has, the postboxes' file one for each postbox (`Traded`), a player's own data theirs
    (`create:traded`), the railway's file the last of all (`traded`). The log is on disk before any of these but the railway's. As
    the world opens, the train gets or loses what the world's side has and it lacks, or the other way around, in one write
    with the log that says so no more. The railway's file itself isn't written at a stop. A postbox that took what waited in the
