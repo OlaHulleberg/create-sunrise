@@ -1,7 +1,8 @@
 //! Create's stock logistics: stock links joining packagers into logistics networks, stock
 //! tickers, redstone requesters and factory gauges. A sibling of `packages` (packagers pack
 //! and send what is ordered); the rules are `create_engine::stock`'s. State is typed, per
-//! level, on the server thread and saved with their block entities; the networks
+//! level, on the server thread and saved with their block entities; a network is one over every
+//! level, as its links are in Create (`LINKS`, by network only). The networks
 //! themselves (their links loaded or not, promises and owners: Create's
 //! `LogisticsNetworkSavedData`) in the world's folder (`world_data`), written when they changed. Nothing here ticks: a network's stock is
 //! summed when something asks for it (a ticker's dump, an order, a requester's pulse, a gauge's
@@ -23,6 +24,7 @@ mod gauge;
 pub(crate) mod gauge_client;
 mod gauge_screen;
 pub(crate) mod keeper;
+mod levels;
 mod linked;
 mod package_filter;
 mod payments;
@@ -54,8 +56,9 @@ use create_engine::pos::{saturating_add as add, saturating_sub as sub};
 use create_engine::steam::Face;
 use create_engine::stock::{
     self as st, InventoryId, LevelNetworks, Network, Order, OrderData, Ownership, Panel, PanelPos,
-    Promises, RequestType, Requester, Ride, Riding, SavedNetwork, Source, Summary, Trigger,
+    RequestType, Requester, Ride, Riding, SavedNetwork, Shared, Site, Source, Summary, Trigger,
 };
+use levels::Errand;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
@@ -183,12 +186,6 @@ struct Net {
     /// How often each panel's bulb lit up (`sendEffect`), for its clients.
     flashes: HashMap<PanelPos, u32>,
     next: u64,
-    /// `LogisticsNetwork.panelPromises`.
-    promises: HashMap<Network, Promises<Key>>,
-    /// `LogisticsManager.SUMMARIES` and `ACCURATE_SUMMARIES`: a network's stock and the tick
-    /// it was summed.
-    recent: HashMap<Network, (u64, Summary<Key>)>,
-    accurate: HashMap<Network, (u64, Summary<Key>)>,
     /// Each packager's last stock (`availableItems`), for `submitNewArrivals`.
     last: HashMap<[i32; 3], Summary<Key>>,
     /// Links in columns not loaded, by network (`getUnloadedLinkCount`).
@@ -293,7 +290,7 @@ fn link_replaced(dim: usize, pos: [i32; 3], old: Option<Block>, new: Option<Bloc
 }
 
 impl Net {
-    /// `getUnloadedLinkCount`.
+    /// The network's links here that are not loaded.
     fn unloaded_links(&self, net: Network) -> usize {
         self.unloaded.get(&net).map_or(0, Vec::len) + self.riding.count(net)
     }
@@ -431,9 +428,12 @@ static NETWORKS: WorldData = WorldData::new("create:logistics_networks", "logist
 
 thread_local! {
     static STOCK: RefCell<Option<Vec<Net>>> = const { RefCell::new(None) };
-    /// `LogisticsNetwork.owner` and `locked`, by network (`GlobalLogisticsManager`'s, for every
-    /// level).
-    static OWNERS: RefCell<HashMap<Network, Ownership>> = RefCell::new(HashMap::new());
+    /// `LogisticsNetwork.panelPromises`, `owner` and `locked`.
+    static SHARED: RefCell<Shared<Key>> = RefCell::default();
+    /// `LogisticsManager.ACCURATE_SUMMARIES`.
+    static ACCURATE: Summaries = RefCell::default();
+    /// `LogisticsManager.SUMMARIES`.
+    static RECENT: Summaries = RefCell::default();
     /// `LogisticsNetworkSavedData.setDirty`: a network's links, promises or owner changed since
     /// they were last written.
     static DIRTY: Cell<bool> = const { Cell::new(false) };
@@ -444,6 +444,9 @@ thread_local! {
     /// `LogisticsManager.r` and friends: order ids and picks.
     static RNG: Cell<u64> = const { Cell::new(0x2545_f491_4f6c_dd1d) };
 }
+
+/// Networks' stocks, each with the tick it was summed.
+type Summaries = RefCell<HashMap<Network, (u64, Summary<Key>)>>;
 
 fn with<R>(dim: usize, f: impl FnOnce(&mut Net) -> R) -> R {
     STOCK.with_borrow_mut(|s| {
@@ -500,6 +503,29 @@ fn has_link(net: Network) -> bool {
     STOCK.with_borrow(|s| s.iter().flatten().any(|n| n.links_to(net)))
 }
 
+/// Whether links in level `dim` answer one asking in level `from`: the game stops ticking a level
+/// nobody is in and keeps its columns, which Create's links unload with.
+fn answers(dim: usize, from: usize) -> bool {
+    dim == from || super::world::ticking(dim)
+}
+
+/// `getUnloadedLinkCount`, asked in level `from`.
+fn unloaded_links(from: usize, net: Network) -> usize {
+    STOCK.with_borrow(|s| {
+        let levels = s.iter().flatten();
+        let count = levels.map(|n| {
+            let asleep = n.links.values().filter(|l| l.network == Some(net));
+            let asleep = if answers(n.dim, from) {
+                0
+            } else {
+                asleep.count()
+            };
+            n.unloaded_links(net) + asleep
+        });
+        count.sum()
+    })
+}
+
 /// `linkRemoved`: a network goes with its last link, and its owner, lock and promises with it.
 /// Links lost without being destroyed end none: worlds of 0.2.0 may have them back. One a link is
 /// still to join waits for that.
@@ -516,11 +542,9 @@ fn end_unlinked() {
             UNLINKED.with_borrow_mut(|u| u.push(net));
             continue;
         }
-        OWNERS.with_borrow_mut(|o| o.remove(&net));
-        STOCK.with_borrow_mut(|s| {
-            for n in s.iter_mut().flatten() {
-                n.promises.remove(&net);
-            }
+        SHARED.with_borrow_mut(|s| {
+            s.owners.remove(&net);
+            s.promises.remove(&net);
         });
         mark_dirty();
     }
@@ -1047,7 +1071,10 @@ impl Subsystem for Stock {
         STOCK.with_borrow_mut(|s| *s = None);
         shop::reset();
         keeper::world_closed();
-        OWNERS.with_borrow_mut(HashMap::clear);
+        levels::world_closed();
+        SHARED.take();
+        ACCURATE.take();
+        RECENT.take();
         UNLINKED.take();
         DIRTY.set(false);
         LOADED.set(false);
@@ -1142,6 +1169,21 @@ impl Subsystem for Stock {
         keeper::check_viewers(lv);
         open(lv);
         level_tick(lv);
+    }
+
+    /// Also while the server is frozen, as players still pay and set things then.
+    fn write_entities(&self, lv: &mut ServerLevel<'_>) {
+        if present() {
+            let unsaved = with(lv.dim, |n| std::mem::take(&mut n.unsaved));
+            for (cx, cz) in unsaved {
+                persist::mark_unsaved(lv.dim, [cx, cz]);
+            }
+        }
+    }
+
+    /// The networks are read with everyone in another level too.
+    fn idle_tick(&self, lv: &mut ServerLevel<'_>) {
+        open(lv);
     }
 
     fn world_save_start(&self, overworld: &mut ServerLevel<'_>) {
@@ -1458,6 +1500,7 @@ fn level_tick(lv: &mut ServerLevel<'_>) {
         drop_gone(lv);
         blocks_moved(lv);
     }
+    levels::tick(lv);
     let checks = with(dim, |n| std::mem::take(&mut n.redstone_checks));
     for pp in checks {
         gauge::check_redstone_input(lv, pp);
@@ -1646,26 +1689,10 @@ fn level_tick(lv: &mut ServerLevel<'_>) {
     }
     // Comparators beside requesters whose last request changed read them again.
     for pos in touched {
-        if let Some(state) = lv.block_state(pos) {
-            let _ = lv.level.update_neighbors(
-                &mut *lv.host,
-                pos,
-                state,
-                crate::platform::NeighbourUpdate::OutputSignal,
-            );
-        }
+        update_comparators(lv, pos);
     }
     gauge::send_redraws(lv);
     linked::tell_clients(lv);
-    let unsaved = with(dim, |n| {
-        let mut u = std::mem::take(&mut n.unsaved);
-        u.sort_unstable();
-        u.dedup();
-        u
-    });
-    for (cx, cz) in unsaved {
-        persist::mark_unsaved(dim, [cx, cz]);
-    }
 }
 
 /// A packager's stock (`getAvailableItems`), and what arrived since it was last summed handed
@@ -1701,11 +1728,14 @@ fn packager_stock(
                     }
                 }
             }),
-            Some((Block::StockLink, c)) if c == d => with(dim, |n| {
-                let Some(net) = n.links.get(&at).and_then(|l| l.network) else {
-                    return;
+            Some((Block::StockLink, c)) if c == d => {
+                let Some(net) = with(dim, |n| n.links.get(&at).and_then(|l| l.network)) else {
+                    continue;
                 };
-                if let Some(p) = n.promises.get_mut(&net) {
+                SHARED.with_borrow_mut(|s| {
+                    let Some(p) = s.promises.get_mut(&net) else {
+                        return;
+                    };
                     let before = p.list.clone();
                     for (k, a) in &arrived {
                         p.arrived(k, *a);
@@ -1713,8 +1743,8 @@ fn packager_stock(
                     if p.list != before {
                         mark_dirty();
                     }
-                }
-            }),
+                });
+            }
             _ => {}
         }
     }
@@ -1728,35 +1758,63 @@ pub fn stock_check(lv: &mut ServerLevel<'_>, dim: usize, packager: [i32; 3]) {
     }
 }
 
-/// The links of a network (`getAllPresent`): loaded, below full power, by position.
-fn links_of(dim: usize, net: Network) -> Vec<([i32; 3], Link)> {
-    with(dim, |n| {
-        let mut v: Vec<([i32; 3], Link)> = n
-            .links
-            .iter()
-            .filter(|(_, l)| l.network == Some(net) && l.power < 15)
-            .map(|(p, l)| (*p, *l))
-            .collect();
-        v.sort_unstable_by_key(|x| x.0);
+/// The links of a network in every level (`getAllPresent`): loaded, below full power, by level and
+/// position, each with its power.
+fn links_of(from: usize, net: Network) -> Vec<(Site, i32)> {
+    STOCK.with_borrow(|s| {
+        let mut v: Vec<(Site, i32)> = Vec::new();
+        for n in s.iter().flatten().filter(|n| answers(n.dim, from)) {
+            let on = n.links.iter();
+            let on = on.filter(|(_, l)| l.network == Some(net) && l.power < 15);
+            v.extend(on.map(|(p, l)| ((n.dim, *p), l.power)));
+        }
+        v.sort_unstable();
         v
     })
 }
 
+/// What a link has behind it: its power, and its packager's place, stock and inventory if it has
+/// one.
+type Behind = (i32, Option<(Site, Summary<Key>, Option<InventoryId>)>);
+
+/// What `links`, of `lv` itself, have behind them.
+fn behind(lv: &mut ServerLevel<'_>, links: &[(Site, i32)]) -> Vec<Behind> {
+    let look = |((dim, pos), power): &(Site, i32)| {
+        let packager = link_packager(lv, *dim, *pos).map(|p| {
+            let (stock, inventory) = packager_stock(lv, *dim, p);
+            ((*dim, p), stock, inventory)
+        });
+        (*power, packager)
+    };
+    links.iter().map(look).collect()
+}
+
+/// What [`links_of`] `net` have behind them, other levels' as they last looked.
+fn link_stocks(lv: &mut ServerLevel<'_>, net: Network) -> Vec<Behind> {
+    levels::pack_ordered(lv);
+    let links = links_of(lv.dim, net);
+    let mut out = Vec::with_capacity(links.len());
+    for level in links.chunk_by(|a, b| a.0.0 == b.0.0) {
+        let dim = level[0].0.0;
+        if dim == lv.dim {
+            out.extend(behind(lv, level));
+        } else {
+            out.extend(levels::seen(dim, net));
+        }
+    }
+    out
+}
+
 /// `LogisticsManager.getSummaryOfNetwork`: each inventory once, from Create's caches
 /// (`accurate`: summed again each tick; else every 20).
-fn network_stock(
-    lv: &mut ServerLevel<'_>,
-    dim: usize,
-    net: Network,
-    accurate: bool,
-) -> Summary<Key> {
+fn network_stock(lv: &mut ServerLevel<'_>, net: Network, accurate: bool) -> Summary<Key> {
     let now = now(lv);
-    let cached = with(dim, |n| {
-        let (map, ticks) = if accurate {
-            (&n.accurate, st::ACCURATE_TICKS)
-        } else {
-            (&n.recent, st::SUMMARY_TICKS)
-        };
+    let (cache, ticks) = if accurate {
+        (&ACCURATE, st::ACCURATE_TICKS)
+    } else {
+        (&RECENT, st::SUMMARY_TICKS)
+    };
+    let cached = cache.with_borrow(|map| {
         map.get(&net)
             .filter(|(at, _)| now.saturating_sub(*at) < ticks)
             .map(|(_, s)| s.clone())
@@ -1765,13 +1823,12 @@ fn network_stock(
         return s;
     }
     let mut out = Summary::default();
-    let mut seen: Vec<InventoryId> = Vec::new();
-    for (pos, _) in links_of(dim, net) {
-        let Some(packager) = link_packager(lv, dim, pos) else {
+    let mut seen: Vec<(usize, InventoryId)> = Vec::new();
+    for (_, behind) in link_stocks(lv, net) {
+        let Some(((dim, _), s, id)) = behind else {
             continue;
         };
-        let (s, id) = packager_stock(lv, dim, packager);
-        if let Some(id) = id {
+        if let Some(id) = id.map(|id| (dim, id)) {
             if seen.contains(&id) {
                 continue;
             }
@@ -1780,14 +1837,7 @@ fn network_stock(
         out.contributing_links += 1;
         out.add_all(&s);
     }
-    with(dim, |n| {
-        let map = if accurate {
-            &mut n.accurate
-        } else {
-            &mut n.recent
-        };
-        map.insert(net, (now, out.clone()));
-    });
+    cache.with_borrow_mut(|map| map.insert(net, (now, out.clone())));
     out
 }
 
@@ -1795,19 +1845,17 @@ fn network_stock(
 /// power first); a link whose packager reaches `ignored` gives nothing.
 fn sources(
     lv: &mut ServerLevel<'_>,
-    dim: usize,
     net: Network,
-    ignored: Option<InventoryId>,
+    ignored: Option<(usize, InventoryId)>,
 ) -> Vec<Source<Key>> {
-    let mut links = links_of(dim, net);
-    links.sort_by_key(|l| l.1.power);
+    let mut links = link_stocks(lv, net);
+    links.sort_by_key(|l| l.0);
     links
         .into_iter()
-        .map(|(pos, _)| {
-            let packager = link_packager(lv, dim, pos);
-            let (stock, inventory) = match packager {
-                Some(p) => packager_stock(lv, dim, p),
-                None => (Summary::default(), None),
+        .map(|(_, behind)| {
+            let (packager, stock, inventory) = match behind {
+                Some((site, stock, id)) => (Some(site), stock, id.map(|id| (site.0, id))),
+                None => (None, Summary::default(), None),
             };
             let same = ignored.is_some() && inventory == ignored;
             Source {
@@ -1823,64 +1871,85 @@ fn sources(
 /// (none if any of them is too busy), each packing its part.
 fn broadcast(
     lv: &mut ServerLevel<'_>,
-    dim: usize,
     net: Network,
     kind: RequestType,
     order: &Order<Key>,
-    ignored: Option<InventoryId>,
+    ignored: Option<(usize, InventoryId)>,
     address: &str,
 ) -> bool {
     if order.is_empty() {
         return false;
     }
-    let srcs = sources(lv, dim, net, ignored);
+    let srcs = sources(lv, net, ignored);
     let time = lv.game_time();
     let order_id = next_int(time);
     let requests = st::find_packagers(&srcs, order, address, order_id, |n| {
         (next_int(time) as u32 % n.max(1) as u32) as usize
     });
     let grouped = st::by_packager(requests);
-    if grouped
-        .iter()
-        .any(|(p, _)| packages::too_busy(dim, *p, kind))
-    {
+    if grouped.iter().any(|(site, _)| too_busy(*site, kind)) {
         return false;
     }
-    perform(lv, dim, grouped);
+    perform(lv, grouped);
     true
 }
 
 /// `performPackageRequests`: each packager packs its requests; what went into boxes leaves the
 /// network's accurate stock (`deductFromAccurateSummary`); the packagers' stock is looked at
 /// again (`triggerStockCheck`).
-fn perform(
-    lv: &mut ServerLevel<'_>,
-    dim: usize,
-    grouped: Vec<([i32; 3], std::collections::VecDeque<st::Request<Key>>)>,
-) {
-    for (p, mut queue) in grouped {
-        // `flashLink`.
-        if !queue.is_empty()
-            && let Some(link) = link_of(lv, p)
-        {
-            waves(lv, link);
-            crate::glue::display::bulb::pulse(lv, link);
+fn perform(lv: &mut ServerLevel<'_>, grouped: Vec<(Site, Requests)>) {
+    for (site, mut queue) in grouped {
+        levels::left(site, &queue);
+        if site.0 == lv.dim {
+            pack(lv, site.1, &mut queue);
+        } else {
+            levels::send(site, queue);
         }
-        let boxed = packages::perform_requests(lv, dim, p, &mut queue);
-        let net =
-            link_of(lv, p).and_then(|l| with(dim, |n| n.links.get(&l).and_then(|l| l.network)));
-        if let Some(net) = net {
-            with(dim, |n| {
-                if let Some((_, s)) = n.accurate.get_mut(&net) {
-                    for b in &boxed {
-                        let k = Key::of(b);
-                        let take = s.count_of(&k).min(b.count() as i32);
-                        s.add(&k, -take);
-                    }
+    }
+}
+
+/// `isTooBusyFor`.
+fn too_busy(site: Site, kind: RequestType) -> bool {
+    packages::too_busy(site.0, site.1, levels::tasks(site), kind)
+}
+
+/// What one packager is asked for.
+type Requests = std::collections::VecDeque<st::Request<Key>>;
+
+/// [`perform`] of the packager at `p`.
+fn pack(lv: &mut ServerLevel<'_>, p: [i32; 3], queue: &mut Requests) {
+    let dim = lv.dim;
+    // `flashLink`.
+    if !queue.is_empty()
+        && let Some(link) = link_of(lv, p)
+    {
+        waves(lv, link);
+        crate::glue::display::bulb::pulse(lv, link);
+    }
+    let boxed = packages::perform_requests(lv, dim, p, queue);
+    let net = link_of(lv, p).and_then(|l| with(dim, |n| n.links.get(&l).and_then(|l| l.network)));
+    if let Some(net) = net {
+        ACCURATE.with_borrow_mut(|map| {
+            if let Some((_, s)) = map.get_mut(&net) {
+                for b in &boxed {
+                    let k = Key::of(b);
+                    let take = s.count_of(&k).min(b.count() as i32);
+                    s.add(&k, -take);
                 }
-            });
-        }
-        packager_stock(lv, dim, p);
+            }
+        });
+    }
+    packager_stock(lv, dim, p);
+}
+
+fn update_comparators(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
+    if let Some(state) = lv.block_state(pos) {
+        let _ = lv.level.update_neighbors(
+            &mut *lv.host,
+            pos,
+            state,
+            crate::platform::NeighbourUpdate::OutputSignal,
+        );
     }
 }
 
@@ -1889,7 +1958,10 @@ fn trigger_requester(lv: &mut ServerLevel<'_>, dim: usize, pos: [i32; 3]) {
     let Some(net) = with(dim, |n| n.requesters.get(&pos).map(|r| r.network)) else {
         return;
     };
-    let stock = net.map_or_else(Summary::default, |net| network_stock(lv, dim, net, true));
+    if !levels::ready(lv, net.as_slice(), false, || Errand::Pulse(pos)) {
+        return;
+    }
+    let stock = net.map_or_else(Summary::default, |net| network_stock(lv, net, true));
     let Some((trigger, order, address)) = with(dim, |n| {
         let r = n.requesters.get_mut(&pos)?;
         Some((r.r.trigger(&stock), r.r.order.clone(), r.r.address.clone()))
@@ -1897,7 +1969,7 @@ fn trigger_requester(lv: &mut ServerLevel<'_>, dim: usize, pos: [i32; 3]) {
         return;
     };
     if let (Trigger::Send { .. }, Some(net)) = (&trigger, net) {
-        broadcast(lv, dim, net, RequestType::Redstone, &order, None, &address);
+        broadcast(lv, net, RequestType::Redstone, &order, None, &address);
     }
     let denied = match trigger {
         Trigger::Nothing => return,
@@ -2659,8 +2731,8 @@ fn set_network(
     // `linkAdded`: a link joining a network; the first player to link one owns it.
     if block == Some(Block::StockLink) && with(dim, |n| n.links.contains_key(&pos)) {
         if let Some(p) = player {
-            OWNERS.with_borrow_mut(|o| {
-                let o = o.entry(net).or_default();
+            SHARED.with_borrow_mut(|s| {
+                let o = s.owners.entry(net).or_default();
                 if o.owner.is_none() {
                     o.owner = Some(p);
                 }
@@ -2694,10 +2766,11 @@ fn set_network(
             _ => None,
         };
         n.unsaved.push((pos[0] >> 4, pos[2] >> 4));
-        n.recent.remove(&net);
-        n.accurate.remove(&net);
         set
     });
+    for cache in [&RECENT, &ACCURATE] {
+        cache.with_borrow_mut(|map| map.remove(&net));
+    }
     match set {
         Some(()) => Ok(format!("network {} for {pos:?}", st::network_text(net))),
         None => Err("no stock link, ticker, requester or gauge there".into()),
@@ -2747,9 +2820,10 @@ pub(super) fn may_administrate(dim: usize, pos: [i32; 3], player: PlayerRef) -> 
     let Some(net) = network_at(dim, pos) else {
         return (true, false);
     };
-    let known = OWNERS.with_borrow(|o| o.contains_key(&net)) || has_link(net);
-    let admin = OWNERS.with_borrow(|o| {
-        o.get(&net)
+    let known = SHARED.with_borrow(|s| s.owners.contains_key(&net)) || has_link(net);
+    let admin = SHARED.with_borrow(|s| {
+        s.owners
+            .get(&net)
             .is_none_or(|o| o.owner.is_none_or(|p| p == player.uuid()))
     });
     (admin, known)
@@ -2782,7 +2856,7 @@ pub(super) fn payments_for(dim: usize, pos: [i32; 3], player: PlayerRef) -> Vec<
 /// `GlobalLogisticsManager.isLocked`.
 pub(super) fn is_locked(dim: usize, pos: [i32; 3]) -> bool {
     network_at(dim, pos)
-        .is_some_and(|net| OWNERS.with_borrow(|o| o.get(&net).is_some_and(|o| o.locked)))
+        .is_some_and(|net| SHARED.with_borrow(|s| s.owners.get(&net).is_some_and(|o| o.locked)))
 }
 
 /// `StockKeeperLockPacket`: the owner locks or opens the network.
@@ -2793,7 +2867,7 @@ pub(super) fn set_locked(dim: usize, pos: [i32; 3], player: PlayerRef, lock: boo
     if may_administrate(dim, pos, player) != (true, true) {
         return;
     }
-    OWNERS.with_borrow_mut(|o| o.entry(net).or_default().locked = lock);
+    SHARED.with_borrow_mut(|s| s.owners.entry(net).or_default().locked = lock);
     mark_dirty();
 }
 
@@ -2822,7 +2896,7 @@ fn describe(lv: &mut ServerLevel<'_>, dim: usize, pos: [i32; 3]) -> String {
     let Some(net) = network_at(dim, pos) else {
         return "no network there".into();
     };
-    let s = network_stock(lv, dim, net, false);
+    let s = network_stock(lv, net, false);
     let host: &dyn crate::platform::Host = &*lv.host;
     let line = s
         .by_count()
@@ -2855,17 +2929,19 @@ fn order(
         return Err("the ticker is on no network".into());
     };
     let order = Order::simple(stacks_of(lv, items)?);
-    let sent = broadcast(lv, dim, net, RequestType::Player, &order, None, address);
+    let later = || Errand::Order(net, order.clone(), (*address).to_owned());
+    let sent = levels::ready(lv, &[net], false, later)
+        .then(|| broadcast(lv, net, RequestType::Player, &order, None, address));
     with(dim, |n| {
         if let Some(t) = n.tickers.get_mut(&pos) {
             t.previous = (*address).to_owned();
         }
         n.unsaved.push((pos[0] >> 4, pos[2] >> 4));
     });
-    Ok(if sent {
-        format!("ordered {} stacks to \"{address}\"", order.stacks.len())
-    } else {
-        "nothing ordered: the packagers are busy or the order is empty".into()
+    Ok(match sent {
+        Some(true) => format!("ordered {} stacks to \"{address}\"", order.stacks.len()),
+        Some(false) => "nothing ordered: the packagers are busy or the order is empty".into(),
+        None => "ordered once the network's other levels have looked".into(),
     })
 }
 
@@ -3339,7 +3415,7 @@ fn level_load(lv: &mut ServerLevel<'_>) -> bool {
         .max()
         .unwrap_or(1)
         .max(3);
-    let (levels, owners) = st::load_networks(&saved, levels, now);
+    let (levels, shared) = st::load_networks(&saved, levels, now);
     for (dim, level) in levels.into_iter().enumerate() {
         with(dim, |n| {
             for (ride, net) in level.riding {
@@ -3350,21 +3426,21 @@ fn level_load(lv: &mut ServerLevel<'_>) -> bool {
                     n.unloaded.entry(net).or_default().push(pos);
                 }
             }
-            n.promises.extend(level.promises);
             n.rejoin = true;
         });
     }
-    OWNERS.with_borrow_mut(|o| *o = owners);
+    SHARED.set(shared);
+    levels::load(&*lv.host, &data);
     true
 }
 
-/// The networks as `LogisticsNetworkSavedData.save` writes them, every level's links (loaded
-/// or not) and promises.
+/// The networks as `LogisticsNetworkSavedData.save` writes them, every level's links loaded
+/// or not.
 fn networks_tag(host: &dyn crate::platform::Host, now: u64) -> Tag {
     let coming = coming_links();
     let count = STOCK.with_borrow(|s| s.as_ref().map_or(0, Vec::len));
     let count = coming.iter().map(|l| l.0 + 1).fold(count, usize::max);
-    let levels: Vec<LevelNetworks<Key>> = (0..count)
+    let levels: Vec<LevelNetworks> = (0..count)
         .map(|dim| {
             with(dim, |n| {
                 let mut links: Vec<([i32; 3], Network)> = n
@@ -3377,17 +3453,15 @@ fn networks_tag(host: &dyn crate::platform::Host, now: u64) -> Tag {
                 }
                 let coming = coming.iter().filter(|l| l.0 == dim);
                 links.extend(coming.map(|(_, pos, net)| (*pos, *net)));
-                let promises = n.promises.iter().map(|(k, p)| (*k, p.clone())).collect();
                 LevelNetworks {
                     links,
                     riding: n.riding.iter().collect(),
-                    promises,
                 }
             })
         })
         .collect();
-    let owners = OWNERS.with_borrow(Clone::clone);
-    let list = st::save_networks(&levels, &owners, now)
+    let list = SHARED
+        .with_borrow(|shared| st::save_networks(&levels, shared, now))
         .into_iter()
         .map(|n| {
             let place = |dim: usize, pos: [i32; 3]| {
@@ -3445,7 +3519,10 @@ fn networks_tag(host: &dyn crate::platform::Host, now: u64) -> Tag {
 fn level_save(lv: &mut ServerLevel<'_>) {
     let now = now(lv);
     let networks = networks_tag(&*lv.host, now);
-    let data = Compound::from([("LogisticsNetworks".into(), networks)]);
+    let mut data = Compound::from([("LogisticsNetworks".into(), networks)]);
+    if let Some(orders) = levels::save(&*lv.host) {
+        data.insert("Orders".into(), orders);
+    }
     if NETWORKS.save(&*lv.host, data) {
         DIRTY.set(false);
     }
@@ -3530,15 +3607,11 @@ mod deployer_tests {
 
     fn lock_to_owner() {
         let owner = Some(OWNER);
-        OWNERS.with_borrow_mut(|o| {
-            o.insert(
-                5,
-                Ownership {
-                    owner,
-                    locked: true,
-                },
-            )
-        });
+        let ownership = Ownership {
+            owner,
+            locked: true,
+        };
+        SHARED.with_borrow_mut(|s| s.owners.insert(5, ownership));
     }
 
     /// Through the click the mod is told of: `processing` asks the keeper before the fuel.
@@ -3727,6 +3800,46 @@ mod deployer_tests {
                         want,
                         "{mode:?}"
                     );
+                }
+            },
+        );
+    }
+
+    /// `RedstoneRequesterConfigurationPacket.applySettings`: the crafts stay while the stacks do.
+    #[test]
+    fn a_requester_set_up_again_keeps_its_crafts() {
+        use crate::glue::deployer_clicks::{PLAYER, place, run};
+        use crate::platform::prelude::PlayersHost as _;
+        const REQUESTER: &str = "create:redstone_requester[axis=x,powered=false]";
+        run(
+            "glue::stock::deployer_tests::a_requester_set_up_again_keeps_its_crafts",
+            &[(REQUESTER, 0)],
+            &[],
+            |s| {
+                place(s, POS, REQUESTER);
+                s.standing.retain(|(uuid, _)| *uuid != PLAYER);
+                s.standing.push((PLAYER, POS.map(f64::from)));
+                let coal = s.stack("minecraft:coal", 1);
+                let key = Key::of(&coal);
+                let order = Order {
+                    stacks: vec![(key.clone(), 4)],
+                    crafts: vec![(vec![Some(key)], 4)],
+                };
+                with(0, |n| {
+                    let mut q = Req::default();
+                    q.r.order = order.clone();
+                    n.requesters.insert(POS, q);
+                });
+                for (count, want) in [(4, order.crafts), (5, Vec::new())] {
+                    let mut m = Vec::new();
+                    crate::glue::trains::gui::put_pos(&mut m, POS);
+                    keeper::put_str(&mut m, "Home");
+                    m.extend([0, 1]);
+                    assert!(keeper::put_named(&*s, &mut m, &coal, count));
+                    let player = s.player(PLAYER).unwrap();
+                    requester::client_message(s, player, &m);
+                    let set = with(0, |n| n.requesters[&POS].r.order.clone());
+                    assert_eq!((set.stacks[0].1, set.crafts), (count, want));
                 }
             },
         );
@@ -4214,7 +4327,7 @@ mod named_tests {
                     owner: Some(2),
                     locked: true,
                 };
-                OWNERS.with_borrow_mut(|o| o.insert(7, theirs));
+                SHARED.with_borrow_mut(|s| s.owners.insert(7, theirs));
             }),
             |s, item| {
                 let mut m = at(vec![b'O']);

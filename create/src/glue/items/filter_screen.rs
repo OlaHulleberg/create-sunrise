@@ -757,13 +757,14 @@ pub(crate) fn screen_mouse_scrolled(
 
 /// Packets still waiting go before the close: Escape and the inventory key wait for the tick.
 pub(crate) fn screen_key_pressed(
-    _host: &dyn ClientHost,
+    host: &dyn ClientHost,
     event: &mut ScreenKeyPressedPreEvent<'_>,
 ) -> Flow {
     if (ours(event.screen.menu).is_none()
         && event.screen.menu != Some(super::controller_screen::CONTROLLER_MENU)
         && event.screen.menu != Some(super::blueprint::screen::MENU))
-        || !matches!(event.key, "key.keyboard.escape" | "key.keyboard.e")
+        || !(event.key == "key.keyboard.escape"
+            || crate::glue::keys::is(host, "key.inventory", event.key))
     {
         return Flow::Continue;
     }

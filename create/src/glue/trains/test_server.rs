@@ -3926,6 +3926,10 @@ impl ItemsBackend for TestServer {
     }
 
     fn container_size(&self, at: BlockSide) -> Option<usize> {
+        // No provider is asked in a level not in place.
+        if !self.level_in_place(at.level) {
+            return None;
+        }
         ItemsBackend::container_size(&self.fake, at)
     }
 
