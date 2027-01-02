@@ -43,6 +43,8 @@ pub struct TrainView {
     pub present: bool,
     pub can_disassemble: bool,
     pub has_schedule: bool,
+    /// The station gave it the schedule (`trainHasAutoSchedule`).
+    pub auto_schedule: bool,
     /// Each carriage's bogey spacing (`Carriage.bogeySpacing`), and whether its controls face
     /// both ways (`doubleEnded`).
     pub spacings: Vec<i32>,
@@ -99,7 +101,7 @@ impl View {
                 out.push(t.icon);
                 out.push(u8::from(t.present));
                 out.push(u8::from(t.can_disassemble));
-                out.push(u8::from(t.has_schedule));
+                out.push(u8::from(t.has_schedule) + u8::from(t.auto_schedule));
                 out.push(u8::from(t.double_ended));
                 put_i32(&mut out, t.spacings.len() as i32);
                 for s in &t.spacings {
@@ -142,7 +144,7 @@ impl View {
                 let icon = r.u8()?;
                 let present = r.bool()?;
                 let can_disassemble = r.bool()?;
-                let has_schedule = r.bool()?;
+                let schedule = r.u8()?;
                 let double_ended = r.bool()?;
                 let n = r.i32()?.clamp(0, 256);
                 let spacings = (0..n).map(|_| r.i32()).collect::<Option<Vec<_>>>()?;
@@ -152,7 +154,8 @@ impl View {
                     icon,
                     present,
                     can_disassemble,
-                    has_schedule,
+                    has_schedule: schedule != 0,
+                    auto_schedule: schedule == 2,
                     spacings,
                     double_ended,
                     distance: r.f32()?,
@@ -312,6 +315,7 @@ fn view(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<View> {
             present,
             can_disassemble,
             has_schedule: present && t.schedule.is_some(),
+            auto_schedule: present && t.schedule.is_some() && t.runtime.auto,
             spacings: t.train.carriages.iter().map(|c| c.bogey_spacing).collect(),
             double_ended: t.train.double_ended,
             distance: t.train.nav.as_ref().map_or(0.0, |n| n.distance as f32),
@@ -528,7 +532,21 @@ struct Open {
     selected: bool,
     /// The train last shown (`displayedTrain`), for its name box.
     shown_train: Option<u32>,
+    /// The train that left, and when ([`millis`]): its icons drive out (`leavingAnimation`).
+    leaving: Option<(TrainView, u128)>,
     size: [f32; 2],
+}
+
+/// `leavingAnimation`: 80 ticks.
+const LEAVING: u128 = 4000;
+
+impl Open {
+    /// The train driving out of the picture, and how far it is, 0 to 1.
+    fn leaving(&self) -> Option<(&TrainView, f32)> {
+        let (train, since) = self.leaving.as_ref()?;
+        let gone = millis().saturating_sub(*since);
+        (gone < LEAVING).then(|| (train, gone as f32 / LEAVING as f32))
+    }
 }
 
 thread_local! {
@@ -571,6 +589,14 @@ pub fn server_message(host: &mut dyn ClientHost, data: &[u8]) {
                 }
                 o.shown_train = train;
             }
+            if view.assembling {
+                o.leaving = None;
+            } else if o.leaving().is_none()
+                && let Some(t) = o.view.train.take()
+                && Some(t.id) != train
+            {
+                o.leaving = Some((t, millis()));
+            }
             o.view = view.clone();
             false
         }
@@ -588,6 +614,7 @@ pub fn server_message(host: &mut dyn ClientHost, data: &[u8]) {
             view,
             focus: Focus::None,
             selected: false,
+            leaving: None,
             size: [0.0, 0.0],
         })
     });
@@ -714,19 +741,39 @@ fn name_box_x(draw: &dyn DrawContext, text: &str, box_width: f32, left: f32) -> 
     left + 100.0 - ((draw.text_width(text).min(box_width) + 10.0) / 2.0).floor()
 }
 
+/// `trainNameBox`'s width.
+const TRAIN_NAME_WIDTH: f32 = 125.0;
+
+/// The end of `text` that fits in `room` (an `EditBox` with its cursor at the end).
+fn tail<'a>(width: &dyn Fn(&str) -> f32, text: &'a str, room: f32) -> &'a str {
+    let mut ends = text.char_indices().map(|(i, _)| &text[i..]);
+    ends.find(|end| width(end) <= room).unwrap_or_default()
+}
+
 pub fn screen_render_post(host: &dyn ClientHost, event: &mut ScreenRenderPostEvent<'_>) {
     if !ours(host) {
         return;
     }
     let size = event.draw.size();
-    let Some((view, name, train_name, (focus, selected))) = OPEN.with_borrow_mut(|o| {
+    let Some((view, name, train_name, (focus, selected), leaving)) = OPEN.with_borrow_mut(|o| {
         o.as_mut().map(|o| {
             o.size = size;
+            let mut view = o.view.clone();
+            let mut train_name = o.train_name.clone();
+            let leaving = o.leaving().map(|(train, f)| {
+                train_name.clone_from(&train.name);
+                view.train = Some(TrainView {
+                    can_disassemble: false,
+                    ..train.clone()
+                });
+                f
+            });
             (
-                o.view.clone(),
+                view,
                 o.name.clone(),
-                o.train_name.clone(),
+                train_name,
                 (o.focus, o.selected),
+                leaving,
             )
         })
     }) else {
@@ -766,6 +813,7 @@ pub fn screen_render_post(host: &dyn ClientHost, event: &mut ScreenRenderPostEve
             draw,
             &view,
             (&name, &train_name, focus, blink && !selected, selected),
+            leaving,
             x,
             y,
             mouse,
@@ -901,6 +949,7 @@ fn draw_station(
     draw: &mut dyn DrawContext,
     view: &View,
     (name, train_name, focus, blink, selected): (&str, &str, Focus, bool, bool),
+    leaving: Option<f32>,
     x: f32,
     y: f32,
     mouse: [f32; 2],
@@ -976,7 +1025,10 @@ fn draw_station(
     } else {
         (t.distance / 30.0).min(1.0)
     };
-    let position = target - (target + width) * f;
+    let position = match leaving {
+        Some(f) => target + f * f * f * (200.0 - target + 5.0),
+        None => target - (target + width) * f,
+    };
     let mut offset = 0.0;
     let fade = |offset: f32| {
         ((position + offset - 10.0) / 30.0)
@@ -985,15 +1037,10 @@ fn draw_station(
     };
     let n = t.spacings.len();
     for i in (1..n).rev() {
-        let length = if i == n - 1 && t.double_ended {
-            -2
-        } else {
-            t.spacings[i]
-        };
         offset += draw_icon(
             draw,
             t.icon,
-            length,
+            t.spacings[i],
             x + position + offset,
             y + 20.0,
             fade(offset),
@@ -1038,13 +1085,18 @@ fn draw_station(
     } else {
         train_name.to_owned()
     };
-    let tx = name_box_x(draw, &shown_name, 125.0, x);
-    let mut line = shown_name.clone();
+    let tx = name_box_x(draw, &shown_name, TRAIN_NAME_WIDTH, x);
+    // A name too long for the box shows its end.
+    let visible = tail(&|s| draw.text_width(s), &shown_name, TRAIN_NAME_WIDTH);
+    if visible.len() < shown_name.len() && focus != Focus::TrainName {
+        draw.text("...", [x + 26.0, y + 47.0], 0xFFA6_A6A6, true);
+    }
+    let mut line = visible.to_owned();
     if focus == Focus::TrainName && blink {
         line.push('_');
     }
     if focus == Focus::TrainName && selected {
-        let w = draw.text_width(&shown_name);
+        let w = draw.text_width(visible);
         draw.fill([tx + 4.0, y + 46.0, w, 10.0], 0xFF00_00FF);
     }
     draw.text(&line, [tx + 4.0, y + 47.0], 0xFFC6_C6C6, true);
@@ -1075,7 +1127,12 @@ fn draw_station(
     let hovered = inside(s, mouse);
     icon_button(draw, [s[0], s[1]], I_VIEW_SCHEDULE, t.has_schedule, hovered);
     if hovered && t.has_schedule {
-        tips.push(tr(host, "create.station.remove_schedule", &[]));
+        let key = if t.auto_schedule {
+            "create.station.remove_auto_schedule"
+        } else {
+            "create.station.remove_schedule"
+        };
+        tips.push(tr(host, key, &[]));
     }
 }
 
@@ -1201,6 +1258,7 @@ pub fn screen_mouse_pressed(
             return;
         }
         let to_assembly = match &o.view.train {
+            _ if o.leaving().is_some() => false,
             None => o.view.orthogonal && inside(at(NEW_TRAIN, x, y), mouse),
             Some(t) => {
                 t.present
@@ -1284,7 +1342,16 @@ pub fn screen_key_pressed(host: &dyn ClientHost, event: &mut ScreenKeyPressedPre
     }
     let focus = OPEN.with_borrow(|o| o.as_ref().map_or(Focus::None, |o| o.focus));
     if focus == Focus::None {
-        return Flow::Continue;
+        // `AbstractSimiScreen.keyPressed`.
+        if !crate::glue::keys::is(host, "key.inventory", event.key) {
+            return Flow::Continue;
+        }
+        let open = OPEN.with_borrow_mut(Option::take);
+        LATER.with_borrow_mut(|l| {
+            l.0.extend(open.iter().flat_map(closing_edits));
+            l.1 = true;
+        });
+        return Flow::Cancel;
     }
     match event.key {
         "key.keyboard.backspace" => {
@@ -1530,7 +1597,8 @@ mod tests {
                 icon: 1,
                 present: true,
                 can_disassemble: true,
-                has_schedule: false,
+                has_schedule: true,
+                auto_schedule: true,
                 spacings: vec![3, 5],
                 double_ended: true,
                 distance: 12.5,
@@ -1556,6 +1624,38 @@ mod tests {
         }
     }
 
+    /// `leavingAnimation`.
+    #[test]
+    fn a_train_that_left_drives_out_of_the_picture() {
+        let mut s = crate::glue::trains::test_server::TestServer::with_states(&[]);
+        let mut show = |opening: u8, train: Option<u32>, assembling| {
+            let train = train.map(|id| TrainView {
+                id,
+                ..TrainView::default()
+            });
+            let view = View {
+                train,
+                assembling,
+                ..View::default()
+            };
+            let mut m = vec![opening];
+            m.extend(view.encode());
+            server_message(&mut s, &m);
+            OPEN.with_borrow(|o| Some(o.as_ref()?.leaving()?.0.id))
+        };
+        assert_eq!(show(1, Some(7), false), None);
+        assert_eq!(show(0, Some(7), false), None);
+        assert_eq!(show(0, None, false), Some(7));
+        assert_eq!(show(0, None, false), Some(7));
+        assert_eq!(show(0, None, true), None);
+        OPEN.with_borrow_mut(|o| {
+            let gone = millis() - LEAVING;
+            o.as_mut().unwrap().leaving = Some((TrainView::default(), gone));
+        });
+        assert_eq!(show(0, None, false), None);
+        reset();
+    }
+
     #[test]
     fn train_icons_are_as_wide_as_create_draws_them() {
         let t = TrainView {
@@ -1565,5 +1665,12 @@ mod tests {
         };
         // The engine, a 5 long carriage and a 10 long one, a pixel apart.
         assert_eq!(train_icon_width(&t), 19.0 + 14.0 + 20.0);
+    }
+
+    #[test]
+    fn a_long_name_shows_its_end() {
+        let width = |s: &str| s.chars().count() as f32 * 6.0;
+        assert_eq!(tail(&width, "Express", 42.0), "Express");
+        assert_eq!(tail(&width, "Nörd-Express", 42.0), "Express");
     }
 }

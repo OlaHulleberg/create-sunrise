@@ -122,9 +122,10 @@ impl<P: Clone> Packager<P> {
         self.held.is_none() && self.sliding.is_none() && self.animation_ticks == 0
     }
 
-    /// `isTooBusyFor`.
-    pub fn too_busy(&self, kind: crate::stock::RequestType) -> bool {
-        self.queue.len() >= kind.busy_at()
+    /// `isTooBusyFor`, with as many orders still to pack as are `coming`.
+    pub fn too_busy(&self, coming: usize, kind: crate::stock::RequestType) -> bool {
+        let next = usize::from(coming > 0 && self.sends_now());
+        self.queue.len() + coming - next >= kind.busy_at()
     }
 
     /// `attemptToSend(null)`'s guard: nothing held, not animating, not cooling down.
@@ -308,7 +309,7 @@ mod tests {
         p.send_or_queue("b");
         p.queue.push_back(("c", 2));
         assert_eq!(p.queue.len(), 2);
-        assert!(!p.too_busy(crate::stock::RequestType::Player));
+        assert!(!p.too_busy(0, crate::stock::RequestType::Player));
         let mut out = Vec::new();
         for _ in 0..200 {
             if p.tick().done {
@@ -327,7 +328,7 @@ mod tests {
         assert_eq!(p.take(), Some("d"));
         assert!(p.active());
         p.queue.extend((0..10).map(|_| ("x", 1)));
-        assert!(p.too_busy(crate::stock::RequestType::Restock));
+        assert!(p.too_busy(0, crate::stock::RequestType::Restock));
     }
 
     #[test]

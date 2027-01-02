@@ -529,7 +529,7 @@ fn card_name(host: &dyn ClientHost, card: &Option<ItemStack>) -> String {
     }
 }
 
-fn styled(text: String, color: &str, italic: bool) -> Text {
+pub(super) fn styled(text: String, color: &str, italic: bool) -> Text {
     Text::literal(text).with_style(super::keeper::style(color, italic))
 }
 
@@ -771,10 +771,11 @@ fn render(host: &dyn ClientHost, draw: &mut dyn DrawContext, o: &Open, mouse: [f
     let tip = if inside(slot, mouse) {
         Some(match &proxy {
             // `getTooltipFromContainerItem`: the slot's stack under "Category Filter".
-            Some(s) => vec![
-                header("create.gui.stock_ticker.category_filter", "Category Filter"),
-                host.hover_name(s).unwrap_or_default(),
-            ],
+            Some(s) => {
+                let mut lines = super::keeper::stack_tip(host, s);
+                lines[0] = header("create.gui.stock_ticker.category_filter", "Category Filter");
+                lines
+            }
             None => vec![
                 header("create.gui.stock_ticker.category_filter", "Category Filter"),
                 gray(
@@ -801,7 +802,7 @@ fn render(host: &dyn ClientHost, draw: &mut dyn DrawContext, o: &Open, mouse: [f
             .into_iter()
             .find(|(_, r)| inside(*r, mouse))
             .and_then(|(i, _)| o.inventory.iter().find(|(k, _)| *k == i))
-            .map(|(_, s)| vec![host.hover_name(s).unwrap_or_default()])
+            .map(|(_, s)| super::keeper::stack_tip(host, s))
     };
     if let Some(lines) = tip {
         let _ = draw.gui_tooltip(&lines, mouse);
@@ -831,6 +832,7 @@ fn start_editing(host: &dyn ClientHost, o: &mut Open, i: i32) {
         Some(Some(s)) => crate::glue::item_name(host, s),
         _ => new_category(host),
     };
+    o.name = o.name.chars().take(28).collect();
     let mut m = message(b'S', o.pos);
     put_i32(&mut m, i);
     queue(m);
@@ -956,22 +958,21 @@ pub(super) fn screen_key_pressed(
         o.as_ref()
             .map_or((false, false), |o| (o.editing.is_some(), o.focus))
     });
+    let inventory_key = crate::glue::keys::is(host, "key.inventory", event.key);
     if !editing {
-        return if event.key == "key.keyboard.e" {
+        return if inventory_key {
             LATER.with_borrow_mut(|l| l.1 = true);
             Flow::Cancel
         } else {
             Flow::Continue
         };
     }
-    // `keyPressed` while editing: Escape, Enter in the box or E outside it end the editing.
+    // `keyPressed` while editing: Escape, Enter in the box or the inventory key outside it end the editing.
     let enter = matches!(
         event.key,
         "key.keyboard.enter" | "key.keyboard.keypad.enter"
     );
-    let end = event.key == "key.keyboard.escape"
-        || (enter && focus)
-        || (event.key == "key.keyboard.e" && !focus);
+    let end = event.key == "key.keyboard.escape" || (enter && focus) || (inventory_key && !focus);
     OPEN.with_borrow_mut(|o| {
         let Some(o) = o.as_mut() else { return };
         if end {

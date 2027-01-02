@@ -32,9 +32,10 @@
 use super::super::items;
 use super::super::server::ServerLevel;
 use super::super::world::{level_index, with_world};
+use super::levels::{self, Errand};
 use super::{
-    Key, Net, body, broadcast, item_of, mark_dirty, network_stock, next_int, packager_stock,
-    perform, restocked, sources, with,
+    Key, Net, SHARED, body, broadcast, item_of, mark_dirty, network_stock, next_int,
+    packager_stock, perform, restocked, sources, with,
 };
 use crate::glue::config;
 use crate::glue::interaction::values::may_use_value_box;
@@ -268,6 +269,10 @@ pub(super) fn look(lv: &mut ServerLevel<'_>, dim: usize, pp: PanelPos, now: u64)
     let Some(item) = panel.filter.clone() else {
         return;
     };
+    let later = || Errand::Gauge(pp);
+    if !panel.restocker && !levels::ready(lv, &[panel.network], true, later) {
+        return;
+    }
     let pos = pp.0;
     let max = crate::glue::logistics::items::max_stack(&*lv.host, &item.0);
     let packager = if panel.restocker {
@@ -278,12 +283,12 @@ pub(super) fn look(lv: &mut ServerLevel<'_>, dim: usize, pp: PanelPos, now: u64)
     let unloaded = if panel.restocker {
         u32::from(packager.is_none())
     } else {
-        with(dim, |n| n.unloaded_links(panel.network)) as u32
+        super::unloaded_links(dim, panel.network) as u32
     };
     let in_storage = if panel.restocker {
         packager.map_or(0, |p| packager_stock(lv, dim, p).0.count_of(&item))
     } else {
-        network_stock(lv, dim, panel.network, false).count_of(&item)
+        network_stock(lv, panel.network, false).count_of(&item)
     };
     // What arrived since the last look paid off its promises (`submitNewArrivals`).
     if let Some(promises) = with(dim, |n| {
@@ -295,8 +300,8 @@ pub(super) fn look(lv: &mut ServerLevel<'_>, dim: usize, pp: PanelPos, now: u64)
     let promised = if panel.restocker {
         panel.restocker_promises.total(&item, expiry, now)
     } else {
-        with(dim, |n| {
-            n.promises.get_mut(&panel.network).map_or(0, |p| {
+        SHARED.with_borrow_mut(|s| {
+            s.promises.get_mut(&panel.network).map_or(0, |p| {
                 let before = p.list.len();
                 let total = p.total(&item, expiry, now);
                 if p.list.len() != before {
@@ -310,6 +315,9 @@ pub(super) fn look(lv: &mut ServerLevel<'_>, dim: usize, pp: PanelPos, now: u64)
     // `getConfigRequestIntervalInTicks`.
     let interval = config::rules().factory_gauge_timer as u32;
     let step = panel.look(max, in_storage, promised, unloaded, (now, interval));
+    if step != GaugeStep::Idle && !levels::ready(lv, &levels::asked_by(dim, &panel), false, later) {
+        return;
+    }
     if let Some(from) = panel.counts_from {
         let at = from + u64::from(panel.timer);
         with(dim, |n| {
@@ -366,7 +374,7 @@ pub(super) fn look(lv: &mut ServerLevel<'_>, dim: usize, pp: PanelPos, now: u64)
             let Some(inv) = super::packages::available(lv, dim, p).1 else {
                 return;
             };
-            let available: i32 = sources(lv, dim, net, Some(inv.clone()))
+            let available: i32 = sources(lv, net, Some((dim, inv.clone())))
                 .iter()
                 .filter(|s| s.packager.is_some())
                 .map(|s| s.stock.count_of(&item))
@@ -378,15 +386,8 @@ pub(super) fn look(lv: &mut ServerLevel<'_>, dim: usize, pp: PanelPos, now: u64)
             flash(dim, pp);
             let amount = st::restock_amount(demand, promised, in_storage, max, available);
             let order = Order::simple(vec![(item.clone(), amount)]);
-            if broadcast(
-                lv,
-                dim,
-                net,
-                RequestType::Restock,
-                &order,
-                Some(inv),
-                &address,
-            ) {
+            let ignored = Some((dim, inv));
+            if broadcast(lv, net, RequestType::Restock, &order, ignored, &address) {
                 with(dim, |n| {
                     if let Some(g) = n.gauges.get_mut(&pp) {
                         g.restocker_promises.add(item, amount, now);
@@ -434,7 +435,7 @@ fn request_inputs(
     let mut wanted: Vec<(Network, Vec<(Key, u32)>)> = Vec::new();
     let mut results: Vec<(Option<Key>, Network, bool)> = Vec::new();
     for (net, items) in groups {
-        let stock = network_stock(lv, dim, net, true);
+        let stock = network_stock(lv, net, true);
         let mut list = Vec::new();
         for (item, total) in items {
             match item {
@@ -486,7 +487,7 @@ fn request_inputs(
             stacks,
             crafts: crafts.clone(),
         };
-        let srcs = sources(lv, dim, net, None);
+        let srcs = sources(lv, net, None);
         let time = lv.game_time();
         let order_id = next_int(time);
         let r = st::find_packagers(&srcs, &order, &panel.recipe_address, order_id, |n| {
@@ -497,24 +498,21 @@ fn request_inputs(
     if all
         .iter()
         .flatten()
-        .any(|(p, _)| super::packages::too_busy(dim, *p, RequestType::Restock))
+        .any(|(site, _)| super::too_busy(*site, RequestType::Restock))
     {
         return;
     }
     for g in all {
-        perform(lv, dim, g);
+        perform(lv, g);
     }
     crate::glue::advancements::award_placer(lv, pp.0, "factory_gauge");
     // The output promised to the panel's network (`getQueuedPromises`: a network with links).
     let Some(item) = panel.filter.clone() else {
         return;
     };
-    let known = with(dim, |n| {
-        n.links.values().any(|l| l.network == Some(panel.network))
-    });
-    if known {
-        with(dim, |n| {
-            n.promises
+    if super::has_link(panel.network) {
+        SHARED.with_borrow_mut(|s| {
+            s.promises
                 .entry(panel.network)
                 .or_default()
                 .add(item, panel.recipe_output, now)
@@ -852,8 +850,8 @@ pub(super) fn right_click(
 
 /// `LogisticsManager.mayInteract`: an unlocked network, or its owner.
 pub(super) fn may_interact(net: Network, player: PlayerRef) -> bool {
-    super::OWNERS.with_borrow(|o| {
-        o.get(&net).is_none_or(|o| {
+    SHARED.with_borrow(|s| {
+        s.owners.get(&net).is_none_or(|o| {
             !o.locked
                 || o.owner
                     .is_none_or(|p| p == crate::glue::processing::acting_for(player.uuid()))
@@ -1211,10 +1209,12 @@ pub(super) fn configure(lv: &mut ServerLevel<'_>, player: PlayerRef, pp: PanelPo
             if let Some(item) = g.filter.clone() {
                 g.restocker_promises.clear(&item);
                 g.set_timer(config::rules().factory_gauge_timer as u32 / 2);
-                if let Some(p) = n.promises.get_mut(&g.network) {
-                    p.clear(&item);
-                    mark_dirty();
-                }
+                SHARED.with_borrow_mut(|s| {
+                    if let Some(p) = s.promises.get_mut(&g.network) {
+                        p.clear(&item);
+                        mark_dirty();
+                    }
+                });
             }
         }
         g.recipe_address = c.address.chars().take(50).collect();
