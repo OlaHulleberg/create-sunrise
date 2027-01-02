@@ -99,6 +99,15 @@ pub fn take_schedule(train: u32) -> Option<Option<Schedule>> {
     .flatten()
 }
 
+/// [`take_schedule`] by `player`, who gets it.
+fn take_back(player: PlayerRef, train: u32) -> Option<Option<Schedule>> {
+    let taken = take_schedule(train)?;
+    if let Some(s) = &taken {
+        super::trades::schedule(player, train, s, false);
+    }
+    Some(taken)
+}
+
 /// The ways a seat or block conductor at `local` can drive: train controls next to it along
 /// the train, facing it (`CarriageContraption.inControl`). Index 0 is the train's front.
 fn conductor_sides(
@@ -451,6 +460,7 @@ pub fn interact(
 
 /// The player hands `schedule` to the train.
 fn hand_over(host: &mut dyn ServerHost, player: PlayerRef, train: u32, schedule: Schedule) {
+    super::trades::schedule(player, train, &schedule, true);
     set_schedule(train, schedule, false);
     crate::glue::advancements::award(host, player, "conductor");
     entry_at(host, player, &create_engine::sound::CONFIRM);
@@ -549,7 +559,7 @@ pub(super) fn click_block(
         }
         ConductorClick::TakeBack => {
             say(host, player, removed_message(at.train));
-            let taken = take_schedule(at.train);
+            let taken = take_back(player, at.train);
             let had = taken.is_some();
             let stack = taken.flatten().and_then(|s| schedule_stack(&*host, &s));
             if let Some(stack) = stack
@@ -817,7 +827,7 @@ pub fn drop_schedule(lv: &mut ServerLevel<'_>, pos: [i32; 3], s: &Schedule) -> O
 /// The train's schedule into `player`'s inventory (`placeItemBackInInventory`), with
 /// `playItemPickup`'s sound; an auto-schedule is just dropped.
 pub fn give_back_schedule(host: &mut dyn ServerHost, player: PlayerRef, train: u32) {
-    let Some(taken) = take_schedule(train) else {
+    let Some(taken) = take_back(player, train) else {
         return;
     };
     match taken {

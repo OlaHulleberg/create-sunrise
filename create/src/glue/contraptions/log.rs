@@ -11,6 +11,7 @@ use crate::glue::kinetics::{network_key, saved_turning};
 use crate::glue::persist::{self, column_key};
 use crate::glue::server::{ServerLevel, UPDATE_CLIENTS};
 use crate::glue::states;
+use crate::glue::trains::trades;
 use crate::glue::world::{level_id, level_index};
 use crate::glue::world_data;
 use crate::platform::{BlockState, BlockUpdateFlags, Compound, Holder, ServerHost, Tag};
@@ -53,6 +54,7 @@ const NAMES: &str = "names";
 const SHARED: &str = "shared";
 const CARTS: &str = "carts";
 const CARGO: &str = "cargo";
+const TRADES: &str = "trades";
 const TAKEN: &str = "taken";
 const ID: &str = "id";
 const ITEM: &str = "item";
@@ -96,6 +98,9 @@ thread_local! {
     static EMBEDDED: Cell<bool> = const { Cell::new(false) };
     /// Whether that is the later one.
     static NEWER: Cell<bool> = const { Cell::new(false) };
+    /// Whether the railway's file is to have the log, and before the log's own file: trains were
+    /// changed by what both say.
+    static RAILWAY_FIRST: Cell<bool> = const { Cell::new(false) };
 }
 
 fn with_log<R>(dim: usize, f: impl FnOnce(&mut Log<Block, Compound>) -> R) -> R {
@@ -110,6 +115,7 @@ fn with_log<R>(dim: usize, f: impl FnOnce(&mut Log<Block, Compound>) -> R) -> R 
 pub(crate) fn forget() {
     LOGS.with_borrow_mut(Vec::clear);
     cart_log::forget();
+    trades::forget();
     TOUCHED.with_borrow_mut(HashMap::clear);
     PUT_RIGHT.with_borrow_mut(HashMap::clear);
     OWED.with_borrow_mut(HashMap::clear);
@@ -118,6 +124,7 @@ pub(crate) fn forget() {
     FILED.set(false);
     EMBEDDED.set(false);
     NEWER.set(false);
+    RAILWAY_FIRST.set(false);
     IN_TICK.set(false);
 }
 
@@ -140,7 +147,7 @@ pub(super) fn touch_of_cart(dim: usize, cells: impl IntoIterator<Item = [i32; 3]
 }
 
 /// Column `c` of level `dim` has change `id`, whose other half is on a cart.
-pub(super) fn names(dim: usize, c: Column, id: i64) {
+pub(crate) fn names(dim: usize, c: Column, id: i64) {
     with_log(dim, |l| l.came(c, id));
     persist::mark_unsaved(dim, c);
 }
@@ -214,8 +221,9 @@ pub(crate) fn train_changed(lv: &mut ServerLevel<'_>, id: i64) {
 /// Whether it went in.
 pub(crate) fn to_railway(data: &mut Compound) -> bool {
     let wanted = LOGS.with_borrow(|logs| {
-        let unfiled = || cart_log::is_unfiled() || logs.iter().any(Log::is_unfiled);
-        !is_empty(logs) && (NEWER.get() || unfiled())
+        let unfiled =
+            || cart_log::is_unfiled() || trades::is_unfiled() || logs.iter().any(Log::is_unfiled);
+        RAILWAY_FIRST.get() || !is_empty(logs) && (NEWER.get() || unfiled())
     });
     if wanted {
         let log = LOGS.with_borrow(|logs| to_nbt(logs));
@@ -229,6 +237,7 @@ pub(crate) fn railway_written(with_log: bool) {
     EMBEDDED.set(with_log);
     NEWER.set(with_log);
     if with_log {
+        RAILWAY_FIRST.set(false);
         filed();
         // Its own file too: 0.2.8 knows only that one.
         file();
@@ -308,7 +317,7 @@ fn published(lv: &mut ServerLevel<'_>) -> Option<i64> {
 /// Column `chunk` of level `dim` is written now: the last change it has, for its data. The log
 /// is on disk before it where it has to be.
 pub(crate) fn written(dim: usize, chunk: Column) -> Option<impl FnOnce(&mut Compound)> {
-    let cart_first = cart_log::column_written(dim, chunk);
+    let cart_first = cart_log::column_written(dim, chunk) | trades::column_written(dim, chunk);
     let write = with_log(dim, |l| l.write(chunk))?;
     if write.log_first || cart_first {
         file();
@@ -316,6 +325,19 @@ pub(crate) fn written(dim: usize, chunk: Column) -> Option<impl FnOnce(&mut Comp
     Some(move |data: &mut Compound| {
         data.insert(CHANGED.into(), Tag::Long(write.name));
     })
+}
+
+/// What trains hold was put right by the log: it is to be on disk without that in the same write
+/// as they are.
+pub(crate) fn filed_is_old() {
+    RAILWAY_FIRST.set(true);
+}
+
+/// One of the game's files is about to be written: what it has is older than the log then.
+pub(crate) fn file_first() {
+    if cart_log::is_unfiled() || trades::is_unfiled() {
+        file();
+    }
 }
 
 pub(super) fn chunk_data_save(dim: usize, chunk: Column, data: &mut Compound) {
@@ -340,7 +362,7 @@ pub(super) fn chunk_load(dim: usize, chunk: Column, data: &Compound) {
 
 /// A world save begins: the file goes with the time it writes too.
 pub(crate) fn world_save_start(now: i64) {
-    cart_log::file_first();
+    file_first();
     let times = WORLD_TIMES.get().save_starts(now);
     if WORLD_TIMES.replace(times) != times && (FILED.get() || NEWER.get()) {
         file();
@@ -351,6 +373,7 @@ pub(crate) fn world_save_start(now: i64) {
 pub(crate) fn world_saved(flushed: bool) {
     LOGS.with_borrow_mut(|logs| logs.iter_mut().for_each(|l| l.saved(flushed)));
     let fewer_carts = cart_log::saved(flushed);
+    trades::saved(flushed);
     remove_empty();
     if FILED.get() && fewer_carts {
         // One on disk that says a cart carries what became an item since would put it down again.
@@ -359,12 +382,13 @@ pub(crate) fn world_saved(flushed: bool) {
 }
 
 fn is_empty(logs: &[Log<Block, Compound>]) -> bool {
-    cart_log::is_empty() && logs.iter().all(Log::is_empty)
+    cart_log::is_empty() && trades::is_empty() && logs.iter().all(Log::is_empty)
 }
 
 fn filed() {
     LOGS.with_borrow_mut(|logs| logs.iter_mut().for_each(Log::filed));
     cart_log::filed();
+    trades::filed();
 }
 
 fn remove_empty() {
@@ -381,7 +405,10 @@ fn remove_empty() {
     }
 }
 
-pub(super) fn file() {
+pub(crate) fn file() {
+    if RAILWAY_FIRST.get() {
+        return;
+    }
     let data = LOGS.with_borrow(|logs| to_nbt(logs));
     let written =
         FOLDER.with_borrow(|f| f.as_ref().is_some_and(|f| world_data::put(f, FILE, data)));
@@ -409,6 +436,7 @@ fn to_nbt(logs: &[Log<Block, Compound>]) -> Compound {
         (LEVELS.into(), Tag::List(levels.collect())),
         (CARTS.into(), cart_log::to_nbt()),
         (CARGO.into(), cart_log::cargo_to_nbt()),
+        (TRADES.into(), trades::to_nbt()),
     ])
 }
 
@@ -597,6 +625,7 @@ fn serial(data: &Compound) -> i64 {
 }
 
 fn read_levels(data: &Compound) {
+    trades::read_back(data.get(&TRADES.into()));
     cart_log::read_back(data.get(&CARTS.into()));
     cart_log::read_cargo_back(data.get(&CARGO.into()));
     let Some(Tag::List(levels)) = data.get(&LEVELS.into()) else {
@@ -663,11 +692,15 @@ pub(crate) fn awaited(dim: usize, chunk: Column) -> bool {
 /// older version left them, go in the same write.
 pub(crate) fn put_right(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
-    for c in cart_log::telling(dim) {
+    for c in cart_log::telling(dim)
+        .into_iter()
+        .chain(trades::telling(dim))
+    {
         with_log(dim, |l| l.expect(c));
     }
     let unread = with_log(dim, |l| l.unread());
     if unread.is_empty() {
+        trades::settle(lv);
         return;
     }
     let mut there = Vec::new();
@@ -687,6 +720,8 @@ pub(crate) fn put_right(lv: &mut ServerLevel<'_>) {
         .collect();
     let told = cart_log::told(dim, &on_disk);
     let (torn, left_out) = with_log(dim, |l| l.compare(&on_disk));
+    let cells = torn.values().flat_map(|left| &left.cells);
+    trades::told(dim, &on_disk, cells.map(|(p, (id, _))| (*p, *id)));
     let has: BTreeMap<Column, BTreeSet<i64>> = there
         .iter()
         .map(|(c, data)| {
@@ -748,6 +783,7 @@ pub(crate) fn put_right(lv: &mut ServerLevel<'_>) {
             persist::mark_unsaved(dim, c);
         }
     }
+    trades::settle(lv);
     if left_out || told {
         // Changes made from now on would look like the ones left out reached the disk.
         file();

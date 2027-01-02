@@ -24,6 +24,7 @@ use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
 use crate::glue::schematics::saved_data;
 use crate::glue::subsystem::CommandCall;
+use crate::glue::trains::trades;
 use crate::platform::{
     BlockHit, BlockPart, BlockShapeKind, ClientHost, Command, CommandArgumentValue, CommandSource,
     Compound, Flow, FluidStack, Hand, Host, HostBlockStates, HostTransaction, Identifier,
@@ -6157,6 +6158,10 @@ pub fn pfi_drain(
         set_carried_tanks(lv.dim, key, &tanks);
         tanks_changed(lv.dim, key);
         psi_transferred(lv.dim, pos);
+        if !views.iter().any(|v| v.endless) {
+            let good = trades::Good::Fluid(fluid);
+            trades::through(lv.dim, key, pos, good, -i64::from(took));
+        }
     }
     took
 }
@@ -6199,8 +6204,40 @@ pub fn pfi_fill_action(
         set_carried_tanks(lv.dim, key, &tanks);
         tanks_changed(lv.dim, key);
         psi_transferred(lv.dim, pos);
+        if !views.iter().any(|v| v.endless) {
+            let good = trades::Good::Fluid(fluid);
+            trades::through(lv.dim, key, pos, good, i64::from(took));
+        }
     }
     Some(took)
+}
+
+/// As much of `amount` of `fluid` as contraption `key` has room for goes into its tanks, or as it
+/// has comes out; how much that was.
+pub(crate) fn change_fluid(
+    lv: &ServerLevel<'_>,
+    key: [i32; 3],
+    fluid: create_engine::tank::Fluid,
+    amount: u32,
+    fill: bool,
+) -> u32 {
+    let Some(mut tanks) = carried_tanks_option(lv.dim, key).filter(|_| amount > 0) else {
+        return 0;
+    };
+    let mut left = amount;
+    for tank in tanks.iter_mut().filter(|t| !t.mounted().endless) {
+        left -= if fill {
+            let accepts = super::mounted_fluids::accepts_tank(&*lv.host, tank, fluid);
+            tank.fill(fluid, left, accepts)
+        } else {
+            tank.drain(fluid, left)
+        };
+    }
+    if left < amount {
+        set_carried_tanks(lv.dim, key, &tanks);
+        tanks_changed(lv.dim, key);
+    }
+    amount - left
 }
 
 /// Whether a fixed portable interface, for items or fluids, stands at `pos`
