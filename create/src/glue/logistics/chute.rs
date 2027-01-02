@@ -7,6 +7,7 @@ use super::super::server::{ServerLevel, UPDATE_CLIENTS};
 use super::super::world::with_world;
 use super::items;
 use super::{info_at, mark_touched};
+use crate::glue::faces::{self, Support};
 use crate::glue::items::filters;
 use crate::glue::owned::OwnedStack as _;
 use crate::platform::{BlockClick, BlockPos, Direction, HostBlockStates, ItemStack, Tag};
@@ -310,18 +311,11 @@ pub fn tick_chute_shapes(lv: &mut ServerLevel<'_>) {
 /// a rigid block up on its top (`Block.canSupportRigidBlock`); above, unless its bottom is a
 /// full solid side (`BlockHelper.hasBlockSolidSide(.., DOWN)`).
 fn falls_through(lv: &ServerLevel<'_>, pos: [i32; 3], up: bool) -> bool {
-    let (face, support) = if up {
-        (
-            crate::platform::BlockFace::Down,
-            crate::platform::SupportType::Full,
-        )
+    if up {
+        !faces::solid_side(lv.level, &*lv.host, pos, Dir::Down)
     } else {
-        (
-            crate::platform::BlockFace::Up,
-            crate::platform::SupportType::Rigid,
-        )
-    };
-    lv.level.block_face_sturdy(&*lv.host, pos, face, support) != Some(true)
+        !faces::sturdy(lv.level, &*lv.host, pos, Dir::Up, Support::Rigid)
+    }
 }
 
 /// The speed of an encased fan at `pos` blowing `way` (`fan.getSpeed()`), if one is there.

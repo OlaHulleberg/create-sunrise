@@ -321,7 +321,7 @@ fn stop() {
 
 /// `clientTick` while relocating: the panel the crosshair is on, a 32nd of a block into the
 /// face it hits (`getTargetedSlot`), on the gauge's surface (no step along its facing), where a
-/// gauge as this one could hang (a support behind it: the server checks it is sturdy) and not on
+/// gauge as this one could hang (a support behind it: the server checks it collides) and not on
 /// a packager.
 fn relocation_target(host: &dyn ClientHost, from: PanelPos) -> Option<PanelPos> {
     let Some(crate::platform::CrosshairTarget::Block { hit, .. }) = host.crosshair_target() else {

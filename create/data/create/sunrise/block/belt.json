@@ -5,7 +5,8 @@
     "explosion_resistance": 0.8,
     "requires_tool": false,
     "sounds": "minecraft:white_wool",
-    "render_shape": "ENTITYBLOCK_ANIMATED"
+    "render_shape": "ENTITYBLOCK_ANIMATED",
+    "spawn_rule": "never"
   },
   "item": false,
   "shapes": {

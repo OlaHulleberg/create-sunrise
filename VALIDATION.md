@@ -9,6 +9,38 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Which sides of a block are solid (branch `fix/solid-sides`, #901), in game on Dev `814d486`
+
+Main (`c259634d`) and the branch by the same script, in a single player world and on a dedicated server with a joined client; building in creative, playing in
+survival with 20 health and no effects. Both modes gave the same, and every item used was a block placed.
+
+| | Main | Branch |
+| --- | --- | --- |
+| An analog lever, powered latch, controller rail or peculiar bell on top of a depot; the rail on a track | stands | can't be placed; on a brass casing it can |
+| A copper ladder or analog lever on a pipe's side; a ladder, harvester or plough on a depot's side | hangs there | can't be placed; on a casing it can |
+| A mechanical roller clicked onto a brass casing | on the casing | a block higher, as Create puts it over a full floor; on a depot right above it |
+| Andesite scaffolding on a depot | without its foot | with it |
+| A belt ending at a pipe or a track | its items wait | thrown off; they wait at a casing and at stone in both |
+| A chute over a pipe or a stressometer | its items wait | they fall out |
+| An item drain beside a pipe or a girder | its item waits | thrown off |
+| The edge of a table cloth toward a pipe or a basin; toward a stone slab | culled; drawn | drawn; culled |
+| Mobs in four minutes of night, a floor of a third tracks, casings and pipes each (single player) | 6 on tracks, 8 on casings, 9 on pipes | none on tracks and pipes, 102 on casings |
+| The outline of a girder standing alone (single player) | with a beam through it | the pole |
+| 62 blocks on depots, tracks, pipes and casings, from 0.2.15, after opening, and after leaving and coming back | 62 (single player) | 62 |
+| Then a stone put and taken beside each | 62 (single player) | 59: two latches and a ladder drop as items, as in Create |
+| Clicking between two crushing wheels with a block in hand | put against the controller | the same |
+
+A torch, lever, button, rail, repeater and redstone dust still stand on a depot and a track, in both: the game's own, [API_GAPS.md](API_GAPS.md).
+
+What the game answers was read for every state of every block (33,212 states of 643 blocks), and compared by script with the shapes: 184 blocks have a side that is
+wrong in some state.
+
+Held by tests only: rails and latches by the rigid rim, a bell on a wall, climbing controller rails, tanks' and burners' own shapes, leaves. Without a test or play: a
+mechanical crafter throwing out, tunnels, the blueprint, the worldshaper, souls, a shop's price tag and moving a gauge, which ask the same way.
+
+After the merge of main `69055fb4`, on the branch, in both modes: placing, belts and chutes passed again; the other rows were not repeated. Every check passes: `cargo fmt`, `clippy` and the tests of the mod (2626), the engine (2700),
+`tools/create-data` (87) and `tools/create-fuzz` (176 and 1); `create-data compile` writes the committed files and `registry --check` is clean. `./run.sh fuzz check` was not run.
+
 ## Stock networks over all dimensions, and the keeper's and station's screens (branch `fix/stock-dimensions`, #1674, #906), in game on Dev `814d486`
 
 Main (`b17b4312`) and the branch by the same script, in a single player world and on a dedicated server with a joined client; building in creative, playing in survival with

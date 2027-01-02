@@ -4,7 +4,8 @@
     "hardness": 2.0,
     "explosion_resistance": 2.0,
     "sounds": "minecraft:scaffolding",
-    "occludes": false
+    "occludes": false,
+    "spawn_rule": "never"
   },
   "item": true,
   "shapes": {

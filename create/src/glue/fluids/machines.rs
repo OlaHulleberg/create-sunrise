@@ -9,6 +9,7 @@ use super::super::server::ServerLevel;
 use super::super::world::with_world;
 use super::{item_tanks, saved};
 use crate::api::spouting::{ItemFill, ItemFillResult};
+use crate::glue::faces;
 use crate::glue::logistics::names;
 use crate::glue::names::Named as _;
 use crate::platform::{Compound, HostTransaction, ItemStack, ServerHost, Tag};
@@ -680,7 +681,7 @@ pub(crate) fn tick_drain(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let left = match left {
         Some(left) => left,
         // No input there: thrown off over an open side, else it waits.
-        None if !crate::glue::logistics::has_collision(lv, next) => {
+        None if !faces::solid_side(lv.level, &*lv.host, next, side.opposite()) => {
             if let Some(stack) = stack_of(&*lv.host, &held.item, u32::from(held.count)) {
                 let o = side.offset().map(f64::from);
                 let at = [

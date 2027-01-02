@@ -9,9 +9,10 @@
 use super::super::server::{ServerLevel, update_all};
 use super::super::states;
 use super::block_of;
+use crate::glue::faces::{self, Support};
 use crate::platform::{
-    BlockFace, CanSurviveEvent, Flow, HostSide, InteractionResult, ItemPart, LevelWriteHost,
-    Registrar, SupportType, Text, TickBlockEvent, UseOnEvent, text::TextStyle,
+    CanSurviveEvent, Flow, HostSide, InteractionResult, ItemPart, LevelWriteHost,
+    OnBlockPlacedByEvent, Registrar, ServerHost, Text, TickBlockEvent, UseOnEvent, text::TextStyle,
 };
 use create_engine::Block;
 use create_engine::decor;
@@ -54,6 +55,16 @@ struct ScaffoldingItem(Block);
 
 #[crate::platform::sunrise_part]
 impl ItemPart for ScaffoldingItem {
+    /// The template's placement takes the game's answer for what is below.
+    fn on_block_placed_by(&self, host: &mut dyn ServerHost, event: &mut OnBlockPlacedByEvent<'_>) {
+        let Some(dimension) = event.level.dimension().id(&*host).map(str::to_owned) else {
+            return;
+        };
+        if let Some(mut lv) = ServerLevel::new(host, &dimension) {
+            check(&mut lv, event.pos);
+        }
+    }
+
     /// `MetalScaffoldingBlockItem.updatePlacementContext`: the game places it as the template's,
     /// and says nothing of a column that ends at the build limit.
     fn use_on(&self, host: HostSide, event: &mut UseOnEvent<'_>) -> Option<InteractionResult> {
@@ -108,10 +119,47 @@ pub(super) fn check(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         .and_then(states::id)
         .and_then(block_of)
         .is_some_and(|(b, _)| b == block);
-    let sturdy = lv
-        .level
-        .block_face_sturdy(&*lv.host, below, BlockFace::Up, SupportType::Full)
-        .unwrap_or(false);
+    let sturdy = faces::sturdy(lv.level, &*lv.host, below, Dir::Up, Support::Full);
     let bottom = if !same && !sturdy { "true" } else { "false" };
     lv.set_property(pos, "bottom", bottom, update_all());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+    use crate::glue::world::with_test_world;
+
+    #[test]
+    fn scaffolding_has_its_foot_where_nothing_sturdy_is_below() {
+        isolated_assembly(
+            "glue::decor::scaffolding::tests::scaffolding_has_its_foot_where_nothing_sturdy_is_below",
+            || {
+                const HIGH: &str =
+                    "create:andesite_scaffolding[bottom=false,distance=0,waterlogged=false]";
+                const LOW: &str =
+                    "create:andesite_scaffolding[bottom=true,distance=0,waterlogged=false]";
+                const DEPOT: &str = "create:depot";
+                let extra = [(HIGH, 1), (LOW, 0), (DEPOT, 0), ("create:brass_casing", 0)];
+                let (mut s, world) = TestServer::with_extra_states(&[], &extra, |_| ());
+                let depot = s.state(DEPOT);
+                s.outlines.insert(depot, [0.0, 0.0, 0.0, 1.0, 0.8125, 1.0]);
+                with_test_world(world, || {
+                    let (at, below) = ([0, 64, 0], [0, 63, 0]);
+                    for (block, bottom) in [
+                        (DEPOT, true),
+                        ("create:brass_casing", false),
+                        (HIGH, false),
+                        ("minecraft:air", true),
+                    ] {
+                        s.place(below, block);
+                        s.place(at, HIGH);
+                        check(&mut s.level(), at);
+                        let after = s.state(if bottom { LOW } else { HIGH });
+                        assert_eq!(s.level().block_state(at), Some(after), "{block}");
+                    }
+                });
+            },
+        );
+    }
 }

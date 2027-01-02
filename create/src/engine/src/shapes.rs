@@ -367,8 +367,8 @@ pub fn track_collision(shape: TrackShape) -> Vec<Aabb> {
     }
 }
 
-/// `Block.isFaceFull`: whether the part of `boxes` on the block's `face` is exactly the face.
-pub fn face_full(boxes: &[Aabb], face: Dir) -> bool {
+/// The parts of `boxes` on the block's `face` (`VoxelShape.getFaceShape`), along its other axes.
+fn on_face(boxes: &[Aabb], face: Dir) -> Vec<[f64; 4]> {
     let (axis, positive) = match face {
         Dir::West => (0, false),
         Dir::East => (0, true),
@@ -379,43 +379,195 @@ pub fn face_full(boxes: &[Aabb], face: Dir) -> bool {
     };
     let plane = if positive { 1.0 - 1.0e-7 } else { 1.0e-7 };
     let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
-    let on_face: Vec<[f64; 4]> = boxes
+    boxes
         .iter()
         .filter(|b| b[axis] <= plane && plane < b[axis + 3])
         .map(|b| [b[u], b[v], b[u + 3], b[v + 3]])
-        .collect();
-    if on_face
-        .iter()
-        .any(|r| r[0] < -1.0e-7 || r[1] < -1.0e-7 || r[2] > 1.0 + 1.0e-7 || r[3] > 1.0 + 1.0e-7)
-    {
-        return false;
-    }
-    let cuts = |lo: usize| {
-        let mut c: Vec<f64> = on_face.iter().flat_map(|r| [r[lo], r[lo + 2]]).collect();
-        c.extend([0.0, 1.0]);
+        .collect()
+}
+
+/// Whether `rects` leave nothing of `area` uncovered.
+fn covers(rects: &[[f64; 4]], area: [f64; 4]) -> bool {
+    let middles = |lo: usize| {
+        let mut c: Vec<f64> = rects
+            .iter()
+            .flat_map(|r| [r[lo], r[lo + 2]])
+            .map(|x| x.clamp(area[lo], area[lo + 2]))
+            .collect();
+        c.extend([area[lo], area[lo + 2]]);
         c.sort_by(f64::total_cmp);
         c.dedup_by(|a, b| *a - *b <= 1.0e-7);
-        c
-    };
-    let (us, vs) = (cuts(0), cuts(1));
-    let middles = |c: &[f64]| {
         c.windows(2)
             .map(|w| (w[0] + w[1]) / 2.0)
             .collect::<Vec<_>>()
     };
-    let vs = middles(&vs);
-    middles(&us).iter().all(|x| {
-        vs.iter().all(|y| {
-            on_face
+    let ys = middles(1);
+    middles(0).iter().all(|x| {
+        ys.iter().all(|y| {
+            rects
                 .iter()
                 .any(|r| r[0] < *x && *x < r[2] && r[1] < *y && *y < r[3])
         })
     })
 }
 
+/// `Block.isFaceFull`: whether the part of `boxes` on the block's `face` is exactly the face.
+pub fn face_full(boxes: &[Aabb], face: Dir) -> bool {
+    let on_face = on_face(boxes, face);
+    let past = |r: &[f64; 4]| {
+        r[0] < -1.0e-7 || r[1] < -1.0e-7 || r[2] > 1.0 + 1.0e-7 || r[3] > 1.0 + 1.0e-7
+    };
+    !on_face.iter().any(past) && covers(&on_face, [0.0, 0.0, 1.0, 1.0])
+}
+
+/// Whether the lowest pixel of the upright `face` is all there, which hides the edge of a table
+/// cloth against it (`AllShapes.TABLE_CLOTH_OCCLUSION`).
+pub fn covers_cloth(boxes: &[Aabb], face: Dir) -> bool {
+    let on_face = on_face(boxes, face);
+    let low = 1.0 / 16.0;
+    match face.axis() {
+        Axis::X => covers(&on_face, [0.0, 0.0, low, 1.0]),
+        Axis::Z => covers(&on_face, [0.0, 0.0, 1.0, low]),
+        Axis::Y => false,
+    }
+}
+
+/// How much of a face has to be there (`SupportType`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Support {
+    Full,
+    Center,
+    Rigid,
+}
+
+/// `SupportType.isSupporting` for a block whose support shape is `boxes`.
+pub fn supports(boxes: &[Aabb], face: Dir, support: Support) -> bool {
+    let upright = face.axis() != Axis::Y;
+    match support {
+        Support::Full => face_full(boxes, face),
+        // `CENTER_SUPPORT_SHAPE`, two wide and ten high whatever the face.
+        Support::Center => {
+            let (lo, hi) = (7.0 / 16.0, 9.0 / 16.0);
+            let high = |middle: [f64; 4], up: usize| {
+                let mut area = middle;
+                if upright {
+                    (area[up], area[up + 2]) = (0.0, 10.0 / 16.0);
+                }
+                area
+            };
+            // The y axis comes first on the x faces and second on the z faces.
+            let up = usize::from(face.axis() == Axis::Z);
+            covers(&on_face(boxes, face), high([lo, lo, hi, hi], up))
+        }
+        // `RIGID_SUPPORT_SHAPE`: all but a hole from the bottom to the top, which only shows on
+        // those two faces.
+        Support::Rigid if upright => covers(&on_face(boxes, face), [0.0, 0.0, 1.0, 1.0]),
+        Support::Rigid => {
+            let (lo, hi) = (2.0 / 16.0, 14.0 / 16.0);
+            let rects = on_face(boxes, face);
+            [
+                [0.0, 0.0, 1.0, lo],
+                [0.0, hi, 1.0, 1.0],
+                [0.0, lo, lo, hi],
+                [hi, lo, 1.0, hi],
+            ]
+            .into_iter()
+            .all(|edge| covers(&rects, edge))
+        }
+    }
+}
+
+/// A block's collision shape as `getCollisionShape` gives it when asked without an entity:
+/// `boxes`, the declared one, but for fluid tanks (`CAMPFIRE_SMOKE_CLIP`) and blaze burners
+/// (`HEATER_BLOCK_SPECIAL_COLLISION_SHAPE`).
+pub fn bare_collision(block: Option<Block>, boxes: Vec<Aabb>) -> Vec<Aabb> {
+    match block {
+        Some(Block::FluidTank | Block::CreativeFluidTank) => {
+            vec![px(0.0, 4.0, 0.0, 16.0, 16.0, 16.0)]
+        }
+        Some(Block::BlazeBurner | Block::LitBlazeBurner) => {
+            vec![px(0.0, 0.0, 0.0, 16.0, 4.0, 16.0)]
+        }
+        _ => boxes,
+    }
+}
+
+/// `getBlockSupportShape`: the collision shape, but for fluid tanks and girders.
+pub fn support_shape(block: Option<Block>, collision: Vec<Aabb>) -> Vec<Aabb> {
+    let mut boxes = bare_collision(block, collision);
+    match block {
+        Some(Block::FluidTank | Block::CreativeFluidTank) => {
+            boxes = vec![px(0.0, 0.0, 0.0, 16.0, 16.0, 16.0)];
+        }
+        Some(Block::MetalGirder | Block::MetalGirderEncasedShaft) => {
+            boxes.push(px(4.0, 0.0, 4.0, 12.0, 16.0, 12.0));
+        }
+        _ => {}
+    }
+    boxes
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_face_supports_by_what_is_there_of_it() {
+        use Support::{Center, Full, Rigid};
+        let of = |boxes: &[Aabb], face| {
+            [Full, Center, Rigid].map(|support| supports(boxes, face, support))
+        };
+        let cube = [px(0.0, 0.0, 0.0, 16.0, 16.0, 16.0)];
+        for face in Dir::ALL {
+            assert_eq!(of(&cube, face), [true; 3], "{face:?}");
+            assert_eq!(of(&[], face), [false; 3], "{face:?}");
+        }
+        // A fence's post holds what hangs or stands on its middle, and nothing on a side.
+        let post = [px(6.0, 0.0, 6.0, 10.0, 16.0, 10.0)];
+        assert_eq!(of(&post, Dir::Up), [false, true, false]);
+        assert_eq!(of(&post, Dir::North), [false; 3]);
+        // A wall ten pixels high reaches as high as the centre of a side.
+        for (top, holds) in [(10.0, true), (9.0, false)] {
+            let low = [px(0.0, 0.0, 0.0, 16.0, top, 16.0)];
+            for face in [Dir::North, Dir::South, Dir::West, Dir::East] {
+                assert_eq!(of(&low, face), [false, holds, false], "{face:?} {top}");
+            }
+            assert_eq!(of(&low, Dir::Up), [false; 3]);
+            assert_eq!(of(&low, Dir::Down), [true; 3]);
+        }
+        // A hopper's rim, two pixels wide, holds a rail.
+        let rim = [
+            px(0.0, 0.0, 0.0, 16.0, 16.0, 2.0),
+            px(0.0, 0.0, 14.0, 16.0, 16.0, 16.0),
+            px(0.0, 0.0, 0.0, 2.0, 16.0, 16.0),
+            px(14.0, 0.0, 0.0, 16.0, 16.0, 16.0),
+        ];
+        assert_eq!(of(&rim, Dir::Up), [false, false, true]);
+        assert_eq!(of(&rim[1..], Dir::Up), [false; 3]);
+    }
+
+    #[test]
+    fn girders_tanks_and_burners_support_by_shapes_of_their_own() {
+        let beam = vec![px(0.0, 2.0, 4.0, 16.0, 14.0, 12.0)];
+        let girder = support_shape(Some(Block::MetalGirder), beam.clone());
+        assert!(supports(&girder, Dir::Up, Support::Center));
+        assert!(!supports(&beam, Dir::Up, Support::Center));
+        let cube = vec![px(0.0, 0.0, 0.0, 16.0, 16.0, 16.0)];
+        let tank = Some(Block::FluidTank);
+        assert!(face_full(&support_shape(tank, cube.clone()), Dir::North));
+        assert!(!face_full(&bare_collision(tank, cube.clone()), Dir::North));
+        let burner = bare_collision(Some(Block::BlazeBurner), cube);
+        assert!(face_full(&burner, Dir::Down) && !face_full(&burner, Dir::Up));
+    }
+
+    #[test]
+    fn a_slab_hides_a_cloth_s_edge_only_in_the_lower_half() {
+        let slab = |y: f64| [px(0.0, y, 0.0, 16.0, y + 8.0, 16.0)];
+        for face in [Dir::North, Dir::South, Dir::West, Dir::East] {
+            assert!(covers_cloth(&slab(0.0), face), "{face:?}");
+            assert!(!covers_cloth(&slab(8.0), face), "{face:?}");
+        }
+    }
 
     fn info_of(props: &[(&str, &str)]) -> StateInfo {
         StateInfo::read(props.iter().copied())

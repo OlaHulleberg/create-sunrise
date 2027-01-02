@@ -10,8 +10,8 @@ use super::add;
 use super::girders;
 use crate::glue::states;
 use crate::platform::{
-    BlockShapeKind, BlockState, ClientHost, Compound, LevelRef, ModelRef, SectionGeometry,
-    SectionGeometryContext, Tag,
+    BlockState, ClientHost, Compound, LevelRef, ModelRef, SectionGeometry, SectionGeometryContext,
+    Tag,
 };
 use create_engine::decor;
 use create_engine::kinetics::Dir;
@@ -109,7 +109,7 @@ pub(super) fn client_tick(host: &mut dyn ClientHost) {
                 .as_ref()
                 .and_then(|c| crate::glue::kinetics::synced(c, super::BRACKET));
             let bracket = told.and_then(bracket_facing) == Some(d);
-            girders::side_in(host_, level, pos, d, BlockShapeKind::Outline, bracket)
+            girders::side_in(host_, level, pos, d, bracket)
         });
         let _ = host.set_block_extra_models(pos, &models.on(&sides));
     }

@@ -26,8 +26,7 @@ use crate::glue::overlay::{self, Lit};
 use crate::glue::owned::OwnedInventory as _;
 use crate::platform::{
     BlockEntityPart, BlockEntityUpdateTagEvent, BlockPart, ClientHost, Compound, Hand, Host,
-    InteractionResult, ItemDisplayContext, ItemStack, PlayerRef, SoundSource, SupportType, Tag,
-    Text,
+    InteractionResult, ItemDisplayContext, ItemStack, PlayerRef, SoundSource, Tag, Text,
 };
 use create_engine::Block;
 use create_engine::contraption::Transform;
@@ -602,12 +601,7 @@ fn occluded(lv: &ServerLevel<'_>, pos: [i32; 3], facing: Dir) -> bool {
         return true;
     }
     let below = [rel[0], rel[1] - 1, rel[2]];
-    lv.level.block_face_sturdy(
-        &*lv.host,
-        below,
-        super::super::decor::face_of(facing.opposite()),
-        SupportType::Full,
-    ) == Some(true)
+    super::super::faces::outline_full(lv.level, &*lv.host, below, facing.opposite())
 }
 
 /// What lay on the cloths that are gone drops.

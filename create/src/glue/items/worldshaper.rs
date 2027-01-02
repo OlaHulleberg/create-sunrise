@@ -22,8 +22,8 @@ use crate::glue::pipelines::Textured;
 use crate::platform::{
     BlockFace, BlockState, ClientHost, ClipBlock, ClipFluid, ClipOutcome, CollisionContext,
     Compound, Hand, Host, HostBlockStates, HostSide, InteractionResult, ItemPart, ItemStack,
-    LevelRef, PlayerRef, ServerHost, SoundSource, SubmitCustomGeometryEvent, SupportType, Tag,
-    Text, UseItemEvent, UseOnEvent,
+    LevelRef, PlayerRef, ServerHost, SoundSource, SubmitCustomGeometryEvent, Tag, Text,
+    UseItemEvent, UseOnEvent,
 };
 use create_engine::kinetics::Dir;
 use create_engine::outline::{Cluster, cluster};
@@ -585,17 +585,8 @@ impl ws::Ground for Ground<'_> {
         if is_air(self.host, state) {
             return false;
         }
-        let face = match side {
-            Dir::Down => BlockFace::Down,
-            Dir::Up => BlockFace::Up,
-            Dir::North => BlockFace::North,
-            Dir::South => BlockFace::South,
-            Dir::West => BlockFace::West,
-            Dir::East => BlockFace::East,
-        };
         self.level
-            .and_then(|l| l.block_face_sturdy(self.host, pos, face, SupportType::Full))
-            .unwrap_or(false)
+            .is_some_and(|l| crate::glue::faces::solid_side(l, self.host, pos, side))
     }
 }
 

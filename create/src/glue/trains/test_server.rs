@@ -3404,6 +3404,32 @@ impl LevelHost for LevelView<'_> {
     fn has_neighbor_signal(&self, pos: [i32; 3]) -> Option<bool> {
         Some(self.0.signals.contains(&pos))
     }
+
+    fn block_face_sturdy(
+        &self,
+        pos: [i32; 3],
+        face: crate::platform::BlockFace,
+        support: crate::platform::SupportType,
+    ) -> Option<bool> {
+        let level = self.0.fake.level.level();
+        self.0.level_block_face_sturdy(level, pos, face, support)
+    }
+
+    fn collision_shape(&self, pos: [i32; 3]) -> Option<crate::platform::VoxelShape> {
+        let level = self.0.fake.level.level();
+        let mut boxes = Vec::new();
+        let _ = self.0.level_visit_block_shape(
+            level,
+            self.block_state(pos)?,
+            pos,
+            BlockShapeKind::Collision,
+            &mut |b| {
+                boxes.push(b);
+                ControlFlow::Continue(())
+            },
+        )?;
+        crate::platform::VoxelShape::try_from_boxes(&boxes).ok()
+    }
 }
 
 impl ItemsHost for TestServer {
