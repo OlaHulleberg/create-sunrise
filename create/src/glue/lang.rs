@@ -122,10 +122,17 @@ pub(crate) fn install(host: &dyn ClientHost) {
     if SET.swap(true, Ordering::Relaxed) {
         return;
     }
+    for (lang, texts) in texts() {
+        let _ = host.set_translations(lang, texts);
+    }
+}
+
+/// The port's texts by language, each language once: setting one again takes its earlier texts away.
+fn texts() -> Vec<(&'static str, Vec<(String, String)>)> {
     let catnip = CATNIP
         .iter()
         .map(|(key, text)| ((*key).to_owned(), (*text).to_owned()));
-    let mut texts = vec![
+    let own = vec![
             (
                 SETTINGS_NOT_SAVED.to_owned(),
                 "The settings can't be saved: %s".to_owned(),
@@ -188,9 +195,12 @@ pub(crate) fn install(host: &dyn ClientHost) {
                 "The game can't save the train. Is the disk full? The log says more".to_owned(),
             ),
     ];
-    texts.extend(catnip);
-    let _ = host.set_translations("en_us", texts);
-    super::ponder::texts(host);
+    let mut all = super::ponder::texts();
+    let english = all.iter_mut().find(|(lang, _)| *lang == "en_us");
+    if let Some((_, texts)) = english {
+        texts.extend(own.into_iter().chain(catnip));
+    }
+    all
 }
 
 pub(crate) fn needs_flight() -> Text {
@@ -231,6 +241,23 @@ pub(crate) fn translated_with(host: &dyn ClientHost, key: &str, args: &[&str]) -
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_language_s_texts_are_set_once() {
+        let all = super::texts();
+        let mut langs: Vec<_> = all.iter().map(|(lang, _)| *lang).collect();
+        langs.sort_unstable();
+        langs.dedup();
+        assert_eq!(langs.len(), all.len());
+        let (_, english) = all.iter().find(|(lang, _)| *lang == "en_us").unwrap();
+        for key in [
+            super::NEEDS_FLIGHT,
+            "catnip.ui.go_back_button",
+            "ponder.ui.subject",
+        ] {
+            assert!(english.iter().any(|(k, _)| k == key), "{key}");
+        }
+    }
+
     #[test]
     fn the_port_keys_are_namespaced() {
         for key in [

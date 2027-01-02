@@ -997,9 +997,10 @@ fn mouse(host: &dyn ClientHost, at: [f32; 2], pressed: bool, shift: bool) {
             .hovered([at[0] - (left + 35.0), at[1] - (top + 41.0)], &adv);
         let toggled = open.editor.click_entry(hovered, &adv);
         let on_check = hovered.is_some_and(|(_, check)| check);
+        let random = (crate::glue::trains::gui::millis() % 100) as f32 / 100.0;
         match toggled {
-            Some(true) => ui_sound(host, "create:clipboard_check", 0.25, 0.975),
-            Some(false) => ui_sound(host, "create:clipboard_erase", 0.25, 1.0),
+            Some(true) => ui_sound(host, "create:clipboard_check", 0.25, 0.95 + random * 0.05),
+            Some(false) => ui_sound(host, "create:clipboard_erase", 0.25, 0.9 + random * 0.2),
             None => {}
         }
         if !on_check && open.editor.editing.is_some() {
