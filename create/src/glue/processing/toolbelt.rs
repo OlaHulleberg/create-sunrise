@@ -32,6 +32,7 @@ use super::super::packages::body::with_count;
 use super::super::server::ServerLevel;
 use crate::glue::clients::PerClient;
 use crate::glue::config;
+use crate::glue::items::filters as item_filters;
 use crate::glue::logistics::items::{max_stack, max_stack_or};
 use crate::glue::logistics::names;
 use crate::glue::names::Named as _;
@@ -1426,8 +1427,14 @@ fn with_contents(stack: &mut ItemStack, contents: &Compound) {
     let _ = stack.apply_components(&patch);
 }
 
-/// `ToolboxBlock.setPlacedBy`: a toolbox placed from an item with contents takes them.
+/// `ToolboxBlock.setPlacedBy`: a toolbox placed from an item with contents takes them, and the item's own name.
 pub(super) fn placed(lv: &mut ServerLevel<'_>, pos: [i32; 3], stack: &ItemStack) {
+    let name = item_filters::component(&*lv.host, stack, "minecraft:custom_name");
+    if let Some(name) = item_filters::plain_name(name)
+        && let Some(entity) = lv.host.block_entity(lv.level, pos)
+    {
+        let _ = entity.set_name(&mut *lv.host, Some(&name));
+    }
     let Some(Tag::Compound(custom)) = stack
         .components()
         .and_then(|c| c.as_nbt().get(&"minecraft:custom_data".into()))

@@ -34,6 +34,9 @@ Double clicks: two clicks 10 to 150 ms apart on a mod's screen never came with `
 
 Each new test was seen to fail with its piece of the code taken out. Read only: value settings, radial wrench, and the linked controller's buttons and slots. A build with #1683 merged showed the settings' screens with names like `catnip.ui.go_back_button`; the branch gives them their texts again, seen in game. Not tried: a Mac's shortcuts, input methods, Create for Java beside it.
 
+An older link's label of 33 to 64 letters and a gauge's address of 26 to 50 stay as they were when the screen is opened and closed, and are cut once changed. A schematic's position takes
+`-123456` whole. A toolbox placed from a renamed item has its name on its screen, after a reload too. Each played in single player and on a server; the gauge's and the toolbox's have no test.
+
 ## A part's saved network size (branch `fix/gauge-size`, #1682), in game on Dev `814d486`
 
 A gauge's saved `Network.Size` can be smaller than its network. That is Create's own rule, so only a test was added. A part that joins is told the size

@@ -403,17 +403,24 @@ fn choice_in(offered: &Offered) -> Option<Choice<'_>> {
 }
 
 /// `ModularGuiLine.saveValues`: the settings `from` that the source has inputs for, written over
-/// `into`'s; the others stay as they are there.
+/// `into`'s; the others stay as they are there. So does a longer text of an older link until it is changed.
 pub(super) fn save_values(offered: &Offered, from: &Config, into: &mut Config) {
-    let cut = |text: &String| crate::glue::text_box::cut(text, TEXT_MAX);
+    let left = |was: Option<&String>, now: &String| {
+        crate::glue::text_box::left(was.map_or("", String::as_str), now, TEXT_MAX)
+    };
     match offered.source {
         Source::StationSummary => {
-            into.filter = from.filter.as_ref().map(cut);
+            into.filter = from.filter.as_ref().map(|f| left(into.filter.as_ref(), f));
             into.name_column = from.name_column;
             into.platform_column = from.platform_column;
         }
-        Source::Scoreboard => into.objective = from.objective.as_ref().map(cut),
-        _ if offered.labels => into.label = cut(&from.label),
+        Source::Scoreboard => {
+            into.objective = from
+                .objective
+                .as_ref()
+                .map(|o| left(into.objective.as_ref(), o));
+        }
+        _ if offered.labels => into.label = left(Some(&into.label), &from.label),
         _ => {}
     }
     if let Some(choice) = choice_in(offered) {
@@ -1248,6 +1255,25 @@ mod tests {
         assert_eq!(filter.as_deref(), Some(&long[..32]));
         let objective = saved(Source::Scoreboard, false).objective;
         assert_eq!(objective.as_deref(), Some(&long[..32]));
+    }
+
+    /// The screen shows and sends 32 letters of an older link's longer label.
+    #[test]
+    fn a_longer_label_stays_until_it_is_changed() {
+        let saved = |sent: &str| {
+            let mut into = Config {
+                label: "x".repeat(40),
+                ..Config::default()
+            };
+            let sent = Config {
+                label: sent.into(),
+                ..Config::default()
+            };
+            save_values(&own(Source::KineticSpeed, true), &sent, &mut into);
+            into.label
+        };
+        assert_eq!(saved(&"x".repeat(32)), "x".repeat(40));
+        assert_eq!(saved("short"), "short");
     }
 
     #[test]

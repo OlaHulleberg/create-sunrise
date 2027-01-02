@@ -77,7 +77,7 @@ pub(super) fn interaction_key(
     };
     OPEN.with_borrow_mut(|o| {
         *o = Some(Edit {
-            fields: anchor.map(|v| TextBox::filtered(6, &v.to_string(), coordinate)),
+            fields: anchor.map(field),
             rotation: rotation as usize,
             mirror: mirror as usize,
         })
@@ -86,6 +86,13 @@ pub(super) fn interaction_key(
         OPEN.with_borrow_mut(|o| *o = None);
     }
     Flow::Cancel
+}
+
+/// Room for the world's whole width. Create's 6 letters move a schematic further out when its screen closes.
+const FIELD_MAX: usize = 9;
+
+fn field(at: i32) -> TextBox {
+    TextBox::filtered(FIELD_MAX, &at.to_string(), coordinate)
 }
 
 /// The fields' `setFilter`: a whole number or a lone minus.
@@ -393,4 +400,16 @@ pub(super) fn screen_closing(host: &dyn ClientHost, screen: &ScreenView<'_>) {
     }
     confirm();
     LATER.with_borrow_mut(|l| l.1 = false);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_schematic_far_out_keeps_its_place() {
+        for at in [-123_456, 1_234_567, -30_000_000] {
+            assert_eq!(field(at).value(), at.to_string());
+        }
+    }
 }

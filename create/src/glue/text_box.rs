@@ -21,6 +21,17 @@ pub(crate) fn cut(text: &str, max: usize) -> String {
     utf16_prefix(text, max)
 }
 
+/// What a box leaves of the text `was`: a box that still shows its beginning changed nothing, so an older,
+/// longer text stays whole.
+pub(crate) fn left(was: &str, now: &str, max: usize) -> String {
+    let now = cut(now, max);
+    if now == cut(was, max) {
+        was.to_owned()
+    } else {
+        now
+    }
+}
+
 /// `EditBox.setFilter` of a box for whole numbers.
 pub(crate) fn whole_number(text: &str) -> bool {
     text.is_empty() || text.parse::<i32>().is_ok()
@@ -645,6 +656,16 @@ pub(crate) mod tests {
 
     fn key(c: &Client, b: &mut TextBox, name: &str, modifiers: u32) -> bool {
         b.key(c, &format!("key.keyboard.{name}"), modifiers)
+    }
+
+    /// A look at an older, longer text leaves it; a change is held to the box's letters.
+    #[test]
+    fn a_longer_text_stays_until_it_is_changed() {
+        assert_eq!(left("Home Depot", "Home", 4), "Home Depot");
+        assert_eq!(left("Home Depot", "Homes", 4), "Home Depot");
+        assert_eq!(left("Home Depot", "Hom", 4), "Hom");
+        assert_eq!(left("Home Depot", "Shop 12", 4), "Shop");
+        assert_eq!(left("", "Home Depot", 4), "Home");
     }
 
     #[test]

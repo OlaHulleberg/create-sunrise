@@ -1217,7 +1217,11 @@ pub(super) fn configure(lv: &mut ServerLevel<'_>, player: PlayerRef, pp: PanelPo
                 });
             }
         }
-        g.recipe_address = c.address.chars().take(50).collect();
+        g.recipe_address = crate::glue::text_box::left(
+            &g.recipe_address,
+            &c.address,
+            super::address_box::ADDRESS_MAX,
+        );
         g.recipe_output = c.output.clamp(1, 64);
         g.promise_clearing = c.clearing.clamp(-1, 31);
         if g.craft != c.craft {
