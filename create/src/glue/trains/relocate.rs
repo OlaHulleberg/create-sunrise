@@ -1,95 +1,207 @@
 //! Moving a train with the wrench (`TrainRelocator`): a wrench's click on a standing carriage
-//! picks its train, the next click on a track within 24 blocks of where it was picked puts the
-//! train there, facing the way the player looks; sneaking or letting go of the wrench gives
-//! up. Create picks and previews on the client; here the server keeps the pick, the action bar
-//! says what a click does, and while a picking player looks at track the server sends them where
-//! the wheels would go (`preview`, `TrainRelocator.relocateClient(.., simulate)`), which their
-//! client draws as Create's green line, its last piece red where the train won't fit.
+//! picks its train, the next click on a track or a curve within 24 blocks of where it was picked
+//! puts the train there, facing the way the player looks; a click while sneaking or from too far,
+//! also in the air, or letting go of the wrench gives up. Create picks and previews on the client;
+//! here the server keeps the pick, the action bar says what a click does, and while a picking
+//! player looks at track the server sends them where the wheels would go (`preview`,
+//! `TrainRelocator.relocateClient(.., simulate)`), which their client draws as Create's green line,
+//! its last piece red where the train won't fit.
+//!
+//! The client says what its crosshair is on (`H`) and, with a train picked, what a use click met
+//! (`U`). Both sides leave bytes they don't know of at a message's end, and kinds they don't know,
+//! aside, so that one may say more without the other.
 
 use super::super::server::ServerLevel;
 use super::super::subsystem;
 use super::super::world::with_world;
 use super::railway::{railway_ready, send_trains};
 use crate::glue::clients::PerClient;
+use crate::platform::wire::{Reader, Writer};
 use crate::platform::{PlayerRef, ServerHost, Text};
-use create_engine::network::Place;
-use std::cell::RefCell;
+use create_engine::network::{Bezier, Location, Target};
+use std::cell::{Cell, RefCell};
 
-/// A player's pick: the train, and where the carriage was clicked.
+/// A player's pick: the train, where the carriage was clicked, and where the train stood then.
 #[derive(Clone, Copy)]
 struct Pick {
     train: u32,
     origin: [f64; 3],
+    stood: [f64; 3],
 }
 
-/// A track block looked at, and the way (the signs of x and z from the eye to it).
-type Looked = ([i32; 3], [i32; 2]);
+/// What a player looks at: no track, track no train can start on, or where one would.
+type Looked = Option<Option<Location>>;
 
 thread_local! {
     static PICKS: PerClient<Pick> = PerClient::default();
-    /// What each picking player was last sent: the track looked at (and the way), or none.
+    /// What each picking player was last sent the preview of; none while too far.
     static SENT: PerClient<Option<Looked>> = PerClient::default();
-    /// The track block each player's crosshair is on, as their client says (`H`).
-    static HOVERS: PerClient<[i32; 3]> = PerClient::default();
+    /// The track each player's crosshair is on, as their client says (`H`).
+    static HOVERS: PerClient<Target> = PerClient::default();
     /// What each picking player's action bar last said, and the ticks until it is said again.
     static SAID: PerClient<(Line, u8)> = PerClient::default();
-    /// The client's: the track block it last told of.
-    static TOLD: std::cell::Cell<Option<[i32; 3]>> = const { std::cell::Cell::new(None) };
+    /// The client's: the track it last told of.
+    static TOLD: Cell<Option<Target>> = const { Cell::new(None) };
+    /// The client's: whether its player has a train picked.
+    static PICKED: Cell<bool> = const { Cell::new(false) };
     /// The client's preview: the wheels' places, the rear one first, and whether the train fits.
     static PREVIEW: RefCell<Option<(Vec<[f64; 3]>, bool)>> = const { RefCell::new(None) };
 }
 
-/// The preview's channel, server to client: none (empty), or whether it fits and the points.
+/// The channel both ways. The preview, server to client: nothing (no train picked), [`NOWHERE`], or
+/// whether the train fits (1 or 0) and the points.
 pub const CHANNEL: &str = "create:train_relocation";
 
+/// A train is picked and nothing is to be drawn.
+const NOWHERE: u8 = 2;
+
 pub fn client_reset() {
-    PREVIEW.with_borrow_mut(|p| *p = None);
+    PREVIEW.set(None);
     TOLD.set(None);
+    PICKED.set(false);
 }
 
-/// A client tick: with a wrench in hand, the track block under the crosshair is told to the
-/// server when it changes (`relocateClient` reads `mc.hitResult`; the server keeps the pick).
+/// A track as the client says it: its block, and for a curve the other end, the segment and
+/// whether the look runs against it.
+fn put_track(w: &mut Writer, t: &Target) {
+    w.put(&t.track);
+    if let Some(b) = t.bezier {
+        w.put(&b.key);
+        w.put(&b.segment);
+        w.put(&t.front);
+    }
+}
+
+fn take_track(r: &mut Reader<'_>) -> Option<Target> {
+    let track = r.take().ok()?;
+    let mut target = Target {
+        track,
+        front: false,
+        bezier: None,
+    };
+    if !r.rest().is_empty() {
+        target.bezier = Some(Bezier {
+            key: r.take().ok()?,
+            segment: r.take().ok()?,
+        });
+        target.front = r.take().ok()?;
+    }
+    Some(target)
+}
+
+/// A client tick: with a wrench in hand, the track under the crosshair, a curve's before a block,
+/// is told to the server when it changes (`relocateClient` reads `TrackBlockOutline.result` and
+/// `mc.hitResult`; the server keeps the pick).
 pub fn client_tick(host: &mut dyn crate::platform::ClientHost) {
     let wrench = host
         .local_player()
         .and_then(|p| crate::glue::items::held(&*host, p, crate::platform::Hand::Main))
         .is_some_and(|s| crate::glue::items::is_wrench_stack(&*host, Some(&s)));
-    let track = match host.crosshair_target() {
-        Some(crate::platform::CrosshairTarget::Block { pos, state, .. }) if wrench => {
-            let is_track = super::super::client_state(&*host, state)
-                .is_some_and(|(b, _)| b == create_engine::Block::Track);
-            is_track.then_some([pos.x, pos.y, pos.z])
-        }
-        _ => None,
-    };
+    let track = wrench
+        .then(|| super::curve_pick::curve_looked_at(&*host).or_else(|| block_looked_at(&*host)))
+        .flatten();
     if TOLD.get() == track {
         return;
     }
     TOLD.set(track);
-    let mut m = vec![b'H'];
-    if let Some(p) = track {
-        for v in p {
-            m.extend(v.to_le_bytes());
-        }
+    let mut w = Writer::new();
+    w.put(&b'H');
+    if let Some(t) = track {
+        put_track(&mut w, &t);
     }
-    crate::glue::net::send_to_server(host, CHANNEL, &m);
+    crate::glue::net::send_to_server(host, CHANNEL, &w.into_bytes());
 }
 
-/// A client's word: the track block its crosshair is on (`H`), or none.
-pub fn client_message(player: PlayerRef, data: &[u8]) {
-    let Some((b'H', rest)) = data.split_first().map(|(k, r)| (*k, r)) else {
+fn block_looked_at(host: &dyn crate::platform::ClientHost) -> Option<Target> {
+    let Some(crate::platform::CrosshairTarget::Block { pos, state, .. }) = host.crosshair_target()
+    else {
+        return None;
+    };
+    let (block, _) = super::super::client_state(host, state)?;
+    (block == create_engine::Block::Track).then_some(Target {
+        track: [pos.x, pos.y, pos.z],
+        front: false,
+        bezier: None,
+    })
+}
+
+/// `TrainRelocator.onClicked`: with a train picked, each use click is told to the server, and the
+/// curve it met. Whether it is the relocator's: on a curve, and not one that gives up.
+pub(super) fn use_click(
+    host: &mut dyn crate::platform::ClientHost,
+    sneaking: bool,
+    curve: Option<Target>,
+) -> bool {
+    if !PICKED.get() {
+        return false;
+    }
+    let mut w = Writer::new();
+    w.put(&b'U');
+    w.put(&sneaking);
+    if let Some(t) = curve {
+        put_track(&mut w, &t);
+    }
+    crate::glue::net::send_to_server(host, CHANNEL, &w.into_bytes());
+    curve.is_some() && !sneaking
+}
+
+/// A client's word: the track its crosshair is on (`H`), or none; a use click (`U`).
+pub fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data: &[u8]) {
+    let mut r = Reader::new(data);
+    match r.take::<u8>() {
+        Ok(b'H') => HOVERS.with(|h| match take_track(&mut r) {
+            Some(t) => h.set(player, t),
+            None => drop(h.remove(player.uuid())),
+        }),
+        Ok(b'U') => {
+            if let Ok(sneaking) = r.take() {
+                used(host, player, sneaking, take_track(&mut r));
+            }
+        }
+        _ => {}
+    }
+}
+
+/// A use click anywhere, with a train picked: sneaking or too far from the pick it gives up, on a
+/// curve (`on`) the train goes there. One on a track block is the block's ([`track_clicked`]).
+fn used(host: &mut dyn ServerHost, player: PlayerRef, sneaking: bool, on: Option<Target>) {
+    let Some(pick) = PICKS.with(|p| p.get(player)) else {
         return;
     };
-    let ints: Vec<i32> = rest
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|c| i32::from_le_bytes(*c))
-        .collect();
-    HOVERS.with(|h| match ints[..] {
-        [x, y, z] => h.set(player, [x, y, z]),
-        _ => drop(h.remove(player.uuid())),
-    });
+    if player.is_spectator(&*host) != Some(false) {
+        return;
+    }
+    if sneaking || !in_reach(&*host, player, &pick) {
+        give_up(host, player);
+        return;
+    }
+    let Some(target) = on.filter(|t| t.bezier.is_some()) else {
+        return;
+    };
+    // `TrainRelocationPacket.handle`: twice the longest track, from the track's block.
+    let reach = f64::from(crate::glue::config::rules().max_track_placement_length * 2);
+    let Some(dimension) = crate::glue::net::reaches(&*host, player, target.track, reach) else {
+        return;
+    };
+    let Some(mut lv) = ServerLevel::new(host, &dimension) else {
+        return;
+    };
+    if put_down(&mut lv, player, &pick, target)
+        && let Some(living) = lv.host.living(player.entity())
+    {
+        let _ = living.swing(&mut *lv.host, crate::platform::Hand::Main, false);
+    }
+}
+
+fn give_up(host: &mut dyn ServerHost, player: PlayerRef) {
+    PICKS.with(|p| p.remove(player.uuid()));
+    say(
+        host,
+        player,
+        "create.train.relocate.abort",
+        Vec::new(),
+        Some("red"),
+    );
 }
 
 /// What the action bar says while a train is picked (`TrainRelocator.clientTick`).
@@ -106,9 +218,9 @@ enum Line {
 const SAID_EVERY: u8 = 20;
 
 /// `TrainRelocator.clientTick` for each picking player of `lv`: the pick goes when its train is
-/// gone or moves, or the wrench left the hand; else the track they look at (as their client says)
-/// and where the picked train's wheels would go on it, sent when what they look at changes, and
-/// the action bar says whether it fits. A pick given up stops the preview.
+/// gone, moves or was put elsewhere, or the wrench left the hand; else the track they look at (as
+/// their client says) and where the picked train's wheels would go on it, sent when where it would
+/// start changes, and the action bar says whether it fits. A pick given up stops the preview.
 pub fn preview(lv: &mut ServerLevel<'_>) {
     for player in lv.players() {
         let Some(pick) = PICKS.with(|p| p.get(player)) else {
@@ -118,80 +230,98 @@ pub fn preview(lv: &mut ServerLevel<'_>) {
             continue;
         };
         let host = &*lv.host;
-        let entity = player.entity();
-        if entity.is_passenger(host) == Some(true) {
+        if player.entity().is_passenger(host) == Some(true) {
             continue;
         }
-        let Some((moving, name)) = standing(pick.train) else {
+        let Some(now) = standing(pick.train) else {
             PICKS.with(|p| p.remove(player.uuid()));
             continue;
         };
-        let given_up = if moving {
-            Some("create.train.cannot_relocate_moving")
-        } else {
-            (!holds_wrench(host, player)).then_some("create.train.relocate.abort")
-        };
-        if let Some(key) = given_up {
+        // `ce.getPosition(0).subtract(ce.getPosition(1)).lengthSqr() > 1 / 1024d`.
+        let gone: f64 = (0..3).map(|i| (now.at[i] - pick.stood[i]).powi(2)).sum();
+        if now.moving || gone > 1.0 / 1024.0 {
             PICKS.with(|p| p.remove(player.uuid()));
-            say(lv.host, player, key, Vec::new(), Some("red"));
+            say(
+                lv.host,
+                player,
+                "create.train.cannot_relocate_moving",
+                Vec::new(),
+                Some("red"),
+            );
+            continue;
+        }
+        if !holds_wrench(host, player) {
+            give_up(lv.host, player);
             continue;
         }
         if !in_reach(host, player, &pick) {
             // Back in reach, what they look at is told and said anew.
-            if SENT.with(|s| s.remove(player.uuid())).is_some() {
-                crate::glue::net::send_to_player(lv.host, player, CHANNEL, &[]);
+            if SENT.with(|s| s.tell(player, &None)) {
+                crate::glue::net::send_to_player(lv.host, player, CHANNEL, &[NOWHERE]);
             }
-            say_while_picked(lv, player, Some(Line::TooFar), &name);
+            say_while_picked(lv, player, Some(Line::TooFar), &now.name);
             continue;
         }
-        let aimed = HOVERS.with(|h| h.get(player)).and_then(|block| {
-            let eye = entity.eye_position(host)?;
-            // The way `track_clicked` takes: from the eye to the block, flat.
-            let way = [
-                f64::from(block[0]) + 0.5 - eye[0],
-                f64::from(block[2]) + 0.5 - eye[2],
-            ];
-            Some((block, way))
-        });
-        let key = aimed.map(|(b, w)| (b, w.map(|v| v.signum() as i32)));
-        if !SENT.with(|s| s.tell(player, &key)) {
-            say_while_picked(lv, player, None, &name);
+        let looked: Looked = HOVERS
+            .with(|h| h.get(player))
+            .map(|target| start(lv, player, &target));
+        if !SENT.with(|s| s.tell(player, &Some(looked))) {
+            say_while_picked(lv, player, None, &now.name);
             continue;
         }
-        let dim = lv.dim;
-        railway_ready();
-        let shown = aimed.and_then(|(block, way)| {
-            with_world(|w| {
-                w.railway
-                    .relocation(pick.train, Place { dim, pos: block }, [way[0], 0.0, way[1]])
-            })
+        let shown = looked
             .flatten()
-        });
-        let line = match (&aimed, &shown) {
+            .and_then(|at| with_world(|w| w.railway.relocation(pick.train, at)).flatten());
+        let line = match (&looked, &shown) {
             (None, _) => Line::Picked,
             (_, Some((_, true))) => Line::Valid,
             _ => Line::Invalid,
         };
-        say_while_picked(lv, player, Some(line), &name);
-        let mut m = Vec::new();
-        if let Some((points, ok)) = shown {
-            m.push(u8::from(ok));
-            for p in points {
-                for v in p {
-                    m.extend(v.to_le_bytes());
+        say_while_picked(lv, player, Some(line), &now.name);
+        let mut w = Writer::new();
+        match shown {
+            Some((points, ok)) => {
+                w.put(&u8::from(ok));
+                for p in points {
+                    w.put(&p);
                 }
             }
+            None => w.put(&NOWHERE),
         }
-        crate::glue::net::send_to_player(lv.host, player, CHANNEL, &m);
+        crate::glue::net::send_to_player(lv.host, player, CHANNEL, &w.into_bytes());
     }
 }
 
-/// Whether train `train` moves, and its name; none when it is gone. A derailed one stands where
-/// it is, whatever speed its crash left it.
-fn standing(train: u32) -> Option<(bool, String)> {
+/// Where a train put on `target` by `player` starts.
+fn start(lv: &ServerLevel<'_>, player: PlayerRef, target: &Target) -> Option<Location> {
+    let look = player.entity().view_vector(&*lv.host)?;
+    railway_ready();
+    let dim = lv.dim;
     with_world(|w| {
-        let t = w.railway.trains.iter().find(|t| t.id == train)?;
-        Some((t.train.running_speed() != 0.0, t.name.clone()))
+        let r = &w.railway;
+        r.net.relocation_start(&r.tracks, dim, target, look)
+    })
+    .flatten()
+}
+
+/// A train as it stands.
+struct Standing {
+    /// A derailed one stands where it is, whatever speed its crash left it.
+    moving: bool,
+    at: [f64; 3],
+    name: String,
+}
+
+/// Train `train` as it stands; none when it is gone.
+fn standing(train: u32) -> Option<Standing> {
+    with_world(|w| {
+        let r = &w.railway;
+        let t = r.trains.iter().find(|t| t.id == train)?;
+        Some(Standing {
+            moving: t.train.running_speed() != 0.0,
+            at: t.train.points.first()?.at(&r.net.graph),
+            name: t.name.clone(),
+        })
     })
     .flatten()
 }
@@ -234,8 +364,9 @@ fn say_while_picked(lv: &mut ServerLevel<'_>, player: PlayerRef, line: Option<Li
 
 /// The server's preview, for the client.
 pub fn server_message(data: &[u8]) {
-    let Some((&ok, rest)) = data.split_first() else {
-        PREVIEW.with_borrow_mut(|p| *p = None);
+    PICKED.set(!data.is_empty());
+    let Some((&ok @ (0 | 1), rest)) = data.split_first() else {
+        PREVIEW.set(None);
         return;
     };
     let points: Vec<[f64; 3]> = rest
@@ -251,7 +382,7 @@ pub fn server_message(data: &[u8]) {
             [v(0), v(1), v(2)]
         })
         .collect();
-    PREVIEW.with_borrow_mut(|p| *p = Some((points, ok != 0)));
+    PREVIEW.set(Some((points, ok != 0)));
 }
 
 /// `relocateClient`'s lines (`Outliner.showLine`): boxes between each wheel's place and the
@@ -326,10 +457,10 @@ fn say(
 /// `carriageWrenched`: the wrench's click on train `train` at `origin`. A moving train can't be
 /// picked (`train.cannot_relocate_moving`).
 pub fn wrenched(host: &mut dyn ServerHost, player: PlayerRef, train: u32, origin: [f64; 3]) {
-    let Some((moving, name)) = standing(train) else {
+    let Some(now) = standing(train) else {
         return;
     };
-    if moving {
+    if now.moving {
         say(
             host,
             player,
@@ -339,9 +470,19 @@ pub fn wrenched(host: &mut dyn ServerHost, player: PlayerRef, train: u32, origin
         );
         return;
     }
-    PICKS.with(|p| p.set(player, Pick { train, origin }));
+    let stood = now.at;
+    PICKS.with(|p| {
+        p.set(
+            player,
+            Pick {
+                train,
+                origin,
+                stood,
+            },
+        );
+    });
     SAID.with(|s| s.set(player, (Line::Picked, SAID_EVERY)));
-    let name = super::status::train_name(&name);
+    let name = super::status::train_name(&now.name);
     say(host, player, "create.train.relocate", vec![name], None);
 }
 
@@ -350,9 +491,9 @@ pub fn picking(player: PlayerRef) -> bool {
     PICKS.with(|p| p.get(player)).is_some()
 }
 
-/// The wrench's click on track `pos` with a train picked (`onClicked`, `TrainRelocationPacket`):
-/// sneaking or too far from the pick gives up; else the train goes there if it fits.
-/// True when the click was the relocator's.
+/// The wrench's click on the track block `pos` with a train picked (`onClicked`,
+/// `TrainRelocationPacket`): sneaking or too far from the pick gives up; else the train goes there
+/// if it fits. True when the click was the relocator's.
 pub fn track_clicked(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3]) -> bool {
     let Some(pick) = PICKS.with(|p| p.get(player)) else {
         return false;
@@ -362,35 +503,29 @@ pub fn track_clicked(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3])
         || !holds_wrench(&*host, player)
         || !in_reach(&*host, player, &pick)
     {
-        PICKS.with(|p| p.remove(player.uuid()));
-        say(
-            host,
-            player,
-            "create.train.relocate.abort",
-            Vec::new(),
-            Some("red"),
-        );
+        give_up(host, player);
         return true;
     }
-    // The way the player looks at the clicked track (`lookAngle`): from their eye to it.
-    let look = player
-        .entity()
-        .position(&*host)
-        .map_or([0.0, 0.0, 1.0], |p| {
-            [
-                f64::from(pos[0]) + 0.5 - p[0],
-                0.0,
-                f64::from(pos[2]) + 0.5 - p[2],
-            ]
-        });
-    let dim = lv.dim;
-    railway_ready();
+    let target = Target {
+        track: pos,
+        front: false,
+        bezier: None,
+    };
+    put_down(lv, player, &pick, target)
+}
+
+/// `TrainRelocator.relocate` of a player's pick onto `target`. False for a passenger, who can't.
+fn put_down(lv: &mut ServerLevel<'_>, player: PlayerRef, pick: &Pick, target: Target) -> bool {
+    if player.entity().is_passenger(&*lv.host) == Some(true) || !holds_wrench(&*lv.host, player) {
+        return false;
+    }
+    let start = start(lv, player, &target);
     let moved = with_world(|w| {
         let r = &mut w.railway;
         r.trains
             .iter()
             .any(|t| t.id == pick.train)
-            .then(|| r.relocate(pick.train, Place { dim, pos }, look))
+            .then(|| start.is_some_and(|at| r.relocate(pick.train, at)))
     })
     .flatten();
     match moved {
@@ -429,6 +564,212 @@ mod tests {
     use super::*;
     use crate::platform::prelude::*;
 
+    fn block(track: [i32; 3]) -> Target {
+        Target {
+            track,
+            front: false,
+            bezier: None,
+        }
+    }
+
+    /// [`one_car_train`]'s track from x = 0 to 4, a quarter turn from its end to the south and ten
+    /// blocks more; the turn's segment `segment`.
+    ///
+    /// [`one_car_train`]: crate::glue::trains::riding::tests::one_car_train
+    fn with_a_curve(w: &mut create_engine::world::CreateWorld) {
+        use create_engine::network::Place;
+        use create_engine::track::{STOCK_MATERIAL, TrackShape};
+        for z in 8..18 {
+            let pos = [12, 64, z];
+            w.railway.set_track(Place { dim: 0, pos }, TrackShape::Zo);
+        }
+        w.dims[0]
+            .track_curves
+            .add(create_engine::track_curves::Saved {
+                from: [4, 64, 0],
+                to: [12, 64, 8],
+                starts: [[5.0, 64.0, 0.5], [12.5, 64.0, 8.0]],
+                axes: [[1.0, 0.0, 0.0], [0.0, 0.0, -1.0]],
+                normals: [[0.0, 1.0, 0.0]; 2],
+                girder: false,
+                material: STOCK_MATERIAL.to_owned(),
+            });
+        w.ensure_railway();
+    }
+
+    fn on_curve(segment: i32) -> Target {
+        Target {
+            bezier: Some(Bezier {
+                key: [12, 64, 8],
+                segment,
+            }),
+            ..block([4, 64, 0])
+        }
+    }
+
+    fn message(kind: &[u8], on: Option<Target>) -> Vec<u8> {
+        let mut w = Writer::new();
+        w.put_bytes(kind);
+        if let Some(t) = on {
+            put_track(&mut w, &t);
+        }
+        w.into_bytes()
+    }
+
+    /// What one side doesn't know yet at a message's end, or as its kind, is left aside.
+    #[test]
+    fn a_track_is_read_with_or_without_a_curve_and_whatever_follows() {
+        let mut s = TestServer::with_states(&[("minecraft:air", 0)]);
+        s.join(1);
+        crate::joined(&mut s, 1);
+        let player = s.player(1).unwrap();
+        let mut hears = |data: &[u8]| {
+            client_message(&mut s, player, data);
+            HOVERS.with(|h| h.get(player))
+        };
+        let curve = Target {
+            front: true,
+            ..on_curve(7)
+        };
+        let mut told = message(b"H", Some(curve));
+        assert_eq!(hears(&told), Some(curve));
+        told.extend([9; 5]);
+        assert_eq!(hears(&told), Some(curve));
+        assert_eq!(hears(&[b'?', 1, 2]), Some(curve));
+        assert_eq!(hears(&told[..20]), None);
+        assert_eq!(
+            hears(&message(b"H", Some(block([1, 2, 3])))),
+            Some(block([1, 2, 3]))
+        );
+        assert_eq!(hears(b"H"), None);
+
+        server_message(&[NOWHERE]);
+        assert!(PICKED.get() && PREVIEW.with_borrow(Option::is_none));
+        server_message(&message(&[1], None));
+        assert!(PICKED.get() && PREVIEW.with_borrow(Option::is_some));
+        server_message(&[]);
+        assert!(!PICKED.get() && PREVIEW.with_borrow(Option::is_none));
+    }
+
+    /// `TrainRelocator.onClicked`, with a curve under the crosshair or nothing at all, and
+    /// `TrainRelocationPacket.handle`'s checks.
+    #[test]
+    fn a_picked_train_goes_onto_a_curve_and_a_sneaking_click_in_the_air_gives_it_up() {
+        use crate::glue::deployer_clicks::{PLAYER, run};
+        run(
+            "glue::trains::relocate::tests::a_picked_train_goes_onto_a_curve_and_a_sneaking_click_in_the_air_gives_it_up",
+            &[],
+            &["create:wrench"],
+            |s| {
+                let id = with_world(crate::glue::trains::riding::tests::one_car_train).unwrap();
+                with_world(with_a_curve);
+                let wrench = s.stack("create:wrench", 1);
+                s.act(PLAYER, Some(&wrench));
+                s.online = vec![PLAYER];
+                s.standing = vec![(PLAYER, [6.5, 65.0, 2.5])];
+                let player = s.player(PLAYER).unwrap();
+                let origin = [2.5, 65.5, 0.5];
+                let front = || standing(id).unwrap().at;
+                let before = front();
+                let used = |s: &mut TestServer, sneaking: u8, on| {
+                    s.action_bars.clear();
+                    client_message(s, player, &message(&[b'U', sneaking], on));
+                    format!("{:?}", s.action_bars)
+                };
+                let on = Some(on_curve(7));
+
+                assert_eq!(used(s, 1, None), "[]", "nothing picked");
+                wrenched(s, player, id, origin);
+                assert_eq!(used(s, 0, None), "[]", "a click in the air");
+                assert!(picking(player));
+                assert!(used(s, 1, None).contains("relocate.abort"));
+                assert!(!picking(player));
+                assert_eq!(used(s, 0, on), "[]", "given up");
+                assert_eq!(front(), before);
+
+                wrenched(s, player, id, origin);
+                client_message(s, player, &message(b"H", on));
+                preview(&mut s.level());
+                let (_, _, told) = s.sent.iter().rfind(|m| m.1 == CHANNEL).unwrap();
+                assert_eq!((told[0], told.len()), (1, 1 + 2 * 24));
+                let gone = |s: &mut TestServer, far: Target| {
+                    used(s, 0, Some(far));
+                    assert!(picking(player));
+                    assert_eq!(front(), before);
+                };
+                // No such segment, no such curve, and one too far to be seen.
+                gone(s, on_curve(900));
+                gone(s, on_curve(-9));
+                gone(
+                    s,
+                    Target {
+                        track: [12, 64, 8],
+                        ..on_curve(7)
+                    },
+                );
+                gone(
+                    s,
+                    Target {
+                        track: [4, 200, 0],
+                        ..on_curve(7)
+                    },
+                );
+                s.spectators = vec![player.entity()];
+                gone(s, on_curve(7));
+                s.spectators.clear();
+                s.act(PLAYER, None);
+                gone(s, on_curve(7));
+                s.act(PLAYER, Some(&wrench));
+                assert!(used(s, 0, on).contains("relocate.success"));
+                assert!(!picking(player));
+                let now = front();
+                assert!(now[0] > 7.0 && now[2] > 1.0, "{now:?}");
+
+                // Away from the pick, a click anywhere gives it up.
+                wrenched(s, player, id, [60.0, 65.0, 0.0]);
+                assert!(used(s, 0, on).contains("relocate.abort"));
+                assert!(!picking(player));
+            },
+        );
+    }
+
+    /// The train another player put elsewhere has moved (`getPosition(0)` and `(1)` apart).
+    #[test]
+    fn a_pick_goes_when_another_player_puts_the_train_elsewhere() {
+        use crate::glue::deployer_clicks::{PLAYER, run};
+        run(
+            "glue::trains::relocate::tests::a_pick_goes_when_another_player_puts_the_train_elsewhere",
+            &[],
+            &["create:wrench"],
+            |s| {
+                let id = with_world(crate::glue::trains::riding::tests::one_car_train).unwrap();
+                with_world(with_a_curve);
+                let wrench = s.stack("create:wrench", 1);
+                const OTHER: u128 = 0xB0B;
+                s.join(OTHER);
+                let [one, other] = [PLAYER, OTHER].map(|p| {
+                    s.standing.push((p, [6.5, 65.0, 2.5]));
+                    s.act(p, Some(&wrench));
+                    s.player(p).unwrap()
+                });
+                s.online = vec![PLAYER, OTHER];
+                let origin = [2.5, 65.5, 0.5];
+                wrenched(s, one, id, origin);
+                wrenched(s, other, id, origin);
+                preview(&mut s.level());
+                assert!(picking(one) && picking(other));
+                client_message(s, one, &message(&[b'U', 0], Some(on_curve(7))));
+                s.action_bars.clear();
+                preview(&mut s.level());
+                assert!(!picking(one) && !picking(other));
+                let said = format!("{:?}", s.action_bars);
+                assert!(said.contains("cannot_relocate_moving"), "{said}");
+                assert_eq!(s.action_bars.len(), 1);
+                assert_eq!(s.action_bars[0].0, OTHER);
+            },
+        );
+    }
+
     #[test]
     fn a_client_that_started_over_looks_at_no_track_yet() {
         let mut s = TestServer::with_states(&[("minecraft:air", 0)]);
@@ -438,8 +779,8 @@ mod tests {
         let message: Vec<u8> = std::iter::once(b'H')
             .chain([1i32, 2, 3].into_iter().flat_map(i32::to_le_bytes))
             .collect();
-        client_message(player, &message);
-        assert_eq!(HOVERS.with(|h| h.get(player)), Some([1, 2, 3]));
+        client_message(&mut s, player, &message);
+        assert_eq!(HOVERS.with(|h| h.get(player)), Some(block([1, 2, 3])));
         crate::joined(&mut s, 1);
         assert_eq!(HOVERS.with(|h| h.get(player)), None);
     }

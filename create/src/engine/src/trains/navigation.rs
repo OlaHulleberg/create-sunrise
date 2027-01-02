@@ -96,32 +96,33 @@ fn slows(g: &Graph, e: usize) -> bool {
     true
 }
 
-/// `TravellingPoint.follow(other)`: at a junction, the way toward the edge the point ahead is
-/// on (searching up to 20 edges down each way), else the first.
+/// `TravellingPoint.follow(other)`: at a junction, the way toward the edge the point ahead is on,
+/// else the first. Every way is searched an edge at a time in turn, 20 edges each, so the shortest
+/// wins over one that comes back round.
 pub(super) fn follow(g: &Graph, target: usize, candidates: &[usize]) -> usize {
     if let Some(i) = candidates.iter().position(|&c| c == target) {
         return i;
     }
-    for (i, &c) in candidates.iter().enumerate() {
-        let mut seen = vec![c];
-        let mut frontier = vec![c];
-        for _ in 0..20 {
-            let mut next = Vec::new();
-            for &e in &frontier {
-                for n in g.onward_iter(e) {
-                    if n == target {
-                        return i;
-                    }
-                    if !seen.contains(&n) {
-                        seen.push(n);
-                        next.push(n);
-                    }
+    let (node, secondary) = (g.edges[target].from, g.edges[target].to);
+    let to = |e: usize| g.edges[e].to;
+    if let Some(i) = (candidates.iter()).position(|&c| to(c) == node || to(c) == secondary) {
+        return i;
+    }
+    // Each way's edges seen, in order, and how many of them were gone on from.
+    let mut ways: Vec<(Vec<usize>, usize)> = candidates.iter().map(|&c| (vec![c], 0)).collect();
+    for _ in 0..20 {
+        for (i, (seen, done)) in ways.iter_mut().enumerate() {
+            let Some(&e) = seen.get(*done) else { continue };
+            *done += 1;
+            for n in g.onward_iter(e) {
+                if seen.contains(&n) {
+                    continue;
                 }
+                if to(n) == node {
+                    return i;
+                }
+                seen.push(n);
             }
-            if next.is_empty() {
-                break;
-            }
-            frontier = next;
         }
     }
     0
@@ -1081,6 +1082,48 @@ mod tests {
         r.trains[standing].train.crash();
         // A crashed train has no graph and so no current station: not the station's present train.
         assert_eq!(r.nearest_approachable(other, true), Some(target));
+    }
+
+    #[test]
+    fn a_carriage_follows_the_short_way_and_not_one_that_comes_back_round() {
+        use crate::bezier::Curve;
+        let up = [0.0, 1.0, 0.0];
+        let mut g = Graph::default();
+        let a = g.node(0, [0.0, 0.0, 0.0]);
+        let b = g.node(0, [10.0, 0.0, 0.0]);
+        g.connect(a, b, None);
+        // A ring back to `a`, leaving `b` first.
+        let corners = [
+            ([10.0, 0.0], [18.0, 8.0], [1.0, 0.0], [0.0, -1.0]),
+            ([18.0, 12.0], [10.0, 20.0], [0.0, 1.0], [1.0, 0.0]),
+            ([0.0, 20.0], [-8.0, 12.0], [-1.0, 0.0], [0.0, 1.0]),
+            ([-8.0, 8.0], [0.0, 0.0], [0.0, -1.0], [-1.0, 0.0]),
+        ];
+        let flat = |[x, z]: [f64; 2]| [x, 0.0, z];
+        let mut last = b;
+        for (i, (from, to, out, back)) in corners.into_iter().enumerate() {
+            let start = if i == 0 { b } else { g.node(0, flat(from)) };
+            if i > 0 {
+                g.connect(last, start, None);
+            }
+            last = if i == 3 { a } else { g.node(0, flat(to)) };
+            let turn = Curve::new([flat(from), flat(to)], [flat(out), flat(back)], [up, up]);
+            g.connect(start, last, Some(turn));
+        }
+        let mut ahead = b;
+        for x in [11.0, 12.0, 30.0] {
+            let next = g.node(0, [x, 0.0, 0.0]);
+            g.connect(ahead, next, None);
+            ahead = next;
+        }
+        let onward = g.onward(0);
+        let straight = onward.iter().position(|&e| g.edges[e].turn.is_none());
+        assert_eq!((onward.len(), straight), (2, Some(1)));
+        // The carriage ahead is on the last edge, two past the junction.
+        let target = g.edges.len() - 2;
+        assert_eq!(follow(&g, target, &onward), 1);
+        let round = [onward[1], onward[0]];
+        assert_eq!(follow(&g, target, &round), 0);
     }
 
     #[test]
