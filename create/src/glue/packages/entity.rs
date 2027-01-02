@@ -338,24 +338,8 @@ fn play(
 /// `AllSoundEvents.PACKAGE_POP.playOnServer` at the block `pos`.
 fn pop_sound(host: &mut dyn ServerHost, level: crate::platform::LevelRef, pos: [i32; 3]) {
     let at = pos.map(|v| f64::from(v) + 0.5);
-    play(
-        host,
-        level,
-        at,
-        "minecraft:block.chiseled_bookshelf.break",
-        SoundSource::Blocks,
-        0.75,
-        1.0,
-    );
-    play(
-        host,
-        level,
-        at,
-        "minecraft:block.wool.break",
-        SoundSource::Blocks,
-        0.25,
-        1.15,
-    );
+    let entry = &create_engine::sound::PACKAGE_POP;
+    crate::glue::processing::play_entry(host, level, at, SoundSource::Blocks, entry, 1.0, 1.0);
 }
 
 fn block_pos(at: [f64; 3]) -> [i32; 3] {

@@ -3,7 +3,8 @@
 
 use serde_json::{Value, json};
 
-/// `AllArmorMaterials.COPPER`'s equip sound (`COPPER_ARMOR_EQUIP` plays `ARMOR_EQUIP_GOLD`).
+/// `AllArmorMaterials.COPPER`'s equip sound (`COPPER_ARMOR_EQUIP` plays `ARMOR_EQUIP_GOLD`). The
+/// game plays its plain one for an event that isn't registered, even named in full.
 const COPPER_EQUIP: &str = "minecraft:item.armor.equip_gold";
 
 /// The armour's attribute modifiers, in the form of the game's own armour items'
@@ -214,6 +215,19 @@ mod tests {
         assert_eq!(netherite["minecraft:attribute_modifiers"][1]["amount"], 3.0);
         assert!(netherite.get("minecraft:damage_resistant").is_some());
         assert!(backtank_item("shaft").is_none());
+    }
+
+    #[test]
+    fn copper_gear_is_put_on_with_a_sound_the_game_has() {
+        let gear = ["copper_diving_helmet", "copper_diving_boots"].map(|n| item(n).unwrap());
+        for c in gear
+            .iter()
+            .map(|g| &g["components"])
+            .chain(&backtank_item("copper_backtank"))
+        {
+            let sound = &c["minecraft:equippable"]["equip_sound"];
+            assert_eq!(sound, "minecraft:item.armor.equip_gold");
+        }
     }
 
     #[test]

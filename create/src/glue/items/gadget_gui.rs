@@ -167,7 +167,15 @@ pub(crate) fn scroll(
 }
 
 pub(crate) fn scroll_sound(host: &dyn ClientHost, pitch: f32) {
-    host.play_local_sound(&SoundPlay::ui("create:scroll_value").with_pitch(pitch), 0);
+    host.play_local_sound(&ui_sound("create:scroll_value", 1.0, pitch), 0);
+}
+
+/// `SimpleSoundInstance.forUI` without a volume and `AbstractSimiContainerScreen.playUiSound`: a
+/// quarter of `volume`.
+pub(crate) fn ui_sound(id: &'static str, volume: f32, pitch: f32) -> SoundPlay {
+    SoundPlay::ui(id)
+        .with_volume(volume * 0.25)
+        .with_pitch(pitch)
 }
 
 /// A button's press (`AbstractWidget.playDownSound`).
@@ -188,6 +196,22 @@ pub(crate) fn dim(host: &dyn ClientHost, draw: &mut dyn DrawContext) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_screen_s_sound_is_a_quarter_as_loud() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        isolated_assembly(
+            "glue::items::gadget_gui::tests::a_screen_s_sound_is_a_quarter_as_loud",
+            || {
+                let (server, _) = TestServer::with_extra_states(&[], &[], |_| ());
+                super::scroll_sound(&server, 1.5);
+                super::click_sound(&server);
+                assert_eq!(server.heard_volume.take(), [0.25, 0.25]);
+                let play = super::ui_sound("minecraft:block.wood.hit", 0.5, 1.5);
+                assert_eq!((play.volume, play.pitch), (0.125, 1.5));
+            },
+        );
+    }
+
     #[test]
     fn windows_centre_with_their_offset() {
         // A 188-wide wand window, 20 left of centre, on a 427×240 screen.

@@ -262,6 +262,19 @@ fn sound(lv: &mut ServerLevel<'_>, id: &str, at: [f64; 3], volume: f32, pitch: f
     );
 }
 
+fn deny_sound(lv: &mut ServerLevel<'_>, at: [f64; 3], volume: f32) {
+    let entry = &create_engine::sound::DENY;
+    crate::glue::processing::play_entry(
+        &mut *lv.host,
+        lv.level,
+        at,
+        SoundSource::Players,
+        entry,
+        volume,
+        1.0,
+    );
+}
+
 fn centre(p: [i32; 3]) -> [f64; 3] {
     p.map(|v| f64::from(v) + 0.5)
 }
@@ -982,7 +995,7 @@ fn use_shop(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3], c: &Clot
         prev = Some(h.clone());
         onto = true;
     }
-    let deny = |lv: &mut ServerLevel<'_>| sound(lv, "create:deny", centre(pos), 0.5, 1.0);
+    let deny = |lv: &mut ServerLevel<'_>| deny_sound(lv, centre(pos), 0.5);
     if in_hand.is_some() && !onto {
         status(
             lv.host,
@@ -1055,7 +1068,16 @@ fn use_shop(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3], c: &Clot
             Some("red"),
         );
     } else {
-        sound(lv, "create:confirm_2", centre(pos), 0.5, 1.0);
+        let (at, players) = (centre(pos), SoundSource::Players);
+        let _ = (lv.level).play_sound(
+            &mut *lv.host,
+            "create:confirm_2",
+            at,
+            players,
+            0.5,
+            1.0,
+            None,
+        );
         match list.purchases.iter_mut().find(|e| e.0 == pos) {
             Some(e) => e.1 += 1,
             None => list.purchases.push((pos, 1)),
@@ -1085,7 +1107,7 @@ pub(super) fn checkout(lv: &mut ServerLevel<'_>, player: PlayerRef, ticker: [i32
         .entity()
         .position(&*lv.host)
         .map_or(centre(ticker), |p| p.map(|v| v.floor() + 0.5));
-    let deny = |lv: &mut ServerLevel<'_>| sound(lv, "create:deny", at, 1.0, 1.0);
+    let deny = |lv: &mut ServerLevel<'_>| deny_sound(lv, at, 1.0);
     if network_at(dim, ticker) != Some(list.network) {
         deny(lv);
         status(
@@ -1471,7 +1493,7 @@ pub(crate) fn value_settings(
                 let t = Text::translate("create.logistics.filter.invalid_item", Vec::new());
                 let _ = player.action_bar(lv.host, t);
                 let at = player.entity().position(&*lv.host).unwrap_or(centre(pos));
-                sound(lv, "create:deny", at, 1.0, 1.0);
+                deny_sound(lv, at, 1.0);
             }
         }
     }

@@ -1657,7 +1657,7 @@ mod arrival_tests {
                     super::super::arms::depot_insert(&mut lv, AT, IRON, 1, above, simulate);
                     assert_eq!(s.sounds.len(), heard);
                 }
-                assert_eq!(s.sounds, ["minecraft:entity.item_frame.add_item"]);
+                assert_eq!(s.sounds, ["create:depot_plop"]);
             },
         );
     }

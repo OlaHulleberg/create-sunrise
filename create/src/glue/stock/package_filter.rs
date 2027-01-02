@@ -16,8 +16,8 @@ use crate::glue::owned::OwnedInventory as _;
 use crate::platform::{
     ClientHost, Flow, Hand, HostSide, InteractionResult, ItemPart, ItemStack, PlayerRef,
     ScreenCharTypedPreEvent, ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent,
-    ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, ScreenView, ServerHost, SoundPlay, Tag,
-    Text, UseItemEvent, UseOnEvent,
+    ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, ScreenView, ServerHost, Tag, Text,
+    UseItemEvent, UseOnEvent,
 };
 use std::cell::RefCell;
 
@@ -394,7 +394,10 @@ fn blink() -> bool {
 }
 
 fn click_sound(host: &dyn ClientHost) {
-    host.play_local_sound(&SoundPlay::ui("minecraft:ui.button.click"), 0);
+    host.play_local_sound(
+        &crate::glue::items::gadget_gui::ui_sound("minecraft:ui.button.click", 1.0, 1.0),
+        0,
+    );
 }
 
 pub(super) fn screen_mouse_pressed(

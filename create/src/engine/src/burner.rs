@@ -8,8 +8,8 @@ use crate::fan::Heat;
 pub const MAX_HEAT_CAPACITY: i32 = 10_000;
 pub const INSERTION_THRESHOLD: i32 = 500;
 
-/// `AllSoundEvents.BLAZE_MUNCH`'s event (a generic eat).
-pub const MUNCH: (&str, f32, f32) = ("minecraft:entity.generic.eat", 0.5, 1.0);
+/// `AllSoundEvents.BLAZE_MUNCH`.
+pub const MUNCH: (&str, f32, f32) = ("create:blaze_munch", 0.5, 1.0);
 
 /// `BlazeBurnerBlockEntity.playSound`: a blaze taking fuel, from two `nextFloat`s.
 pub fn fuelled(volume: f32, pitch: f32) -> (&'static str, f32, f32) {

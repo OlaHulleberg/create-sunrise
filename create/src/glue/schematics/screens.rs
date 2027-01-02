@@ -324,7 +324,7 @@ pub(super) fn click_cannon(host: &dyn ClientHost, data: &[i32], at: [f32; 2]) ->
             return None;
         }
         host.play_local_sound(
-            &crate::platform::SoundPlay::ui("minecraft:ui.button.click"),
+            &crate::glue::items::gadget_gui::ui_sound("minecraft:ui.button.click", 1.0, 1.0),
             0,
         );
         return match b.id {
@@ -688,7 +688,7 @@ pub(super) fn click_table(
         return;
     }
     host.play_local_sound(
-        &crate::platform::SoundPlay::ui("minecraft:ui.button.click"),
+        &crate::glue::items::gadget_gui::ui_sound("minecraft:ui.button.click", 1.0, 1.0),
         0,
     );
     if inside(at, FOLDER) {

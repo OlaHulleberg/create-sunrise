@@ -1969,20 +1969,24 @@ fn say_target(
     say(lv, player, &format!("track_target.{key}"), color);
 }
 
-fn click_sound(lv: &mut ServerLevel<'_>, pos: [i32; 3], id: &str, volume: f32, pitch: f32) {
-    let at = [
-        f64::from(pos[0]) + 0.5,
-        f64::from(pos[1]) + 0.5,
-        f64::from(pos[2]) + 0.5,
-    ];
-    lv.level.play_sound(
+fn click_sound(lv: &mut ServerLevel<'_>, pos: [i32; 3], pitch: f32) {
+    let at = pos.map(|v| f64::from(v) + 0.5);
+    let source = crate::platform::SoundSource::Blocks;
+    let entry = &create_engine::sound::CONTROLLER_CLICK;
+    crate::glue::processing::play_entry(&mut *lv.host, lv.level, at, source, entry, 1.0, pitch);
+}
+
+fn deny_sound(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
+    let at = pos.map(|v| f64::from(v) + 0.5);
+    let source = crate::platform::SoundSource::Players;
+    crate::glue::processing::play_entry(
         &mut *lv.host,
-        id,
+        lv.level,
         at,
-        crate::platform::SoundSource::Blocks,
-        volume,
-        pitch,
-        None,
+        source,
+        &create_engine::sound::DENY,
+        0.5,
+        1.0,
     );
 }
 
@@ -2067,7 +2071,7 @@ fn use_targeting(
     if picked.is_some() && player.entity().is_shift_key_down(&*lv.host) == Some(true) {
         say_target(lv, player, "clear", None);
         set_stack_pick(lv, player, event.hand, event.stack.clone(), None);
-        click_sound(lv, pos, "create:controller_click", 1.0, 0.5);
+        click_sound(lv, pos, 0.5);
         return Some(InteractionResult::SuccessServer);
     }
     let here = lv.block_state(pos)?;
@@ -2076,13 +2080,13 @@ fn use_targeting(
         match check_pick(lv, kind, Target::pick(pos, shape, look)) {
             Err(key) => {
                 say_target(lv, player, key, Some("red"));
-                click_sound(lv, pos, "create:deny", 0.5, 1.0);
+                deny_sound(lv, pos);
                 return Some(InteractionResult::Fail);
             }
             Ok(target) => {
                 set_stack_pick(lv, player, event.hand, event.stack.clone(), Some(target));
                 say_target(lv, player, "set", None);
-                click_sound(lv, pos, "create:controller_click", 1.0, 1.0);
+                click_sound(lv, pos, 1.0);
                 return Some(InteractionResult::SuccessServer);
             }
         }
@@ -2184,7 +2188,7 @@ pub fn curve_pick_message(
     if player.entity().is_shift_key_down(&*lv.host) == Some(true) && stack_pick(&stack).is_some() {
         say_target(&mut lv, player, "clear", None);
         set_stack_pick(&mut lv, player, Hand::Main, stack, None);
-        click_sound(&mut lv, pos, "create:controller_click", 1.0, 0.5);
+        click_sound(&mut lv, pos, 0.5);
         return;
     }
     let kind = if targeting_kind(&*lv.host, stack.item()) == Some(PointKind::Signal) {
@@ -2200,12 +2204,12 @@ pub fn curve_pick_message(
     match check_pick(&lv, kind, Some(target)) {
         Err(key) => {
             say_target(&mut lv, player, key, Some("red"));
-            click_sound(&mut lv, pos, "create:deny", 0.5, 1.0);
+            deny_sound(&mut lv, pos);
         }
         Ok(target) => {
             set_stack_pick(&mut lv, player, Hand::Main, stack, Some(target));
             say_target(&mut lv, player, "set", None);
-            click_sound(&mut lv, pos, "create:controller_click", 1.0, 1.0);
+            click_sound(&mut lv, pos, 1.0);
         }
     }
 }
@@ -2387,15 +2391,9 @@ pub fn curve_destroy_message(
             .level
             .with_random(&mut *lv.host, |r| r.next_float())
             .map_or(0.75, |f| f * 0.5 + 0.5);
-        lv.level.play_sound(
-            &mut *lv.host,
-            "create:wrench_remove",
-            at,
-            crate::platform::SoundSource::Blocks,
-            1.0,
-            pitch,
-            None,
-        );
+        let source = crate::platform::SoundSource::Blocks;
+        let entry = &create_engine::sound::WRENCH_REMOVE;
+        crate::glue::processing::play_entry(&mut *lv.host, lv.level, at, source, entry, 1.0, pitch);
         if !creative {
             give_curve_items(&mut lv, player, &removed);
         }

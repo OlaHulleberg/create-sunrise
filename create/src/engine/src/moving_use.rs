@@ -107,9 +107,8 @@ pub fn depot_swaps(depot_empty: bool, hand_empty: bool) -> bool {
     !(depot_empty && hand_empty)
 }
 
-/// `AllSoundEvents.DEPOT_PLOP` (`ITEM_FRAME_ADD_ITEM` at .25 and 1.25), played at the depot's
-/// block where it is now.
-pub const DEPOT_PLOP: (&str, f32, f32) = ("minecraft:entity.item_frame.add_item", 0.25, 1.25);
+/// `AllSoundEvents.DEPOT_PLOP`, played at the depot's block where it is now.
+pub const DEPOT_PLOP: (&str, f32, f32) = ("create:depot_plop", 0.25, 1.25);
 
 /// A sound's pitch: as given, or `random.nextFloat() * 0.1 + 0.9`.
 #[derive(Clone, Copy, Debug, PartialEq)]

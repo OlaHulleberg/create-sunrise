@@ -918,8 +918,8 @@ fn mouse(host: &dyn ClientHost, at: [f32; 2], pressed: bool, shift: bool) {
         let toggled = open.editor.click_entry(hovered, &adv);
         let on_check = hovered.is_some_and(|(_, check)| check);
         match toggled {
-            Some(true) => ui_sound(host, "create:clipboard_check", 1.0, 0.975),
-            Some(false) => ui_sound(host, "create:clipboard_erase", 1.0, 1.0),
+            Some(true) => ui_sound(host, "create:clipboard_check", 0.25, 0.975),
+            Some(false) => ui_sound(host, "create:clipboard_erase", 0.25, 1.0),
             None => {}
         }
         if !on_check && open.editor.editing.is_some() {

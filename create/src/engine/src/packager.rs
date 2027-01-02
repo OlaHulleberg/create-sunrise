@@ -8,8 +8,8 @@
 /// `PackagerBlockEntity.CYCLE`.
 pub const CYCLE: u32 = 20;
 
-/// `AllSoundEvents.PACKAGER`'s event: a shulker box opening.
-pub const OPEN: [(&str, f32, f32); 1] = [("minecraft:block.shulker_box.open", 0.5, 0.75)];
+/// `AllSoundEvents.PACKAGER`.
+pub const OPEN: [(&str, f32, f32); 1] = [("create:packager", 0.5, 0.75)];
 /// `SoundEvents.IRON_TRAPDOOR_CLOSE`, played locally as the hatch shuts.
 pub const CLOSE: (&str, f32, f32) = ("minecraft:block.iron_trapdoor.close", 0.25, 0.75);
 
@@ -365,14 +365,14 @@ mod tests {
             played(false),
             vec![
                 (5, vec![("minecraft:block.iron_trapdoor.close", 0.25, 0.75)]),
-                (19, vec![("minecraft:block.shulker_box.open", 0.5, 0.75)]),
+                (19, vec![("create:packager", 0.5, 0.75)]),
             ]
         );
         assert_eq!(
             played(true),
             vec![
                 (1, vec![("minecraft:block.iron_trapdoor.close", 0.25, 0.75)]),
-                (15, vec![("minecraft:block.shulker_box.open", 0.5, 0.75)]),
+                (15, vec![("create:packager", 0.5, 0.75)]),
             ]
         );
     }

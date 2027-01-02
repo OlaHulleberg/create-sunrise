@@ -575,14 +575,6 @@ pub(super) fn model(host: &dyn ClientHost, id: &str) -> Option<crate::platform::
     host.render_assets().model(&id).ok()
 }
 
-/// `AllSoundEvents.playAt` of a station's flag: the event at the station's centre.
-fn play(host: &dyn ClientHost, event: &str, at: [f64; 3], volume: f32, pitch: f32) {
-    let sound = crate::platform::SoundPlay::at(event, crate::platform::SoundSource::Blocks, at)
-        .with_volume(volume)
-        .with_pitch(pitch);
-    host.play_local_sound(&sound, 0);
-}
-
 /// `StationBlockEntity.tick` on the client: the flag's chase and its two sounds, whether or not
 /// the station is drawn.
 pub struct StationFlag;
@@ -621,11 +613,24 @@ impl BlockEntityPart for StationFlag {
             return;
         }
         let center = pos.map(|v| f64::from(v) + 0.5);
-        if disassemble {
-            play(&*host, "create:contraption_disassemble", center, 1.0, 2.0);
-        }
-        if assemble {
-            play(&*host, "create:contraption_assemble", center, 0.75, 1.5);
+        let sounds = [
+            (
+                disassemble,
+                &create_engine::sound::CONTRAPTION_DISASSEMBLE[..],
+                1.0,
+                2.0,
+            ),
+            (
+                assemble,
+                &create_engine::sound::CONTRAPTION_ASSEMBLE[..],
+                0.75,
+                1.5,
+            ),
+        ];
+        for (_, entry, volume, pitch) in sounds.into_iter().filter(|s| s.0) {
+            let sounds = create_engine::sound::entry(entry, volume, pitch);
+            let source = crate::platform::SoundSource::Blocks;
+            crate::glue::processing::play_locally(&*host, center, source, &sounds);
         }
     }
 }

@@ -84,23 +84,16 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
     let Some((dim, dimension)) = gauge::dim_of(&*host, player) else {
         return;
     };
-    let Some(at) = player.entity().position(&*host) else {
-        return;
-    };
-    let near = |p: [i32; 3]| {
-        let d2: f64 = (0..3)
-            .map(|i| (at[i] - f64::from(p[i]) - 0.5).powi(2))
-            .sum();
-        d2 <= 24.0 * 24.0
-    };
     let Some(mut lv) = ServerLevel::new(host, &dimension) else {
         return;
     };
+    let may =
+        |lv: &ServerLevel<'_>, at, range| net::configurable(&*lv.host, player, at, range).is_some();
     match kind {
         // The set-item screen's ghost.
         b'I' => {
             let Some(pp) = read_pp(&mut r) else { return };
-            if !near(pp.0) {
+            if !may(&lv, pp.0, 20.0) {
                 return;
             }
             let mut left = names::WHOLE_BYTES;
@@ -127,7 +120,7 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
         // The configuration screen closed.
         b'K' => {
             let Some(pp) = read_pp(&mut r) else { return };
-            if !near(pp.0) {
+            if !may(&lv, pp.0, 20.0) {
                 return;
             }
             let Some(address) = r.str() else { return };
@@ -190,7 +183,7 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
             let (Some(to), Some(from)) = (read_pp(&mut r), read_pp(&mut r)) else {
                 return;
             };
-            if !near(to.0) || !near(from.0) {
+            if !may(&lv, to.0, 40.0) || !may(&lv, from.0, 40.0) {
                 return;
             }
             gauge::relocate(&mut lv, player, from, to);
@@ -214,7 +207,7 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
             let (Some(from), Some(to)) = (read_pp(&mut r), read_pp(&mut r)) else {
                 return;
             };
-            if !near(to.0) {
+            if !may(&lv, to.0, 40.0) {
                 return;
             }
             connect(&mut lv, player, from, to);
@@ -227,7 +220,7 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
                 return;
             };
             let link = [x, y, z];
-            if !near(link) {
+            if !may(&lv, pp.0, 40.0) || !may(&lv, link, 40.0) {
                 return;
             }
             // A display link or a redstone link (`FactoryPanelSupportBehaviour` there).
@@ -242,16 +235,7 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
             match gauge::connect_link(&mut lv, pp, link, link_facing, redstone) {
                 Err(key) => {
                     say(lv.host, player, &format!("create.{key}"), Vec::new(), "red");
-                    let at = player.entity().position(&*lv.host).unwrap_or([0.0; 3]);
-                    let _ = lv.level.play_sound(
-                        &mut *lv.host,
-                        "create:deny",
-                        at,
-                        crate::platform::SoundSource::Blocks,
-                        1.0,
-                        1.0,
-                        None,
-                    );
+                    crate::glue::items::filters::deny(&mut lv, player);
                 }
                 Ok(()) => {
                     let name = Text::translate(
@@ -283,7 +267,7 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
         b'H' => {
             let Some(pp) = read_pp(&mut r) else { return };
             let wrench = r.u8() == Some(1);
-            if !near(pp.0)
+            if !may(&lv, pp.0, 20.0)
                 || !super::super::interaction::values::may_use_value_box(&*lv.host, player)
             {
                 return;
@@ -296,14 +280,7 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
             let (Some(row), Some(value)) = (r.i32(), r.i32()) else {
                 return;
             };
-            if !near(pp.0)
-                || matches!(
-                    player.game_mode(&*lv.host),
-                    Some(
-                        crate::platform::GameMode::Adventure | crate::platform::GameMode::Spectator
-                    )
-                )
-            {
+            if !may(&lv, pp.0, 20.0) {
                 return;
             }
             gauge::set_amount(&mut lv, pp, row, value.clamp(0, 100));
@@ -354,16 +331,7 @@ fn connect(lv: &mut ServerLevel<'_>, player: PlayerRef, from: PanelPos, to: Pane
     );
     if let Some(key) = issue {
         say(lv.host, player, &format!("create.{key}"), Vec::new(), "red");
-        let at = player.entity().position(&*lv.host).unwrap_or([0.0; 3]);
-        let _ = lv.level.play_sound(
-            &mut *lv.host,
-            "create:deny",
-            at,
-            crate::platform::SoundSource::Blocks,
-            1.0,
-            1.0,
-            None,
-        );
+        crate::glue::items::filters::deny(lv, player);
         return;
     }
     // The clicked panel (`to` here) feeds the one joining.

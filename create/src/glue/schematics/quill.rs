@@ -16,8 +16,7 @@ use crate::platform::{
     ClientHost, DrawContext, Flow, Hand, Identifier, InteractionKey,
     InteractionKeyMappingTriggeredEvent, MouseScrollingEvent, PlayerRef, PrepareRenderBuffersEvent,
     ScreenCharTypedPreEvent, ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent,
-    ScreenRenderPostEvent, ScreenView, ServerHost, SoundPlay, Tag, Text, WorldDepth, WorldLine,
-    WorldQuad,
+    ScreenRenderPostEvent, ScreenView, ServerHost, Tag, Text, WorldDepth, WorldLine, WorldQuad,
 };
 use create_engine::kinetics::Dir;
 use create_engine::schematic::{Nbt, Structure};
@@ -574,7 +573,10 @@ pub(super) fn screen_mouse_pressed(
     let [abort, confirm, convert] = buttons(x, y);
     let at = event.screen.mouse;
     let click = || {
-        host.play_local_sound(&SoundPlay::ui("minecraft:ui.button.click"), 0);
+        host.play_local_sound(
+            &crate::glue::items::gadget_gui::ui_sound("minecraft:ui.button.click", 1.0, 1.0),
+            0,
+        );
     };
     if inside(abort, at) {
         click();

@@ -352,8 +352,8 @@ pub fn processing_speed(speed: f32) -> i32 {
 /// `SoundScapes.milling`: each sound (its event and the entry's first event's relative volume
 /// and pitch) and how often it plays.
 pub const MILLING_SCAPE: [(&str, f32, f32, i32); 2] = [
-    ("minecraft:block.netherrack.hit", 1.545, 0.75, 1),
-    ("minecraft:block.gravel.place", 0.425, 0.75, 2),
+    ("create:crushing_1", 1.545, 0.75, 1),
+    ("create:crushing_2", 0.425, 0.75, 2),
 ];
 
 /// One tick of `MillstoneBlockEntity.tick` on the server: returns the recipe to process now
@@ -532,8 +532,8 @@ mod tests {
         assert_eq!(
             MILLING_SCAPE,
             [
-                ("minecraft:block.netherrack.hit", 1.545, 0.75, 1),
-                ("minecraft:block.gravel.place", 0.425, 0.75, 2),
+                ("create:crushing_1", 1.545, 0.75, 1),
+                ("create:crushing_2", 0.425, 0.75, 2),
             ]
         );
     }

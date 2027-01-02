@@ -280,7 +280,12 @@ pub(super) fn tick(host: &mut dyn ClientHost) {
                 .with_volume(volume)
                 .with_pitch(pitch)
         };
-        host.play_local_sound(&at("create:scroll_value", volume, 0.56), 0);
+        for (id, volume, pitch) in
+            create_engine::sound::entry(&create_engine::sound::SCROLL_VALUE, volume, 0.56)
+        {
+            let sound = SoundPlay::at(id, crate::platform::SoundSource::Players, middle);
+            host.play_local_sound(&sound.with_volume(volume).with_pitch(pitch), 0);
+        }
         host.play_local_sound(&at("minecraft:block.calcite.hit", 0.35 * bg, 1.95), 0);
     }
     DISPLAYS.with_borrow_mut(|d| d.active = keep);

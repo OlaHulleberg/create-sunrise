@@ -257,7 +257,7 @@ pub(super) fn sync(lv: &mut ServerLevel<'_>) {
             && before.as_ref().is_some_and(|b| b.opened != s.opened)
         {
             // `onOpenedManually`.
-            play(lv, pos, "create:frogport_open", 0.5, 1.0);
+            open_sound(lv, pos);
         }
         let mut c = vec![
             ("Yaw", Tag::Float(s.yaw.to_bits())),
@@ -301,7 +301,7 @@ pub(super) fn sync(lv: &mut ServerLevel<'_>) {
 /// `FrogportSounds` and `startAnimation`'s client half: it opens, and deposits or catches,
 /// the rope's dust falling where it caught the package.
 fn sounds_on_start(lv: &mut ServerLevel<'_>, pos: [i32; 3], s: &Shown) {
-    play(lv, pos, "create:frogport_open", 0.5, 1.0);
+    open_sound(lv, pos);
     if s.deposit {
         play(lv, pos, "create:frogport_deposit", 1.0, 1.0);
         return;
@@ -337,6 +337,15 @@ fn play(lv: &mut ServerLevel<'_>, pos: [i32; 3], sound: &str, volume: f32, pitch
         pitch,
         None,
     );
+}
+
+/// `FrogportSounds.open`.
+fn open_sound(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
+    for (id, volume, pitch) in
+        create_engine::sound::entry(&create_engine::sound::FROGPORT_OPEN, 0.5, 1.0)
+    {
+        play(lv, pos, id, volume, pitch);
+    }
 }
 
 /// A number in 0..1 for a sound's pitch, from the tick and place.

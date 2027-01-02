@@ -190,6 +190,14 @@ fn compile(create: &Path, repo: &Path) {
         );
     }
 
+    for name in blocks::SOURCE_TAGS {
+        let rel = format!("data/create/tags/block/{name}.json");
+        let from = generated.join(&rel);
+        let bytes = fs::read(&from).unwrap_or_else(|e| panic!("{}: {e}", from.display()));
+        let doc: Value = serde_json::from_slice(&bytes).unwrap();
+        write(&out.join(&rel), &pretty(&doc));
+    }
+
     // Partial models as hidden blocks, with their own blockstates.
     let states_dir = out.join("assets/create/blockstates");
     let _ = fs::remove_dir_all(&states_dir);
@@ -274,9 +282,13 @@ fn compile(create: &Path, repo: &Path) {
         } else if let Some((nutrition, modifier)) = food(name) {
             // AllItems' FoodProperties: nutrition and saturation (`nutrition × modifier × 2`).
             let saturation = (f64::from(nutrition) * f64::from(modifier) * 200.0).round() / 100.0;
+            // An apple composts; none of Create's food does.
             let doc = json!({
                 "template": "minecraft:apple",
-                "components": { "minecraft:food": { "nutrition": nutrition, "saturation": saturation } }
+                "components": {
+                    "minecraft:food": { "nutrition": nutrition, "saturation": saturation },
+                    "!minecraft:compostable": {}
+                }
             });
             write(&decl_dir.join(format!("item/{name}.json")), &pretty(&doc));
             items.push(name.clone());

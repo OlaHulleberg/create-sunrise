@@ -95,24 +95,16 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
     let Some(v) = View::decode(data) else {
         return;
     };
-    let near = player.entity().position(&*host).is_some_and(|at| {
-        (0..3)
-            .map(|i| (at[i] - (f64::from(v.pos[i]) + 0.5)).powi(2))
-            .sum::<f64>()
-            <= 20.0 * 20.0
-    });
-    let Some(dimension) = player.dimension(&*host).map(|d| d.to_string()) else {
+    let Some(dimension) = net::configurable(&*host, player, v.pos, 20.0) else {
         return;
     };
     let Some(lv) = ServerLevel::new(host, &dimension) else {
         return;
     };
-    if !near
-        || !matches!(
-            super::block_at(&lv, v.pos),
-            Some((Block::ElevatorContact, _))
-        )
-    {
+    if !matches!(
+        super::block_at(&lv, v.pos),
+        Some((Block::ElevatorContact, _))
+    ) {
         return;
     }
     let dim = lv.dim;

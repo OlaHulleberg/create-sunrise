@@ -38,7 +38,7 @@ use crate::platform::text::TextStyle;
 use crate::platform::{
     ClientHost, Compound, DrawContext, Flow, Host, ItemStack, PlayerRef, ScreenCharTypedPreEvent,
     ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent,
-    ScreenMouseScrolledPreEvent, ScreenView, ServerHost, SoundPlay, Tag, Text,
+    ScreenMouseScrolledPreEvent, ScreenView, ServerHost, Tag, Text,
 };
 use create_engine::Block;
 use create_engine::stock::{INF, Order, RequestType};
@@ -536,14 +536,16 @@ fn order(
     if encode {
         // `RedstoneRequesterBlock.programRequester`: the requester in hand keeps the order.
         if !order.is_empty() {
-            let _ = lv.level.play_sound(
+            let source = crate::platform::SoundSource::Players;
+            let entry = &create_engine::sound::CONFIRM;
+            crate::glue::processing::play_entry(
                 &mut *lv.host,
-                "create:confirm",
+                lv.level,
                 center,
-                crate::platform::SoundSource::Blocks,
+                source,
+                entry,
                 1.0,
                 1.0,
-                None,
             );
         }
         crate::glue::close_menu(lv.host, player.uuid());
@@ -2071,8 +2073,11 @@ fn in_address(l: &Layout, mouse: [f32; 2]) -> bool {
         && mouse[1] < l.y + l.h - 26.0
 }
 
-fn ui_sound(host: &dyn ClientHost, id: &str, volume: f32, pitch: f32) {
-    host.play_local_sound(&SoundPlay::ui(id).with_volume(volume).with_pitch(pitch), 0);
+fn ui_sound(host: &dyn ClientHost, id: &'static str, volume: f32, pitch: f32) {
+    host.play_local_sound(
+        &crate::glue::items::gadget_gui::ui_sound(id, volume, pitch),
+        0,
+    );
 }
 
 /// One stack's worth (shift), ten (control) or one.

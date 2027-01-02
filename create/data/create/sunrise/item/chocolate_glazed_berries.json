@@ -4,6 +4,7 @@
     "minecraft:food": {
       "nutrition": 7,
       "saturation": 11.2
-    }
+    },
+    "!minecraft:compostable": {}
   }
 }

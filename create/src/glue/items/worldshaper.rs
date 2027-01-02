@@ -318,14 +318,16 @@ fn select(lv: &mut ServerLevel<'_>, player: PlayerRef) -> Option<()> {
         return None;
     }
     if let Some(at) = player.entity().position(&*lv.host) {
-        lv.level.play_sound(
+        let at = at.map(|v| v.floor() + 0.5);
+        let entry = &create_engine::sound::CONFIRM;
+        crate::glue::processing::play_entry(
             &mut *lv.host,
-            "create:confirm",
+            lv.level,
             at,
             SoundSource::Players,
+            entry,
             1.0,
             1.0,
-            None,
         );
     }
     Some(())
@@ -834,6 +836,7 @@ mod tests {
                 holds(s, &blank, None);
                 assert_eq!(used(s), None);
                 assert_eq!(s.sounds, ["create:deny"]);
+                assert_eq!(s.sounds_volume, [(1.0, 0.5)]);
                 let [(PLAYER, said)] = &s.action_bars[..] else {
                     panic!("{:?}", s.action_bars);
                 };

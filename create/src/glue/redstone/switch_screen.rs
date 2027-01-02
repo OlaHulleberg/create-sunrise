@@ -228,14 +228,17 @@ pub(super) fn client_message(
     let Some(dimension) = player.dimension(&*host).map(|d| d.to_string()) else {
         return true;
     };
-    // `BlockEntityConfigurationPacket`: within 20 blocks of it.
-    let near = player.entity().position(&*host).is_some_and(|at| {
-        (0..3)
-            .map(|i| (at[i] - (f64::from(pos[i]) + 0.5)).powi(2))
-            .sum::<f64>()
-            <= 20.0 * 20.0
-    });
-    if !near {
+    let may = if what == 0 {
+        net::configurable(&*host, player, pos, 20.0).is_some()
+    } else {
+        player.entity().position(&*host).is_some_and(|at| {
+            (0..3)
+                .map(|i| (at[i] - (f64::from(pos[i]) + 0.5)).powi(2))
+                .sum::<f64>()
+                <= 20.0 * 20.0
+        })
+    };
+    if !may {
         return true;
     }
     let Some(mut lv) = ServerLevel::new(host, &dimension) else {
@@ -928,7 +931,7 @@ pub(super) fn screen_mouse_scrolled(
     });
     if let Some((state, min, max)) = moved {
         let pitch = 1.5 + 0.1 * (state - min) as f32 / (max - min).max(1) as f32;
-        host.play_local_sound(&SoundPlay::ui("create:scroll_value").with_pitch(pitch), 0);
+        crate::glue::items::gadget_gui::scroll_sound(host, pitch);
     }
     Flow::Cancel
 }

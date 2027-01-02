@@ -327,8 +327,16 @@ fn use_placard(
             InteractionResult::Success
         }
         decor::PlacardUse::Pulse => {
-            // AllSoundEvents.CONFIRM: the note block's bell at .5, .8.
-            lv.block_sound("minecraft:block.note_block.bell", pos, 0.5, 0.8);
+            let source = crate::platform::SoundSource::Players;
+            crate::glue::processing::play_entry(
+                &mut *lv.host,
+                lv.level,
+                super::center(pos),
+                source,
+                &create_engine::sound::CONFIRM,
+                1.0,
+                1.0,
+            );
             power(lv, pos, true);
             let due = lv.game_time() + i64::from(decor::PLACARD_PULSE);
             with(dim, |d| d.timers.push((pos, due, Timer::Placard)));
@@ -339,9 +347,17 @@ fn use_placard(
             }
             InteractionResult::Success
         }
-        // AllSoundEvents.DENY: the note block's bass at 1, .5.
         decor::PlacardUse::Deny => {
-            lv.block_sound("minecraft:block.note_block.bass", pos, 1.0, 0.5);
+            let source = crate::platform::SoundSource::Players;
+            crate::glue::processing::play_entry(
+                &mut *lv.host,
+                lv.level,
+                super::center(pos),
+                source,
+                &create_engine::sound::DENY,
+                1.0,
+                1.0,
+            );
             InteractionResult::Success
         }
         decor::PlacardUse::Fail => InteractionResult::Fail,
@@ -529,9 +545,16 @@ fn use_hatch(
     if !any {
         return Some(InteractionResult::Success);
     }
-    // AllSoundEvents.ITEM_HATCH: a barrel opening and a netherite block placed.
-    lv.block_sound("minecraft:block.barrel.open", pos, 0.25, 1.4);
-    lv.block_sound("minecraft:block.netherite_block.place", pos, 0.75, 1.15);
+    let source = crate::platform::SoundSource::Blocks;
+    crate::glue::processing::play_entry(
+        &mut *lv.host,
+        lv.level,
+        super::center(pos),
+        source,
+        &create_engine::sound::ITEM_HATCH,
+        1.0,
+        1.0,
+    );
     lv.set_property(pos, "open", "true", update_all());
     let due = lv.game_time() + decor::HATCH_OPEN_TICKS;
     with(dim, |d| d.timers.push((pos, due, Timer::Hatch)));

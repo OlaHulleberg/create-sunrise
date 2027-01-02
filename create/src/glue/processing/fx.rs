@@ -824,11 +824,13 @@ fn waves(host: &mut dyn ClientHost, pos: [i32; 3]) {
 fn asked(host: &mut dyn ClientHost, pos: [i32; 3], denied: bool) {
     let at = fx::centre(pos);
     if !denied {
-        sound(host, pos, "create:confirm", 0.5, 1.5);
+        let confirm = create_engine::sound::entry(&create_engine::sound::CONFIRM, 0.5, 1.5);
+        super::play_locally(host, at, crate::platform::SoundSource::Players, &confirm);
         sound(host, pos, "create:stock_link", 1.0, 1.0);
         waves_from(host, at, false);
     } else if let Some(keys) = KEYS.get() {
-        sound(host, pos, "create:deny", 0.5, 1.0);
+        let deny = create_engine::sound::entry(&create_engine::sound::DENY, 0.5, 1.0);
+        super::play_locally(host, at, crate::platform::SoundSource::Players, &deny);
         let s = Spawn {
             at: [at[0], at[1] + 1.0, at[2]],
             motion: [0.0; 3],

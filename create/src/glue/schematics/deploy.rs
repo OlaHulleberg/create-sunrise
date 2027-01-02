@@ -7,7 +7,7 @@ use crate::platform::{
     ClientHost, DrawContext, Flow, Hand, Identifier, InteractionAttempt, InteractionKey,
     InteractionKeyMappingTriggeredEvent, ScreenCharTypedPreEvent, ScreenKeyPressedPreEvent,
     ScreenMouseButtonPressedPreEvent, ScreenMouseScrolledPreEvent, ScreenRenderPostEvent,
-    ScreenView, SoundPlay,
+    ScreenView,
 };
 use create_engine::schematic::{Mirror, Rotation};
 use create_engine::scroll_input::ScrollInput;
@@ -270,7 +270,10 @@ pub(super) fn screen_mouse_pressed(
     let (fields, _, _, ok) = areas(x, y);
     let at = event.screen.mouse;
     if inside(ok, at) {
-        host.play_local_sound(&SoundPlay::ui("minecraft:ui.button.click"), 0);
+        host.play_local_sound(
+            &crate::glue::items::gadget_gui::ui_sound("minecraft:ui.button.click", 1.0, 1.0),
+            0,
+        );
         confirm();
         return Flow::Cancel;
     }

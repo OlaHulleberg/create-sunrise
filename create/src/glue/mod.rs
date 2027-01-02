@@ -78,7 +78,11 @@ pub(crate) mod worn;
 #[cfg(test)]
 mod choices_tests;
 #[cfg(test)]
+mod configure_tests;
+#[cfg(test)]
 mod shown_tests;
+#[cfg(test)]
+mod sound_tests;
 #[cfg(test)]
 #[path = "../test_support/temp_dir.rs"]
 mod temp_dir;

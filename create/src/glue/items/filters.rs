@@ -985,14 +985,16 @@ fn return_filter(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3], old
 /// `AllSoundEvents.DENY.playOnServer` where `player` stands, as a filter slot or a paste refuses.
 pub(crate) fn deny(lv: &mut ServerLevel<'_>, player: PlayerRef) {
     if let Some(at) = player.entity().position(&*lv.host) {
-        lv.level.play_sound(
+        let at = at.map(|v| v.floor() + 0.5);
+        let entry = &create_engine::sound::DENY;
+        crate::glue::processing::play_entry(
             &mut *lv.host,
-            "create:deny",
-            at.map(|v| v.floor() + 0.5),
+            lv.level,
+            at,
             SoundSource::Players,
+            entry,
             1.0,
             1.0,
-            None,
         );
     }
 }

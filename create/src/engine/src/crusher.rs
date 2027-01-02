@@ -89,9 +89,9 @@ pub fn crushing_speed(wheel_speed: f32) -> f32 {
 /// and pitch), how long after the last it plays again, and whether the group is heard every
 /// `delay` ticks.
 pub const CRUSHING_SCAPE: [(&str, f32, f32, i32); 3] = [
-    ("minecraft:block.netherrack.hit", 1.545, 0.75, 1),
-    ("minecraft:block.gravel.place", 0.425, 0.75, 2),
-    ("minecraft:block.netherite_block.break", 2.0, 1.75, 2),
+    ("create:crushing_1", 1.545, 0.75, 1),
+    ("create:crushing_2", 0.425, 0.75, 2),
+    ("create:crushing_3", 2.0, 1.75, 2),
 ];
 
 /// A controller's state: the item entity it holds, else what it took in and made.
@@ -547,9 +547,9 @@ mod tests {
         assert_eq!(
             CRUSHING_SCAPE,
             [
-                ("minecraft:block.netherrack.hit", 1.545, 0.75, 1),
-                ("minecraft:block.gravel.place", 0.425, 0.75, 2),
-                ("minecraft:block.netherite_block.break", 2.0, 1.75, 2),
+                ("create:crushing_1", 1.545, 0.75, 1),
+                ("create:crushing_2", 0.425, 0.75, 2),
+                ("create:crushing_3", 2.0, 1.75, 2),
             ]
         );
     }

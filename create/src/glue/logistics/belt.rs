@@ -2332,7 +2332,7 @@ mod tests {
                             Some(0)
                         );
                     }
-                    assert_eq!(s.sounds, ["minecraft:block.sand.break"]);
+                    assert_eq!(s.sounds, ["create:depot_slide"]);
                     assert_eq!(s.sounds_volume, [(0.125, 1.5)]);
 
                     {
@@ -2349,7 +2349,7 @@ mod tests {
                             Some(0)
                         );
                     }
-                    assert_eq!(s.sounds, ["minecraft:entity.item_frame.add_item"]);
+                    assert_eq!(s.sounds, ["create:depot_plop"]);
                     assert_eq!(s.sounds_volume, [(0.25, 1.25)]);
                 });
             },

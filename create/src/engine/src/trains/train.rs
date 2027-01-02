@@ -8,7 +8,9 @@ use super::dimensional::Dimensional;
 use super::geometry::{add, distance, length, scale, sub};
 use super::motion::Sent;
 use super::motion::yaw_pitch;
-use super::navigation::{ANY_TRAIN, ARRIVING_TRAIN, Control, IDLE_TRAIN, Nav, WAITING_TRAIN};
+use super::navigation::{
+    ANY_TRAIN, ARRIVING_TRAIN, Control, IDLE_TRAIN, MANUAL_TRAIN, Nav, WAITING_TRAIN,
+};
 use super::signals::Occupancy;
 use super::status::Status;
 use crate::bezier::Vec3;
@@ -1016,8 +1018,11 @@ impl TrainOnTrack {
         self.schedule.is_none() || self.runtime.paused
     }
 
-    /// `Train.getNavigationPenalty`.
+    /// `Train.getNavigationPenalty`; any held key makes a `manualTick`.
     pub fn navigation_penalty(&self) -> i32 {
+        if (self.train.manual).is_some_and(|m| m.throttle != 0.0 || m.steer != 0) {
+            return MANUAL_TRAIN;
+        }
         if self.paused() {
             return IDLE_TRAIN;
         }
@@ -1025,7 +1030,7 @@ impl TrainOnTrack {
             if nav.signal.is_some() && nav.ticks_waiting > 0 {
                 return WAITING_TRAIN + (nav.ticks_waiting / 20).min(1000);
             }
-            if nav.distance < 50.0 {
+            if nav.distance < 50.0 || nav.signal.is_some_and(|d| d < 20.0) {
                 return ARRIVING_TRAIN;
             }
         }

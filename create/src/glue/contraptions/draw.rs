@@ -3776,13 +3776,15 @@ pub fn scroll(host: &mut dyn ClientHost, delta: f64) -> bool {
         let at = SHOWN.with_borrow(|s| s.get(&p.key).and_then(|x| x.drawn_at));
         if let Some(at) = at {
             let point = [0, 1, 2].map(|i| (at[i] + f64::from(p.local[i]) + p.hit[i]).floor() + 0.5);
-            let sound = crate::platform::SoundPlay::at(
-                "create:scroll_value",
-                crate::platform::SoundSource::Players,
-                point,
-            )
-            .with_pitch(pitch);
-            host.play_local_sound(&sound, 0);
+            for (id, volume, pitch) in
+                create_engine::sound::entry(&create_engine::sound::SCROLL_VALUE, 1.0, pitch)
+            {
+                let source = crate::platform::SoundSource::Players;
+                let sound = crate::platform::SoundPlay::at(id, source, point)
+                    .with_volume(volume)
+                    .with_pitch(pitch);
+                host.play_local_sound(&sound, 0);
+            }
         }
     }
     true

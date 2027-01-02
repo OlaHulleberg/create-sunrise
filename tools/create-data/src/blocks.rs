@@ -4375,6 +4375,9 @@ pub const CLASS_TAGS: [(&str, &[&str]); 2] = [
     ("metal_scaffolding", &["MetalScaffoldingBlock"]),
 ];
 
+/// Block tags of the pinned source that the pinned jar, which is older, doesn't have.
+pub const SOURCE_TAGS: [&str; 2] = ["solid_crops", "water_wheel_planks"];
+
 /// The members of a [`CLASS_TAGS`] tag among `all`: the declared blocks of its classes.
 pub fn class_tag_members(all: &[CreateBlock], classes: &[&str]) -> Vec<String> {
     let mut members: Vec<String> = all

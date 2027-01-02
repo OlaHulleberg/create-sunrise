@@ -7,10 +7,9 @@ use crate::sequenced::Assembly;
 use crate::sound::Played;
 
 /// `AllSoundEvents.SAW_ACTIVATE_WOOD`'s event, at the play's volume 3 and pitch 1.
-pub const ACTIVATE_WOOD: (&str, f32, f32) = ("minecraft:entity.boat.paddle_land", 0.75 * 3.0, 1.5);
+pub const ACTIVATE_WOOD: (&str, f32, f32) = ("create:saw_activate_wood", 0.75 * 3.0, 1.5);
 /// `AllSoundEvents.SAW_ACTIVATE_STONE`'s event.
-pub const ACTIVATE_STONE: (&str, f32, f32) =
-    ("minecraft:ui.stonecutter.take_result", 0.125 * 3.0, 1.25);
+pub const ACTIVATE_STONE: (&str, f32, f32) = ("create:saw_activate_stone", 0.125 * 3.0, 1.25);
 
 /// `SawBlockEntity.tickAudio`: the item it cut, once (`playEvent`), at volume 3; wood when its
 /// block's sound type is `SoundType.WOOD`, stone otherwise.
@@ -378,11 +377,11 @@ mod tests {
     fn a_saw_sounds_once_as_it_cuts_wood_or_stone() {
         assert_eq!(
             cut_sound(true),
-            vec![("minecraft:entity.boat.paddle_land", 2.25, 1.5)]
+            vec![("create:saw_activate_wood", 2.25, 1.5)]
         );
         assert_eq!(
             cut_sound(false),
-            vec![("minecraft:ui.stonecutter.take_result", 0.375, 1.25)]
+            vec![("create:saw_activate_stone", 0.375, 1.25)]
         );
         assert!(cut_started(true, false, 32.0));
         assert!(!cut_started(true, true, 32.0), "the same cut again");

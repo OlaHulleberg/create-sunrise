@@ -21,7 +21,7 @@ use crate::glue::owned::OwnedInventory as _;
 use crate::platform::{
     ClientHost, DrawContext, Flow, Host, ItemStack, PlayerRef, ScreenCharTypedPreEvent,
     ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent, ScreenMouseScrolledPreEvent,
-    ScreenRenderPostEvent, ScreenView, ServerHost, SoundPlay, Tag, Text,
+    ScreenRenderPostEvent, ScreenView, ServerHost, Tag, Text,
 };
 use std::cell::RefCell;
 
@@ -125,18 +125,9 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
     let (Some(kind), Some(pos)) = (r.u8(), r.pos()) else {
         return;
     };
-    let Some(dimension) = player.dimension(&*host).map(|d| d.to_string()) else {
+    let Some(dimension) = net::configurable(&*host, player, pos, 20.0) else {
         return;
     };
-    let Some(at) = player.entity().position(&*host) else {
-        return;
-    };
-    let d2: f64 = (0..3)
-        .map(|i| (at[i] - f64::from(pos[i]) - 0.5).powi(2))
-        .sum();
-    if d2 > 8.0 * 8.0 {
-        return;
-    }
     let Some(mut lv) = ServerLevel::new(host, &dimension) else {
         return;
     };
@@ -826,7 +817,10 @@ fn blink() -> bool {
 }
 
 fn click_sound(host: &dyn ClientHost) {
-    host.play_local_sound(&SoundPlay::ui("minecraft:ui.button.click"), 0);
+    host.play_local_sound(
+        &crate::glue::items::gadget_gui::ui_sound("minecraft:ui.button.click", 1.0, 1.0),
+        0,
+    );
 }
 
 /// `startEditing`: the card's name in the box (a new card's "New Category").

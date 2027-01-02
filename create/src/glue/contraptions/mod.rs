@@ -1044,7 +1044,7 @@ pub(super) fn reach(lv: &ServerLevel<'_>, p: [i32; 3]) -> create_engine::contrap
 
 /// `AllSoundEvents.CONTRAPTION_ASSEMBLE` or `CONTRAPTION_DISASSEMBLE` as `playOnServer` plays
 /// them: at the block, volume 1, pitch 1, to everyone near it (the source is blocks).
-pub(super) fn contraption_sound(lv: &mut ServerLevel<'_>, pos: [i32; 3], assembling: bool) {
+pub(crate) fn contraption_sound(lv: &mut ServerLevel<'_>, pos: [i32; 3], assembling: bool) {
     contraption_sound_v(lv, pos, assembling, 1.0, 1.0);
 }
 
@@ -1057,18 +1057,20 @@ pub(super) fn contraption_sound_v(
     volume: f32,
     pitch: f32,
 ) {
-    lv.level.play_sound(
+    let entry = if assembling {
+        &create_engine::sound::CONTRAPTION_ASSEMBLE[..]
+    } else {
+        &create_engine::sound::CONTRAPTION_DISASSEMBLE[..]
+    };
+    let source = crate::platform::SoundSource::Blocks;
+    crate::glue::processing::play_entry(
         &mut *lv.host,
-        if assembling {
-            "create:contraption_assemble"
-        } else {
-            "create:contraption_disassemble"
-        },
+        lv.level,
         center(pos),
-        crate::platform::SoundSource::Blocks,
+        source,
+        entry,
         volume,
         pitch,
-        None,
     );
 }
 

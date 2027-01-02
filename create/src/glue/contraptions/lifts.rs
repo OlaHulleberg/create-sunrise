@@ -1558,24 +1558,20 @@ pub(super) fn elevator_controls_clicked(
     ];
     let pos = at.map(|v| v.floor() + 0.5);
     let blocks = crate::platform::SoundSource::Blocks;
-    lv.level.play_sound(
-        &mut *lv.host,
-        "create:controller_click",
-        pos,
-        blocks,
-        1.0,
-        1.5,
-        None,
-    );
-    lv.level.play_sound(
-        &mut *lv.host,
-        "create:contraption_assemble",
-        pos,
-        blocks,
-        0.75,
-        0.8,
-        None,
-    );
+    for (entry, volume, pitch) in [
+        (&create_engine::sound::CONTROLLER_CLICK[..], 1.0, 1.5),
+        (&create_engine::sound::CONTRAPTION_ASSEMBLE[..], 0.75, 0.8),
+    ] {
+        crate::glue::processing::play_entry(
+            &mut *lv.host,
+            lv.level,
+            pos,
+            blocks,
+            entry,
+            volume,
+            pitch,
+        );
+    }
     let Some(y) = target else {
         return true;
     };
@@ -4133,6 +4129,7 @@ mod tests {
                         1,
                         "it arrives at the floor below"
                     );
+                    assert_eq!(s.sounds_volume.last(), Some(&(0.35 * 0.75, 0.75 * 0.8)));
                 });
             },
         );
