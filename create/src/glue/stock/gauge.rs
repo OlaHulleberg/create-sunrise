@@ -1291,16 +1291,11 @@ pub(super) fn relocate(lv: &mut ServerLevel<'_>, player: PlayerRef, from: PanelP
     if !air && !gauge || gauge && existing != state {
         return;
     }
-    // `canSurvive` (the client asks it before sending): a sturdy face behind it.
+    // `canSurvive` (the client asks it before sending): any collision behind it.
     if !gauge && let Some((face, facing)) = orientation(lv, from.0) {
         let o = fx::connected_direction(face, facing).offset();
         let behind = [to.0[0] - o[0], to.0[1] - o[1], to.0[2] - o[2]];
-        let side = crate::glue::decor::face_of(fx::connected_direction(face, facing));
-        let sturdy = lv
-            .level
-            .block_face_sturdy(&*lv.host, behind, side, crate::platform::SupportType::Full)
-            .unwrap_or(false);
-        if !sturdy {
+        if !crate::glue::faces::collides(lv.level, &*lv.host, behind) {
             say(lv.host, player, "create.factory_panel.relocation_aborted");
             return;
         }

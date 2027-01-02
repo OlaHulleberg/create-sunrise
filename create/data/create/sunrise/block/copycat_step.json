@@ -7,7 +7,8 @@
     "sounds": "minecraft:gold_block",
     "render_shape": "ENTITYBLOCK_ANIMATED",
     "dynamic_light": true,
-    "occludes": false
+    "occludes": false,
+    "spawn_rule": "never"
   },
   "item": true,
   "components": {

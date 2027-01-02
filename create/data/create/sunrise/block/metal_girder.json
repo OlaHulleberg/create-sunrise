@@ -4,15 +4,17 @@
     "hardness": 3.0,
     "explosion_resistance": 6.0,
     "requires_tool": true,
-    "sounds": "minecraft:netherite_block"
+    "sounds": "minecraft:netherite_block",
+    "spawn_rule": "never"
   },
   "item": true,
   "shapes": {
     "properties": [
-      "x"
+      "x",
+      "z"
     ],
     "values": {
-      "true": [
+      "true,true": [
         [
           0.0,
           0.125,
@@ -38,7 +40,17 @@
           0.8125
         ]
       ],
-      "false": [
+      "true,false": [
+        [
+          0.0,
+          0.125,
+          0.25,
+          1.0,
+          0.875,
+          0.75
+        ]
+      ],
+      "false,true": [
         [
           0.25,
           0.125,
@@ -46,7 +58,9 @@
           0.75,
           0.875,
           1.0
-        ],
+        ]
+      ],
+      "false,false": [
         [
           0.25,
           0.0,

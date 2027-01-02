@@ -8,6 +8,7 @@ use super::super::persist;
 use super::super::server::ServerLevel;
 use super::super::states;
 use super::{add, block_of, creative, dir, flag, girders, prop, with, with_props};
+use crate::glue::faces::{self, Support};
 use crate::platform::{
     BlockFace, BlockState, Hand, HostBlockStates, HostSide, InteractionResult, ItemPart, ItemStack,
     LevelHost, OnBlockPlacedByEvent, PlayerRef, Registrar, ServerHost, SoundSource,
@@ -17,11 +18,31 @@ use create_engine::Block;
 use create_engine::decor;
 use create_engine::kinetics::{Axis, Dir};
 
+const STANDS: [(Block, Stands); 12] = [
+    (Block::AnalogLever, Stands::Attached),
+    (Block::PoweredLatch, Stands::Diode),
+    (Block::PoweredToggleLatch, Stands::Diode),
+    (Block::PulseExtender, Stands::Diode),
+    (Block::PulseRepeater, Stands::Diode),
+    (Block::PulseTimer, Stands::Diode),
+    (Block::ControllerRail, Stands::Rail),
+    (Block::CartAssembler, Stands::Rail),
+    (Block::PeculiarBell, Stands::Bell),
+    (Block::HauntedBell, Stands::Bell),
+    (Block::MechanicalHarvester, Stands::Actor),
+    (Block::MechanicalPlough, Stands::Actor),
+];
+
 pub(super) fn register(r: &mut dyn Registrar) {
     for block in [Block::FactoryGauge, Block::Placard] {
         states::block_part(r, block, LenientSupport);
     }
     states::block_part(r, Block::Clipboard, ClipboardSupport);
+    for (block, stands) in STANDS {
+        states::block_part(r, block, stands);
+    }
+    let roller = r.item_key("create:mechanical_roller");
+    r.item_part(roller, RollerItem);
     for block in [
         Block::DeskBell,
         Block::ItemHatch,
@@ -392,6 +413,107 @@ impl crate::platform::BlockPart for LenientSupport {
     }
 }
 
+/// What a block of Create's that is a vanilla block's subclass needs to stand, as that class
+/// asks it.
+#[derive(Clone, Copy)]
+pub(super) enum Stands {
+    /// `FaceAttachedHorizontalDirectionalBlock`: a sturdy face behind it.
+    Attached,
+    /// `DiodeBlock`: a rigid top below.
+    Diode,
+    /// `BaseRailBlock`: the same, and where it climbs to.
+    Rail,
+    /// `BellBlock`: a sturdy face, or a centre to hang from.
+    Bell,
+    /// `AttachedActorBlock`: a solid side behind it, asked as it is placed.
+    Actor,
+}
+
+#[crate::platform::sunrise_part]
+impl crate::platform::BlockPart for Stands {
+    fn can_survive(
+        &self,
+        level: crate::platform::LevelSide<'_>,
+        event: &mut crate::platform::CanSurviveEvent,
+    ) -> Option<bool> {
+        let (level, _) = states::level_view(level);
+        self.stands(level, event.state, [event.pos.x, event.pos.y, event.pos.z])
+    }
+}
+
+impl Stands {
+    /// None where it can't be read: the template's rule then.
+    fn stands(self, level: &dyn LevelHost, state: BlockState, pos: [i32; 3]) -> Option<bool> {
+        let text = level.state_string(state)?;
+        let (_, props) = states::split(&text);
+        let get = |k: &str| props.iter().find(|(a, _)| *a == k).map(|(_, v)| *v);
+        let facing = || get("facing").and_then(super::dir_named);
+        let on = |d: Dir, support| faces::sturdy_in(level, add(pos, d), d.opposite(), support);
+        match self {
+            Stands::Attached => {
+                let (_, info) = states::level_info(level, state)?;
+                let away = create_engine::factory::connected_direction(info.face?, info.facing?);
+                on(away.opposite(), Support::Full)
+            }
+            Stands::Diode => on(Dir::Down, Support::Rigid),
+            Stands::Rail => {
+                let climbs = get("shape")?
+                    .strip_prefix("ascending_")
+                    .and_then(super::dir_named);
+                let below = on(Dir::Down, Support::Rigid)?;
+                let up = match climbs {
+                    Some(d) => faces::sturdy_in(level, add(pos, d), Dir::Up, Support::Rigid)?,
+                    None => true,
+                };
+                Some(below && up)
+            }
+            Stands::Bell => match get("attachment")? {
+                "floor" => on(Dir::Down, Support::Full),
+                "ceiling" => on(Dir::Up, Support::Center),
+                _ => on(facing()?, Support::Full),
+            },
+            Stands::Actor => {
+                let facing = facing()?;
+                faces::solid_side_in(level, add(pos, facing.opposite()), facing)
+            }
+        }
+    }
+}
+
+/// `RollerBlockItem.place`: a roller clicked onto a full floor goes one block above it.
+struct RollerItem;
+
+#[crate::platform::sunrise_part]
+impl ItemPart for RollerItem {
+    fn placement_context(
+        &self,
+        level: crate::platform::LevelSide<'_>,
+        event: &mut crate::platform::PlacementContextEvent<'_>,
+    ) -> Option<Option<crate::platform::world::snapshots::PlacementContext>> {
+        let (level, _) = states::level_view(level);
+        let mut context = event.context.clone();
+        let pos = [context.pos.x, context.pos.y, context.pos.z];
+        let (hit, at) = off_the_floor(level, pos, dir(context.face))?;
+        context.hit_pos = crate::platform::BlockPos::new(hit[0], hit[1], hit[2]);
+        context.pos = crate::platform::BlockPos::new(at[0], at[1], at[2]);
+        context.replace_clicked = hit == at;
+        Some(Some(context))
+    }
+}
+
+/// `BlockPlaceContext.at` the cell above `pos`, as if clicked on `face`: that cell and where the
+/// block goes, which is past it where it is taken. None where no full floor is under `pos`.
+fn off_the_floor(level: &dyn LevelHost, pos: [i32; 3], face: Dir) -> Option<([i32; 3], [i32; 3])> {
+    if !faces::collision_full(level, add(pos, Dir::Down), Dir::Up)? {
+        return None;
+    }
+    let above = add(pos, Dir::Up);
+    let free = level
+        .block_states()
+        .replaceable(level.block_state(above)?)?;
+    Some((above, if free { above } else { add(above, face) }))
+}
+
 /// `ClipboardBlock.canSurvive`, which its lever template is stricter than.
 struct ClipboardSupport;
 
@@ -447,6 +569,70 @@ mod tests {
                         }
                         s.place(on, "minecraft:air");
                     }
+                });
+            },
+        );
+    }
+
+    const DEPOT: &str = "create:depot";
+    const CASING: &str = "create:brass_casing";
+
+    /// What Create's blocks stand on is the block's own shape: a depot, which ends three pixels
+    /// below the top, is declared from a full block.
+    #[test]
+    fn blocks_stand_on_the_sides_a_block_has() {
+        isolated_assembly(
+            "glue::decor::place::tests::blocks_stand_on_the_sides_a_block_has",
+            || {
+                const LEVER: &str = "create:analog_lever[face=floor,facing=east,powered=false]";
+                const WALL_LEVER: &str = "create:analog_lever[face=wall,facing=east,powered=false]";
+                const LATCH: &str = "create:powered_latch[facing=east]";
+                const RAIL: &str = "create:controller_rail[shape=north_south]";
+                const CLIMBS: &str = "create:controller_rail[shape=ascending_east]";
+                const BELL: &str = "create:peculiar_bell[attachment=floor,facing=east]";
+                const HUNG: &str = "create:peculiar_bell[attachment=ceiling,facing=east]";
+                const PLOUGH: &str = "create:mechanical_plough[facing=east]";
+                const ROLLER: &str = "create:mechanical_roller[facing=east]";
+                let cases = [
+                    (LEVER, 0, Stands::Attached, [0, 63, 0]),
+                    (WALL_LEVER, 1, Stands::Attached, [-1, 64, 0]),
+                    (LATCH, 0, Stands::Diode, [0, 63, 0]),
+                    (RAIL, 0, Stands::Rail, [0, 63, 0]),
+                    (BELL, 0, Stands::Bell, [0, 63, 0]),
+                    (PLOUGH, 0, Stands::Actor, [-1, 64, 0]),
+                ];
+                let more = [(CLIMBS, 1), (HUNG, 1), (ROLLER, 0), (DEPOT, 0), (CASING, 0)];
+                let extra: Vec<_> = cases.iter().map(|c| (c.0, c.1)).chain(more).collect();
+                let (mut s, world) = TestServer::with_extra_states(&[], &extra, |_| ());
+                let depot = s.state(DEPOT);
+                s.outlines.insert(depot, [0.0, 0.0, 0.0, 1.0, 0.8125, 1.0]);
+                with_test_world(world, || {
+                    let at = [0, 64, 0];
+                    let put = |s: &mut TestServer, text, stands: Stands| {
+                        let state = s.state(text);
+                        stands.stands(&s.level_view(), state, at)
+                    };
+                    for (text, _, stands, on) in cases {
+                        for (block, holds) in [(CASING, true), (DEPOT, false)] {
+                            s.place(on, block);
+                            assert_eq!(put(&mut s, text, stands), Some(holds), "{text} {block}");
+                        }
+                        s.place(on, "minecraft:air");
+                    }
+                    s.place([0, 63, 0], CASING);
+                    for (block, holds) in [(CASING, true), (DEPOT, false)] {
+                        s.place([1, 64, 0], block);
+                        assert_eq!(put(&mut s, CLIMBS, Stands::Rail), Some(holds), "{block}");
+                    }
+                    s.place([0, 65, 0], DEPOT);
+                    assert_eq!(put(&mut s, HUNG, Stands::Bell), Some(true));
+
+                    let north = |s: &TestServer| off_the_floor(&s.level_view(), at, Dir::North);
+                    assert_eq!(north(&s), Some(([0, 65, 0], [0, 65, -1])));
+                    s.place([0, 65, 0], "minecraft:air");
+                    assert_eq!(north(&s), Some(([0, 65, 0], [0, 65, 0])));
+                    s.place([0, 63, 0], DEPOT);
+                    assert_eq!(north(&s), None);
                 });
             },
         );

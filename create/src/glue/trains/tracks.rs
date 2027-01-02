@@ -22,6 +22,7 @@ use super::super::world::{level_index, with_world};
 use super::saved;
 use crate::glue::clients::PerClient;
 use crate::glue::config;
+use crate::glue::faces::{self, Support};
 use crate::glue::items;
 use crate::glue::names::Named as _;
 use crate::platform::world::snapshots::PlacementSource;
@@ -238,7 +239,7 @@ pub(super) fn state_for_placement(
 /// The shape a track at `pos` takes in `level` for the horizontal look `flat`.
 fn shape_in(level: &dyn LevelHost, flat: [f64; 3], pos: [i32; 3]) -> TrackShape {
     placement_shape(flat, pos, |p, face| {
-        crate::glue::level_face_sturdy(level, p, face)
+        faces::sturdy_in(level, p, face, Support::Full) == Some(true)
     })
 }
 
@@ -278,7 +279,7 @@ pub(super) fn placed_at(
     }
     let yaw = player.entity().rotation(host).map_or(0.0, |r| r[0]);
     let shape = placement_shape(placement_look(look, yaw), pos, |p, face| {
-        crate::glue::face_sturdy(level, host, p, face)
+        faces::sturdy(level, host, p, face, Support::Full)
     });
     let base = super::track_materials::block_default(host, material)?;
     let state = super::with_props(host, base, &[("shape", shape.name())])?;

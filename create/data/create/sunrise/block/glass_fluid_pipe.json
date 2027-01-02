@@ -5,7 +5,8 @@
     "explosion_resistance": 6.0,
     "requires_tool": true,
     "sounds": "minecraft:copper_block",
-    "occludes": false
+    "occludes": false,
+    "spawn_rule": "never"
   },
   "item": false,
   "shapes": {

@@ -7,10 +7,11 @@
 use super::super::server::ServerLevel;
 use super::super::states;
 use super::{add, block_of, dir_named, prop, with_props};
+use crate::glue::faces::{self, Support};
 use crate::platform::{
     BlockClick, BlockState, CanSurviveEvent, CellVisibility, ClientHost, HostBlockStates as _,
-    InteractionResult, PlayerRef, Registrar, SectionCell, SectionVisibility,
-    SectionVisibilityInput, SupportType, UseItemOnEvent,
+    InteractionResult, LevelHost, PlayerRef, Registrar, SectionCell, SectionVisibility,
+    SectionVisibilityInput, UseItemOnEvent,
 };
 use create_engine::kinetics::Dir;
 use create_engine::{Block, ladder};
@@ -108,23 +109,30 @@ fn facing_in(text: &str) -> Option<Dir> {
         .and_then(|(_, v)| dir_named(v))
 }
 
+/// Whether something holds the metal ladder `state` at `pos`.
+fn held(level: &dyn LevelHost, state: BlockState, pos: [i32; 3]) -> Option<bool> {
+    let facing = facing_in(&level.state_string(state)?)?;
+    let above = level.block_state(add(pos, Dir::Up))?;
+    let up = level.state_string(above)?;
+    if above.block() == state.block() && facing_in(&up) == Some(facing) {
+        return Some(true);
+    }
+    faces::sturdy_in(level, add(pos, facing.opposite()), facing, Support::Full)
+}
+
 struct Ladder;
 
 #[crate::platform::sunrise_part]
 impl crate::platform::BlockPart for Ladder {
-    /// `MetalLadderBlock.canSurvive`: the same ladder facing the same way above holds it; else
-    /// the ladder's own rule (a sturdy wall behind).
+    /// `MetalLadderBlock.canSurvive`: a sturdy wall behind, or the same ladder facing the
+    /// same way above.
     fn can_survive(
         &self,
         level: crate::platform::LevelSide<'_>,
         event: &mut CanSurviveEvent,
     ) -> Option<bool> {
         let (level, _) = states::level_view(level);
-        let text = level.state_string(event.state)?;
-        let facing = facing_in(&text)?;
-        let above = level.block_state([event.pos.x, event.pos.y + 1, event.pos.z])?;
-        let up = level.state_string(above)?;
-        (above.block() == event.state.block() && facing_in(&up) == Some(facing)).then_some(true)
+        held(level, event.state, [event.pos.x, event.pos.y, event.pos.z])
     }
 
     /// `MetalLadderBlock.useItemOn`: the placement helper, not sneaking.
@@ -165,10 +173,7 @@ pub(super) fn use_ladder(
 /// the same ladder facing the same way above.
 fn holds(lv: &ServerLevel<'_>, pos: [i32; 3], state: BlockState, facing: Dir) -> bool {
     let behind = add(pos, facing.opposite());
-    let wall =
-        lv.level
-            .block_face_sturdy(&*lv.host, behind, super::face_of(facing), SupportType::Full)
-            == Some(true);
+    let wall = faces::sturdy(lv.level, &*lv.host, behind, facing, Support::Full);
     let above = [pos[0], pos[1] + 1, pos[2]];
     wall || lv.block_state(above).is_some_and(|up| {
         up.block() == state.block()
@@ -256,5 +261,44 @@ pub(super) fn check(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     };
     if !holds(lv, pos, state, facing) {
         lv.destroy_block(pos, true);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+    use crate::glue::world::with_test_world;
+
+    #[test]
+    fn a_ladder_hangs_on_a_sturdy_wall_or_the_ladder_above() {
+        isolated_assembly(
+            "glue::decor::ladders::tests::a_ladder_hangs_on_a_sturdy_wall_or_the_ladder_above",
+            || {
+                const LADDER: &str = "create:copper_ladder[facing=east,waterlogged=false]";
+                const TURNED: &str = "create:copper_ladder[facing=north,waterlogged=false]";
+                const PIPE: &str = "create:fluid_pipe";
+                const CASING: &str = "create:brass_casing";
+                let extra = [(LADDER, 0), (TURNED, 1), (PIPE, 0), (CASING, 0)];
+                let (mut s, world) = TestServer::with_extra_states(&[], &extra, |_| ());
+                let pipe = s.state(PIPE);
+                s.outlines.insert(pipe, [0.25, 0.25, 0.0, 0.75, 0.75, 1.0]);
+                with_test_world(world, || {
+                    let ladder = s.state(LADDER);
+                    for (above, wall, holds) in [
+                        ("minecraft:air", CASING, true),
+                        ("minecraft:air", PIPE, false),
+                        ("minecraft:air", "minecraft:air", false),
+                        (LADDER, "minecraft:air", true),
+                        (TURNED, PIPE, false),
+                    ] {
+                        s.place([0, 65, 0], above);
+                        s.place([-1, 64, 0], wall);
+                        let held = held(&s.level_view(), ladder, [0, 64, 0]);
+                        assert_eq!(held, Some(holds), "{wall} under {above}");
+                    }
+                });
+            },
+        );
     }
 }
