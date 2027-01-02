@@ -4048,6 +4048,61 @@ mod tests {
     }
 
     #[test]
+    fn a_row_put_down_over_some_ticks_may_save_short_sizes_but_has_right_figures() {
+        // A part that joins without adding stress is told the size, and nobody else is
+        // (`KineticNetwork.add`, `updateNetwork`). Put down in one tick, all are told.
+        for (split, rising) in (0..243).flat_map(|n| [(n, true), (n, false)]) {
+            for press in [None, Some(4)] {
+                let ticks: [i32; 5] = std::array::from_fn(|i| split / 3i32.pow(i as u32) % 3);
+                let mut k = Kinetics::new();
+                for t in 0..3 {
+                    let mut now: Vec<usize> = (0..5).filter(|&i| ticks[i] == t).collect();
+                    if !rising {
+                        now.reverse();
+                    }
+                    for i in now {
+                        let mut part = match i {
+                            0 => motor(Dir::East, 16.0),
+                            _ => Part::shaft(Axis::X),
+                        };
+                        if i == 2 {
+                            part.speed_changed = SpeedChanged::StressGauge;
+                        }
+                        part.impact = if press == Some(i) { 8.0 } else { 0.0 };
+                        k.set([i as i32, 8, 0], part);
+                    }
+                    solve(&mut k);
+                }
+                solve(&mut k);
+                let saved: [SavedNetwork; 5] = std::array::from_fn(|i| {
+                    let saved = k.saved_state([i as i32, 8, 0]).unwrap();
+                    saved.network.unwrap()
+                });
+                let stress = if press.is_some() { 128.0 } else { 0.0 };
+                let case = (ticks, rising, press);
+                assert!(
+                    saved
+                        .iter()
+                        .all(|n| (n.stress, n.capacity) == (stress, 1024.0)),
+                    "{case:?}: {saved:?}"
+                );
+                let with_motor = ticks.iter().take_while(|&&t| t <= ticks[0]).count();
+                let told = |i: usize| match press {
+                    Some(_) => 5,
+                    None if i < with_motor => with_motor as u32,
+                    None => i as u32 + 1,
+                };
+                // One that joins in its own first turn is told again here as that turn ends.
+                let sizes = saved.map(|n| n.size);
+                let least: [u32; 5] = std::array::from_fn(told);
+                let within = (0..5).all(|i| (least[i]..=5).contains(&sizes[i]));
+                assert!(within, "{case:?}: {sizes:?}, Create's {least:?}");
+                assert_eq!(k.network_membership([1, 8, 0]).unwrap().1, 5, "{case:?}");
+            }
+        }
+    }
+
+    #[test]
     fn an_unloaded_member_counts_as_stale() {
         let mut k = Kinetics::new();
         k.set([0, 0, 0], motor(Dir::East, 16.0));
