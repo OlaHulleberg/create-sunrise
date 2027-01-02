@@ -223,6 +223,22 @@ fn large_facing(axis: Axis) -> Dir {
     }
 }
 
+/// The wheel part `d` of `block` in its wood; none for another part.
+pub(in crate::glue) fn part(
+    block: Block,
+    d: &create_engine::client::Draw,
+    extension: bool,
+    wood: &str,
+) -> Option<BlockState> {
+    let facing = match d.model {
+        Model::WaterWheel(f) => f,
+        Model::Own => large_facing(d.axis),
+        _ => return None,
+    };
+    let key = partial(block, extension, wood)?;
+    states::resolve(key, &[("facing", kinetics::dir_name(facing))])
+}
+
 /// `WaterWheelRenderer`: the wheel in its material, turning on its axis.
 pub(super) struct Drawn;
 
@@ -262,21 +278,12 @@ impl Drawn {
         // `WaterWheelVisual.collectCrumblingInstances`.
         event.draw.crumbling(true);
         for d in create_engine::client::draws(block, &info, event.at(), speeds) {
-            let facing = match d.model {
-                Model::WaterWheel(f) => f,
-                Model::Own => large_facing(d.axis),
-                _ => continue,
-            };
-            let Some(part) = partial(block, extension, wood) else {
+            let Some(part) = part(block, &d, extension, wood) else {
                 continue;
             };
             let draw = &mut *event.draw;
             draw.spin(axis_vector(d.axis), [0.5; 3], d.rpm * 0.3, d.phase);
-            crate::glue::states::draw_block(
-                &mut *draw,
-                part,
-                &[("facing", kinetics::dir_name(facing))],
-            );
+            draw.block(part);
             draw.still();
         }
         event.draw.keep();

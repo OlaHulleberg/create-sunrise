@@ -374,11 +374,11 @@ fn draw_dials(event: &mut crate::glue::Submit<'_>, info: &StateInfo) {
     } else {
         n.needle.state
     };
-    draw_dials_at(event, facing, info.along_first, progress);
+    draw_dials_at(event.draw, facing, info.along_first, progress);
 }
 
-fn draw_dials_at(
-    event: &mut crate::glue::Submit<'_>,
+pub(super) fn draw_dials_at(
+    draw: &mut dyn crate::platform::BlockEntityDrawContext,
     facing: create_engine::kinetics::Dir,
     along_first: bool,
     progress: f32,
@@ -389,7 +389,6 @@ fn draw_dials_at(
     };
     for face in dial_faces(facing, axis) {
         let pose = dial_pose(face, progress);
-        let draw = &mut *event.draw;
         draw.push();
         draw.translate(pose.offset);
         draw.rotate_about(axis_vector(pose.axis), pose.angle, [0.5; 3]);

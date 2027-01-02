@@ -483,7 +483,7 @@ fn shown_diode(block: Block, nbt: &Compound, now: i64) -> f32 {
 
 /// `AnalogLeverRenderer`: the handle turned by the lever's (chased) state, and the indicator
 /// (`AllPartialModels.ANALOG_LEVER_INDICATOR`) from dark to bright red with it.
-fn draw_lever(
+pub(in crate::glue) fn draw_lever(
     host: &dyn ClientHost,
     draw: &mut dyn BlockEntityDrawContext,
     state: f32,

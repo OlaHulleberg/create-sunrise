@@ -90,6 +90,11 @@ pub fn client() -> Arc<Client> {
     CHOICES.with_borrow(Arc::clone)
 }
 
+/// The file the player's choices are in.
+pub fn client_file() -> Option<PathBuf> {
+    CLIENT_FILE.with_borrow(Option::clone)
+}
+
 pub struct Config;
 
 impl Subsystem for Config {
@@ -199,7 +204,7 @@ pub(in crate::glue) fn save_client(changes: &[Change]) -> Result<(), Box<Text>> 
     let Ok(new) = client().changed(changes) else {
         return Ok(());
     };
-    let file = CLIENT_FILE.with_borrow(Option::clone);
+    let file = client_file();
     let new = write(file.as_deref(), &new, changes).map_err(|e| {
         log::error!("[create] the settings can't be saved: {e}");
         Box::new(not_saved(&e))
