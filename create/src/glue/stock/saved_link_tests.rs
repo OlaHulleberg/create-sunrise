@@ -1713,7 +1713,7 @@ fn stores_at_one_position_of_two_levels_are_two() {
         assert_eq!(nether_sees(s, &coal), 20);
         // The End has the same at the same place.
         ticked(&[0, 1, 2]);
-        let link = with(0, |n| n.links[&POS].clone());
+        let link = with(0, |n| n.links[&POS]);
         with(2, |n| n.links.insert(POS, link));
         let mut look = levels::seen(0, NET);
         look[0].1.as_mut().unwrap().0.0 = 2;
