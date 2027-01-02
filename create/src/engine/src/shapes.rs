@@ -478,10 +478,20 @@ pub fn supports(boxes: &[Aabb], face: Dir, support: Support) -> bool {
 }
 
 /// A block's collision shape as `getCollisionShape` gives it when asked without an entity:
-/// `boxes`, the declared one, but for fluid tanks (`CAMPFIRE_SMOKE_CLIP`) and blaze burners
-/// (`HEATER_BLOCK_SPECIAL_COLLISION_SHAPE`).
-pub fn bare_collision(block: Option<Block>, boxes: Vec<Aabb>) -> Vec<Aabb> {
+/// `boxes`, the declared one, but for fluid tanks (`CAMPFIRE_SMOKE_CLIP`), blaze burners
+/// (`HEATER_BLOCK_SPECIAL_COLLISION_SHAPE`) and basins, declared as items meet them, whose rim
+/// reaches the top (`BASIN_BLOCK_SHAPE`).
+pub fn bare_collision(block: Option<Block>, mut boxes: Vec<Aabb>) -> Vec<Aabb> {
     match block {
+        Some(Block::Basin) => {
+            boxes.extend([
+                px(0.0, 2.0, 0.0, 16.0, 16.0, 2.0),
+                px(0.0, 2.0, 14.0, 16.0, 16.0, 16.0),
+                px(0.0, 2.0, 0.0, 2.0, 16.0, 16.0),
+                px(14.0, 2.0, 0.0, 16.0, 16.0, 16.0),
+            ]);
+            boxes
+        }
         Some(Block::FluidTank | Block::CreativeFluidTank) => {
             vec![px(0.0, 4.0, 0.0, 16.0, 16.0, 16.0)]
         }
@@ -547,7 +557,7 @@ mod tests {
     }
 
     #[test]
-    fn girders_tanks_and_burners_support_by_shapes_of_their_own() {
+    fn girders_tanks_burners_and_basins_support_by_shapes_of_their_own() {
         let beam = vec![px(0.0, 2.0, 4.0, 16.0, 14.0, 12.0)];
         let girder = support_shape(Some(Block::MetalGirder), beam.clone());
         assert!(supports(&girder, Dir::Up, Support::Center));
@@ -558,6 +568,12 @@ mod tests {
         assert!(!face_full(&bare_collision(tank, cube.clone()), Dir::North));
         let burner = bare_collision(Some(Block::BlazeBurner), cube);
         assert!(face_full(&burner, Dir::Down) && !face_full(&burner, Dir::Up));
+        // A latch or a rail stands on a basin's rim, a lever doesn't.
+        let low = vec![px(0.0, 2.0, 0.0, 16.0, 13.0, 16.0)];
+        assert!(!supports(&low, Dir::Up, Support::Rigid));
+        let basin = support_shape(Some(Block::Basin), low);
+        assert!(supports(&basin, Dir::Up, Support::Rigid));
+        assert!(!supports(&basin, Dir::Up, Support::Full));
     }
 
     #[test]

@@ -1219,4 +1219,32 @@ mod tests {
             },
         );
     }
+
+    #[test]
+    fn a_chute_throws_at_a_block_without_a_full_side() {
+        crate::glue::trains::test_server::isolated_assembly(
+            "glue::logistics::chute::tests::a_chute_throws_at_a_block_without_a_full_side",
+            || {
+                const PIPE: &str = "create:fluid_pipe";
+                const CASING: &str = "create:brass_casing";
+                let (mut s, world) =
+                    crate::glue::trains::test_server::TestServer::with_extra_states(
+                        &[],
+                        &[(PIPE, 0), (CASING, 0)],
+                        |_| (),
+                    );
+                let pipe = s.state(PIPE);
+                s.outlines.insert(pipe, [0.25, 0.25, 0.0, 0.75, 0.75, 1.0]);
+                crate::glue::world::with_test_world(world, || {
+                    let at = [0, 64, 0];
+                    for (block, falls) in [(PIPE, true), (CASING, false)] {
+                        s.place(at, block);
+                        for up in [false, true] {
+                            assert_eq!(falls_through(&s.level(), at, up), falls, "{block} {up}");
+                        }
+                    }
+                });
+            },
+        );
+    }
 }

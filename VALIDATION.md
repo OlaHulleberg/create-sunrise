@@ -20,7 +20,7 @@ survival with 20 health and no effects. Both modes gave the same, and every item
 | A copper ladder or analog lever on a pipe's side; a ladder, harvester or plough on a depot's side | hangs there | can't be placed; on a casing it can |
 | A mechanical roller clicked onto a brass casing | on the casing | a block higher, as Create puts it over a full floor; on a depot right above it |
 | Andesite scaffolding on a depot | without its foot | with it |
-| A belt ending at a pipe or a track | its items wait | thrown off; they wait at a casing and at stone in both |
+| A belt ending at a pipe, a track, a fluid tank, a blaze burner, a turntable, a white sail or soul sand | its items wait | thrown off; they wait at a casing and at stone in both |
 | A chute over a pipe or a stressometer | its items wait | they fall out |
 | An item drain beside a pipe or a girder | its item waits | thrown off |
 | The edge of a table cloth toward a pipe or a basin; toward a stone slab | culled; drawn | drawn; culled |
@@ -35,8 +35,14 @@ A torch, lever, button, rail, repeater and redstone dust still stand on a depot 
 What the game answers was read for every state of every block (33,212 states of 643 blocks), and compared by script with the shapes: 184 blocks have a side that is
 wrong in some state.
 
-Held by tests only: rails and latches by the rigid rim, a bell on a wall, climbing controller rails, tanks' and burners' own shapes, leaves. Without a test or play: a
-mechanical crafter throwing out, tunnels, the blueprint, the worldshaper, souls, a shop's price tag and moving a gauge, which ask the same way.
+4797 blocks of 65 kinds on 78 kinds of support from a 0.2.15 world: all there after opening. With a stone put and taken beside each, 4342 stay (main 4519); each that only the
+branch lost was checked against Create's source. A crafting blueprint on a pipe's side falls as an item soon after opening. When a contraption lands, levers, bells and ladders on
+its depots and basins fall as items (server). A latch, a timer and a controller rail stand on a basin's rim, a lever doesn't (server). Harvesters and ploughs are refused
+on a fluid tank's side too. Also played in both modes, as Create's source says: tunnels, the blueprint, the worldshaper, joining crafters, moving a gauge.
+
+800 chutes waiting over casings (server, busy machine): a tick of 10.2 to 11.4 ms, main 7.1 to 8.6.
+
+Held by tests only: rails and latches by the rigid rim, a bell on a wall, climbing controller rails, tanks' and burners' own shapes, leaves. Without a test: belts' ends and tunnels.
 
 After the merge of main `69055fb4`, on the branch, in both modes: placing, belts and chutes passed again; the other rows were not repeated. Every check passes: `cargo fmt`, `clippy` and the tests of the mod (2626), the engine (2700),
 `tools/create-data` (87) and `tools/create-fuzz` (176 and 1); `create-data compile` writes the committed files and `registry --check` is clean. `./run.sh fuzz check` was not run.
