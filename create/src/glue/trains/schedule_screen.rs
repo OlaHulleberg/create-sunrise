@@ -524,7 +524,7 @@ pub fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data: &[u8])
 // ---------------------------------------------------------------------------------------------
 // Client
 
-/// The longest text a part takes.
+/// The longest text a part of another mod takes.
 const TEXT_MAX: usize = addon::MAX_TEXT;
 
 /// What the editor edits (`IScheduleInput`).
@@ -781,7 +781,9 @@ fn filter(f: &Field) -> fn(&str) -> bool {
 
 /// The text box of the part's kind, filled in (`initEditorSubWidgets`).
 fn filled(f: &Field) -> NameBox {
-    NameBox::new(TextBox::filtered(TEXT_MAX, &box_text(f), filter(f)))
+    // `EditBox.maxLength` where nothing sets another.
+    let max = if f.addon().is_some() { TEXT_MAX } else { 32 };
+    NameBox::new(TextBox::filtered(max, &box_text(f), filter(f)))
 }
 
 impl Editing {
@@ -4039,6 +4041,12 @@ mod tests {
     }
 
     /// `scroll.chase((int) chaseTarget, 0.7f, Chaser.EXP)`.
+    #[test]
+    fn a_part_of_create_s_takes_32_letters() {
+        let stop = Entry::station(&"x".repeat(40), Vec::new()).instruction;
+        assert_eq!(filled(&Field::Instruction(stop)).value().len(), 32);
+    }
+
     #[test]
     fn the_list_scrolls_to_its_place_over_some_ticks() {
         let mut scroll = [0.0, 0.0, 12.0];

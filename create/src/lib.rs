@@ -1481,7 +1481,10 @@ impl Hooks for Create {
         event: &mut ScreenMouseButtonPressedPreEvent<'_>,
     ) -> Flow {
         glue::trains::gui::mouse_button(Some(event.button));
-        until_cancel(|s| s.screen_mouse_pressed(&*host, event))
+        event.double_click |= glue::text_box::double_click(event.button);
+        let flow = until_cancel(|s| s.screen_mouse_pressed(&*host, event));
+        glue::text_box::pressed(event.button, flow == Flow::Cancel);
+        flow
     }
 
     fn screen_mouse_button_released_pre(

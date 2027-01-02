@@ -6,6 +6,7 @@ use super::trains::gui::{inside, millis};
 use crate::platform::client::widgets::{EditKey, utf16_len, utf16_prefix};
 use crate::platform::{ClientHost, DrawContext, Flow, Text, TextEdit};
 use create_engine::schedule::suggested_stations;
+use std::cell::Cell;
 use std::ops::Range;
 
 /// How a box's text is drawn: its colour, and whether it has a shadow.
@@ -277,6 +278,22 @@ impl TextBox {
             }
         }
     }
+}
+
+thread_local! {
+    /// The last press one of Create's screens took: its button and when.
+    static PRESSED: Cell<(i32, u128)> = const { Cell::new((-1, 0)) };
+}
+
+/// Whether a press of `button` is the second of a double click. The game counts only presses no mod took.
+pub(crate) fn double_click(button: i32) -> bool {
+    let (last, at) = PRESSED.get();
+    last == button && millis().saturating_sub(at) < 250
+}
+
+/// Whether one of Create's screens took the press of `button`.
+pub(crate) fn pressed(button: i32, taken: bool) {
+    PRESSED.set(if taken { (button, millis()) } else { (-1, 0) });
 }
 
 /// `Hooks::screen_mouse_dragged_pre`: the box clicked last selects up to the mouse.
@@ -744,6 +761,17 @@ pub(crate) mod tests {
         assert_eq!(b.text.cursor, 10);
         b.blur();
         assert!(!b.drag(&c, at(0)));
+    }
+
+    #[test]
+    fn two_quick_presses_of_a_button_are_a_double_click() {
+        pressed(0, true);
+        assert!(double_click(0) && !double_click(1));
+        std::thread::sleep(std::time::Duration::from_millis(260));
+        assert!(!double_click(0));
+        pressed(0, true);
+        pressed(0, false);
+        assert!(!double_click(0));
     }
 
     #[test]
