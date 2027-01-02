@@ -2005,9 +2005,8 @@ fn own_states(b: &CreateBlock) -> Option<Decision> {
     }
     let facing: &[&str] = &["down", "up", "north", "south", "west", "east"];
     // GirderBlock (`SharedProperties::softMetal`, netherite's sounds): `axis` (y by default),
-    // `bottom`, `top`, `x`, `z` set by the glue as Create's `updateState`. Content shapes select
-    // by one property: by `x`, AllShapes.GIRDER_CROSS when it runs along x (also for a lone x
-    // beam), else GIRDER_BEAM along z and EIGHT_VOXEL_POLE (also for a lone pole).
+    // `bottom`, `top`, `x`, `z` set by the glue as Create's `updateState`. GirderBlock.getShape:
+    // AllShapes.GIRDER_CROSS, GIRDER_BEAM along x or z, or EIGHT_VOXEL_POLE.
     if n == "metal_girder" {
         let beam_x = [0., 2., 4., 16., 14., 12.];
         let beam_z = [4., 2., 0., 12., 14., 16.];
@@ -2015,9 +2014,11 @@ fn own_states(b: &CreateBlock) -> Option<Decision> {
             "minecraft:iron_chain",
             "minecraft:netherite_block",
             true,
-            Some(json!({ "property": "x", "values": {
-                "true": px(&[beam_x, beam_z, [3., 0., 3., 13., 16., 13.]]),
-                "false": px(&[beam_z, [4., 0., 4., 12., 16., 12.]]) } })),
+            Some(json!({ "properties": ["x", "z"], "values": {
+                "true,true": px(&[beam_x, beam_z, [3., 0., 3., 13., 16., 13.]]),
+                "true,false": px(&[beam_x]),
+                "false,true": px(&[beam_z]),
+                "false,false": px(&[[4., 0., 4., 12., 16., 12.]]) } })),
             own(&[
                 ("axis", &["y", "x", "z"]),
                 ("bottom", bools),
@@ -4314,7 +4315,28 @@ pub fn declaration(b: &CreateBlock, d: &Decision) -> Option<Value> {
     if !default.is_empty() {
         doc.insert("default_state".into(), Value::Object(default));
     }
+    // `BlockStateBase.isValidSpawn` asks for a full top, which the game takes from the template.
+    if !has_full_top(&b.name, &doc) {
+        doc["properties"]["spawn_rule"] = json!("never");
+    }
     Some(Value::Object(doc))
+}
+
+/// Whether a state of the block `doc` declares has a full top (`isFaceSturdy`). One that gives
+/// no shape has its template's.
+fn has_full_top(name: &str, doc: &Map<String, Value>) -> bool {
+    fn any(shape: &Value) -> bool {
+        if let Some(values) = shape.as_object() {
+            return values.iter().any(|(key, v)| key != "properties" && any(v));
+        }
+        let boxes: Vec<[f64; 6]> =
+            serde_json::from_value(shape.clone()).expect("a shape is a list of boxes");
+        create_engine::shapes::face_full(&boxes, create_engine::kinetics::Dir::Up)
+    }
+    // `FluidTankBlock.getBlockSupportShape` is a full block.
+    let tank = matches!(name, "fluid_tank" | "creative_fluid_tank");
+    let shapes = doc.get("collision_shapes").or_else(|| doc.get("shapes"));
+    tank || shapes.is_none_or(any)
 }
 
 /// The `getCollisionShape` of a block that has one beside its `getShape`.
@@ -4659,7 +4681,7 @@ pub fn fork_shapes(template: &str, default_state: &Map<String, Value>, shapes: &
 /// Defaults observed by enumerating `BuiltInRegistries.BLOCK` and calling
 /// `defaultBlockState().getValues()` on Create 6.0.11, Minecraft 1.21.1,
 /// NeoForge 21.1.219. No implementation sources or assets are inputs.
-fn runtime_defaults() -> &'static BTreeMap<String, Map<String, Value>> {
+pub fn runtime_defaults() -> &'static BTreeMap<String, Map<String, Value>> {
     static DEFAULTS: std::sync::OnceLock<BTreeMap<String, Map<String, Value>>> =
         std::sync::OnceLock::new();
     DEFAULTS.get_or_init(|| serde_json::from_str(include_str!("default_states.json")).unwrap())
@@ -5049,6 +5071,51 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn no_mob_spawns_on_a_block_without_a_full_top() {
+        let rule = |name: &str| {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+                "../../create/data/create/sunrise/block/{name}.json"
+            ));
+            let doc: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+            doc["properties"].get("spawn_rule").cloned()
+        };
+        for name in ["track", "belt", "depot", "fluid_pipe", "shaft", "red_sail"] {
+            assert_eq!(rule(name), Some(json!("never")), "{name}");
+        }
+        // A casing's top is full, a chute's in some states, and a tank's support shape.
+        for name in [
+            "brass_casing",
+            "chute",
+            "fluid_tank",
+            "andesite_scaffolding",
+        ] {
+            assert_eq!(rule(name), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_girder_has_the_shape_it_runs_in() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../create/data/create/sunrise/block/metal_girder.json");
+        let doc: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        let values = &doc["shapes"]["values"];
+        assert_eq!(doc["shapes"]["properties"], json!(["x", "z"]));
+        assert_eq!(
+            values["false,false"],
+            json!([[0.25, 0.0, 0.25, 0.75, 1.0, 0.75]])
+        );
+        assert_eq!(
+            values["true,false"],
+            json!([[0.0, 0.125, 0.25, 1.0, 0.875, 0.75]])
+        );
+        assert_eq!(
+            values["false,true"],
+            json!([[0.25, 0.125, 0.0, 0.75, 0.875, 1.0]])
+        );
+        assert_eq!(values["true,true"].as_array().map(Vec::len), Some(3));
     }
 
     #[test]

@@ -11,11 +11,12 @@
 
 use super::super::server::ServerLevel;
 use super::super::states;
-use super::{add, block_of, face_of, flag, prop, with, with_props};
+use super::{add, block_of, flag, prop, with, with_props};
+use crate::glue::faces::{self, Support};
 use crate::glue::outline::Lines;
 use crate::platform::{
     BlockKey, BlockPart, BlockShapeKind, BlockState, ClientHost, CrosshairTarget, Host, LevelHost,
-    LevelRef, LevelTicksHost, PrepareRenderBuffersEvent, Registrar, SupportType, UpdateShapeEvent,
+    LevelRef, LevelTicksHost, PrepareRenderBuffersEvent, Registrar, UpdateShapeEvent,
 };
 use create_engine::Block;
 use create_engine::decor::{self, GirderFamily, GirderPiece, STOCK_GIRDERS, Side};
@@ -133,14 +134,12 @@ fn state_of(
 pub(super) fn side(lv: &ServerLevel<'_>, pos: [i32; 3], d: Dir) -> Side {
     let p = add(pos, d);
     let bracket = with(lv.dim, |x| x.brackets.get(&p).copied()).is_some_and(|b| b.facing == d);
-    side_in(
-        &*lv.host,
-        lv.level,
-        pos,
-        d,
-        BlockShapeKind::Collision,
-        bracket,
-    )
+    side_in(&*lv.host, lv.level, pos, d, bracket)
+}
+
+/// Whether `GirderBlock.updateShape` finds no support shape on side `d`.
+fn support_empty(lv: &ServerLevel<'_>, pos: [i32; 3], d: Dir) -> bool {
+    !faces::collides(lv.level, &*lv.host, add(pos, d))
 }
 
 /// [`side`] on either side of the game; `bracket`: a bracket on the block there faces `d`.
@@ -149,18 +148,13 @@ pub(super) fn side_in(
     level: LevelRef,
     pos: [i32; 3],
     d: Dir,
-    shape: BlockShapeKind,
     bracket: bool,
 ) -> Side {
     let p = add(pos, d);
     let Some(state) = level.block_state(host, p) else {
         return Side::default();
     };
-    let text = super::state_text(host, state);
-    let empty = crate::glue::block_shape(level, host, state, p, shape).is_none_or(|s| s.is_empty());
-    let full_face =
-        level.block_face_sturdy(host, p, face_of(d.opposite()), SupportType::Full) == Some(true);
-    side_of(d, state, &text, empty, bracket, full_face)
+    beside(host, level, state, p, d, bracket)
 }
 
 /// The girders and girder encased shafts of every family.
@@ -172,9 +166,8 @@ pub(super) fn blocks() -> Vec<BlockKey> {
     blocks
 }
 
-/// [`side_in`] for a block of a structure, `state` being the block beside the girder on side `d`
-/// (`isFaceFull(blockState.getShape(..)) && blockState.isSolid()`). A shape that asks its level
-/// finds nothing around it.
+/// [`side_in`] for a block of a structure, `state` being the block beside the girder on side `d`.
+/// A shape that asks its level finds nothing around it.
 pub(super) fn side_riding(
     host: &dyn Host,
     level: LevelRef,
@@ -183,8 +176,21 @@ pub(super) fn side_riding(
     bracket: bool,
 ) -> Side {
     const NOWHERE: [i32; 3] = [0, i32::MIN / 2, 0];
+    beside(host, level, state, NOWHERE, d, bracket)
+}
+
+/// The block `state` at `at` beside a girder on side `d`
+/// (`isFaceFull(blockState.getShape(..)) && blockState.isSolid()`).
+fn beside(
+    host: &dyn Host,
+    level: LevelRef,
+    state: BlockState,
+    at: [i32; 3],
+    d: Dir,
+    bracket: bool,
+) -> Side {
     let text = super::state_text(host, state);
-    let shape = crate::glue::block_shape(level, host, state, NOWHERE, BlockShapeKind::Outline)
+    let shape = crate::glue::block_shape(level, host, state, at, BlockShapeKind::Outline)
         .unwrap_or_default();
     let full_face = create_engine::shapes::face_full(&shape, d.opposite())
         && crate::platform::HostBlockStates::block_states(host).is_solid(state) == Some(true);
@@ -274,14 +280,17 @@ fn side_of(
     .with_piece(piece)
 }
 
-/// [`side`] from a shape update's level view. None when the view cannot read the neighbour's
-/// shape: the state is then left as it was.
+/// [`side`] from a shape update's level view, which tells collision shapes alone, so `empty` is
+/// that one's. None when the view cannot read it: the state is then left as it was.
 fn side_at(level: &dyn LevelHost, dim: usize, pos: [i32; 3], d: Dir) -> Option<Side> {
     let p = add(pos, d);
     let state = level.block_state(p)?;
     let text = level.state_string(state).unwrap_or_default();
     let empty = level.collision_shape(p)?.is_empty();
-    let full_face = level.block_face_sturdy(p, face_of(d.opposite()), SupportType::Full)?;
+    let outline_only = |n: &str| n.ends_with("_leaves") || n == "minecraft:honey_block";
+    let full_face = (faces::sturdy_in(level, p, d.opposite(), Support::Full)?
+        || outline_only(states::split(&text).0))
+        && level.block_states().is_solid(state) == Some(true);
     let bracket = with(dim, |x| x.brackets.get(&p).copied()).is_some_and(|b| b.facing == d);
     Some(side_of(d, state, &text, empty, bracket, full_face))
 }
@@ -409,10 +418,7 @@ pub(super) fn reshape(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let text = super::state_text(host, state);
     let (_, own) = states::split(&text);
     let props = |k: &str| own.iter().any(|(a, v)| *a == k && *v == "true");
-    let support_empty = |d: Dir| {
-        let x = side(lv, pos, d);
-        x.air || x.empty
-    };
+    let support_empty = |d: Dir| support_empty(lv, pos, d);
     match block {
         Block::MetalGirder => {
             let mut g = girder_of(&info, &props);

@@ -399,6 +399,20 @@ API, and remove it once the API has it and the port uses it.
   coupling rocks with it in Create; here the end tilts with the slope alone. Both reads answering on the client would do.
   Create uses: `cart.getDamage()` and `cart.getHurtTime()`
   ([`CouplingRenderer.java:129`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/minecart/CouplingRenderer.java#L129)). sunrise-org/sunrise#8663.
+- **Light in a scene**: `set_light` changes nothing on what a block entity draws in `draw_scene`, which is always full bright.
+  In Ponder a part of a scene brightens as it slides in; here it slides in bright. To ask for: `set_light`
+  respected there. sunrise-org/sunrise#9087.
+  Create uses: `WorldSectionElementImpl.renderStructure` in
+  [Ponder](https://github.com/Creators-of-Create/Ponder/blob/43a97d70d04de90896d42939a4306aab88c3a185/common/src/main/java/net/createmod/ponder/foundation/element/WorldSectionElementImpl.java).
+- **See-through quads in a scene**: a `textured_quad` of a dynamic texture answers true in `draw_scene` and isn't drawn, and `quad` has
+  no alpha, so the outlines in Ponder get thinner at their end where Create's also fade. To ask for: dynamic textures drawn there.
+  sunrise-org/sunrise#9090.
+  Create uses: `Outliner.renderOutlines` in
+  [Catnip](https://github.com/Creators-of-Create/Ponder/tree/43a97d70d04de90896d42939a4306aab88c3a185).
+- **Particles that live in a scene**: `draw_scene` forgets a scene's living particles after a frame that gives it none, so Ponder gives it
+  a tiny one inside a block each frame. To ask for: they live out their time. sunrise-org/sunrise#9091.
+- **A child screen over the player's inventory**: `mod_screen_open_child` closes to the world there, not to its parent as over a chest, so
+  Ponder opens the inventory again; in the creative one the pointer is then in the middle. sunrise-org/sunrise#9092.
 - **A kept draw that ends at a distance**: `keep()` holds a block entity's draw until its state, data or light changes, so what depends
   on how far the player is can't be kept, and a block with an item in a filter slot is drawn anew each frame:
   `filterItemRenderDistance` (10 blocks) hides such items. 400 filtered funnels in view cost about 1.5 to 2.5 ms a frame more
@@ -493,7 +507,7 @@ API, and remove it once the API has it and the port uses it.
   `814d486` no read gives it: section geometry's `BlockAndTintGetter` gives only states, fluids, light, shade and
   tints; `BlockStates` has no face occlusion shape; `ClientHost::set_block_extra_models` culls a quad only by its own
   cull side. So the server estimates the culled sides when a cloth is placed or a neighbour changes (beside another
-  cloth or a carpet, or a full sturdy face by `block_face_sturdy`; `section_visibility` reads states, not shapes), keeps them as `Cull` in the cloth's block entity
+  cloth or a carpet, or a block that occludes, as far as it is told, with a full lowest pixel; `section_visibility` reads states, not shapes), keeps them as `Cull` in the cloth's block entity
   data and update tag, and the block entity draws the corners (`create:part_table_cloth_<kind>`, `decor/cloth.rs`).
   Create uses: `TableClothModel` adding the corner partials' quads, with their UVs moved onto the cloth's own sprite,
   to each side's quads of the baked model, culled by `Block.shouldRenderFace` in `gatherModelData` against the
@@ -726,14 +740,15 @@ API, and remove it once the API has it and the port uses it.
 - **`/clone` over a block of the same state notifies of no change**: only the new block entity's `load_additional` comes
   (Dev `814d486`). The port sees by its new `BlockEntityRef` that the old one is gone (`entity_data::attached`).
   sunrise-org/sunrise#8354.
-- **Whether a mod block's face is sturdy** (`BlockState.isFaceSturdy`): on Dev `814d486` `block_face_sturdy` answers for
-  the vanilla block a mod's block is declared from, whatever its `shapes` and `collision_shapes`: the top of a track,
-  depot, drill or sail is sturdy, even of a ramp with no shape at all. Track placement asks the block's collision
-  shape instead. Still wrong: what vanilla itself puts on or against such a block (inferred from the same answer, not
-  tried), and the port's other callers that still take Sunrise's answer (pipes, girders, ladders, scaffolding, chutes,
-  tunnels, gauges and others).
+- **Whether a mod block's face is sturdy** (`BlockState.isFaceSturdy`): on Dev `814d486` `block_face_sturdy` and everything
+  of the game's own take the vanilla block a mod's block is declared from, whatever its `shapes` and `collision_shapes`.
+  For a mod's block the port asks its shape instead (`glue::faces`), and no mob spawns on a block whose top is never full
+  (`spawn_rule`, set by `create-data`). Still wrong is what vanilla's blocks do there: a torch, lever, button, rail,
+  repeater or redstone dust stands on a depot or track as on a full block, and mobs spawn on a block whose top is full in some states only, such as a deployer. sunrise-org/sunrise#8920, merged after this build, answers by
+  the declared shape and adds `support_shapes`, for girders (a pole beside the collision) and fluid tanks (a full block);
+  with a build that has it `glue::faces` can go.
   Create uses: vanilla's `getBlockSupportShape`, the collision shape unless overridden
-  ([`TrackBlock.java:178-183`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/trains/track/TrackBlock.java#L178-L183)). sunrise-org/sunrise#5518.
+  ([`GirderBlock.java:95`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/decoration/girder/GirderBlock.java#L95)). sunrise-org/sunrise#5518.
 
 - **Whether a state occludes** (`BlockState.canOcclude`): only `is_solid_render`, a full cube, is told; `can_occlude` is in
   face rules alone. A moving seat puts its rider off over a block that occludes (`SeatMovementBehaviour.visitNewPosition`), so
@@ -842,7 +857,8 @@ API, and remove it once the API has it and the port uses it.
   file system. sunrise-org/sunrise#5967.
 - **A mod screen that pauses the game**: `mod_screen_open` doesn't (its docs say so), where Java's `Screen.isPauseScreen` does. The
   settings opened over the pause menu keep it paused, as a mod can stop the unpausing (`client_pause_change_pre`);
-  opened by `/create overlay` they don't pause. To ask for: a choice in the call. sunrise-org/sunrise#8672.
+  opened by `/create overlay` they don't pause, nor does Ponder (`PonderUI.isPauseScreen`), so a player can be hurt while
+  reading. To ask for: a choice in the call. sunrise-org/sunrise#8672.
 - **What a player reads whose version of the mod doesn't fit the server's**: Sunrise refuses them with `incompatible payload create:net
   (Play): Version`, and a mod can neither change the text nor add to it. To ask for: a text of the mod's own, or a plain one that
   names the mod and both versions. sunrise-org/sunrise#8353.

@@ -1,0 +1,480 @@
+lang be_by
+key.ponder.ponder Разважанне
+ponder.ui.next Наступная сцэна
+ponder.ui.next_up Далей: разважаць над
+ponder.ui.pondering Разважаем над...
+lang bel_tr
+key.ponder.ponder Разважаньне
+ponder.ui.close Закрыць
+ponder.ui.exit Выхад
+lang cs_cz
+key.ponder.ponder Dumat
+ponder.ponder.shared.ctrl_and Ctrl +
+ponder.ponder.shared.sneak_and Plížení +
+ponder.ui.close Zavřít
+ponder.ui.exit Odejít
+ponder.ui.hold_to_ponder Podržte [%1$s] pro dumání
+ponder.ui.identify Identifikovat
+ponder.ui.identify_mode Režim identifikace je aktivní.\nSpusťte pomocí [%1$s]
+ponder.ui.next Další scéna
+ponder.ui.next_up Na řadě:
+ponder.ui.pondering Dumání o...
+ponder.ui.previous Předchozí scéna
+ponder.ui.replay Přehrát znovu
+ponder.ui.slow_text Pohodlné čtení
+ponder.ui.subject Předmět této scény
+ponder.ui.think_back Vrátit se
+lang da_dk
+ponder.ponder.shared.ctrl_and Ctrl +
+lang de_de
+key.ponder.ponder Nachgrübeln
+ponder.ponder.shared.ctrl_and Strg +
+ponder.ponder.shared.sneak_and Schleichen +
+ponder.ui.close Schließen
+ponder.ui.exit Beenden
+ponder.ui.hold_to_ponder Halte [%1$s] für die Vorschau
+ponder.ui.identify Identifizieren
+ponder.ui.identify_mode Identifiziere den aktiven Modus.\nStarten mit [%1$s]
+ponder.ui.next Nächste Szene
+ponder.ui.next_up Weiter:
+ponder.ui.pondering Vorschau für...
+ponder.ui.previous Zurück
+ponder.ui.replay Wiederholen
+ponder.ui.slow_text Gemütliches Lesen
+ponder.ui.subject Zielgegenstand
+ponder.ui.think_back Zurück
+lang en_us
+key.categories.ponder Ponder
+key.ponder.ponder Ponder
+ponder.ponder.shared.ctrl_and Ctrl +
+ponder.ponder.shared.sneak_and Sneak +
+ponder.ui.close Close
+ponder.ui.exit Exit
+ponder.ui.hold_to_ponder Hold [%1$s] to Ponder
+ponder.ui.identify Identify
+ponder.ui.identify_mode Identify mode active.\nUnpause with [%1$s]
+ponder.ui.next Next Scene
+ponder.ui.next_up Up Next:
+ponder.ui.pondering Pondering about...
+ponder.ui.previous Previous Scene
+ponder.ui.replay Replay
+ponder.ui.slow_text Comfy Reading
+ponder.ui.subject Subject of this scene
+ponder.ui.think_back Think Back
+lang eo_uy
+ponder.ponder.shared.ctrl_and Stir +
+ponder.ponder.shared.sneak_and Kaŝi +
+ponder.ui.close Fermu
+ponder.ui.hold_to_ponder Detenu [%1$s] por pripensi
+ponder.ui.identify Identigu
+ponder.ui.pondering Pensas pri...
+lang es_cl
+ponder.ponder.shared.sneak_and Agáchate +
+ponder.ui.close Cerrar
+ponder.ui.exit Salir
+ponder.ui.hold_to_ponder >Mantén [%1$s] para reflexionar
+ponder.ui.identify Identificar
+ponder.ui.identify_mode Modo de identificación activado.\nDespausa con [%1$s]
+ponder.ui.next Siguiente Escena
+ponder.ui.pondering Reflexionando sobre...
+ponder.ui.previous Escena Previa
+ponder.ui.replay Reiniciar
+ponder.ui.slow_text Lectura Cómoda
+ponder.ui.subject Sujeto de esta escena
+ponder.ui.think_back Pensar Atrás
+lang es_es
+key.ponder.ponder Meditar
+ponder.ponder.shared.ctrl_and Ctrl +
+ponder.ponder.shared.sneak_and Mayús izdo. +
+ponder.ui.close Cerrar
+ponder.ui.exit Salir
+ponder.ui.hold_to_ponder Mantén [%1$s] para considerar
+ponder.ui.identify Identificar
+ponder.ui.identify_mode Identificando modo activo.\nReanuda con [%1$s]
+ponder.ui.next Escena siguiente
+ponder.ui.next_up Siguiente:
+ponder.ui.pondering Considerando sobre...
+ponder.ui.previous Escena previa
+ponder.ui.replay Repetición
+ponder.ui.slow_text Lectura cómoda
+ponder.ui.subject Tema de esta escena
+ponder.ui.think_back Volver atrás
+lang es_mx
+ponder.ponder.shared.ctrl_and Ctrl +
+ponder.ponder.shared.sneak_and Mayús izdo. +
+ponder.ui.close Cerrar
+ponder.ui.exit Salir
+ponder.ui.hold_to_ponder Mantén [%1$s] para considerar
+ponder.ui.identify Identificar
+ponder.ui.identify_mode Identificando modo activo.\nReanuda con [%1$s]
+ponder.ui.next Escena siguiente
+ponder.ui.next_up Siguiente:
+ponder.ui.pondering Considerando sobre...
+ponder.ui.previous Escena previa
+ponder.ui.replay Repetición
+ponder.ui.slow_text Lectura cómoda
+ponder.ui.subject Tema de esta escena
+ponder.ui.think_back Volver atrás
+lang fi_fi
+ponder.ponder.shared.ctrl_and Ctrl +
+ponder.ponder.shared.sneak_and Kyykky +
+ponder.ui.close Sulje
+ponder.ui.exit Poistu
+ponder.ui.hold_to_ponder Pidä [%1$s] pohjassa pohtiaksesi
+ponder.ui.identify Tunnista
+ponder.ui.identify_mode Tunnistustila aktiivisena.\nKeskeytä [%1$s]:lla
+ponder.ui.next Seuraava kohtaus
+ponder.ui.next_up Seuraavaksi:
+ponder.ui.pondering Pohditaan...
+ponder.ui.previous Edellinen kohtaus
+ponder.ui.replay Toista
+ponder.ui.slow_text Mukava lukeminen
+ponder.ui.subject Tämän kohtauksen aihe
+ponder.ui.think_back Muistele edellistä
+lang fr_fr
+key.ponder.ponder Réfléchir
+ponder.ponder.shared.ctrl_and Ctrl +
+ponder.ponder.shared.sneak_and S'accroupir +
+ponder.ui.close Fermer
+ponder.ui.exit Sortir
+ponder.ui.hold_to_ponder Maintenir [%1$s] pour y réfléchir
+ponder.ui.identify Identifier
+ponder.ui.identify_mode Mode identification actif.\nReprendre avec [%1$s]
+ponder.ui.next Scène suivante
+ponder.ui.next_up À suivre :
+ponder.ui.pondering Réflexion à propos de...
+ponder.ui.previous Scène précédente
+ponder.ui.replay Rejouer
+ponder.ui.slow_text Lecture confortable
+ponder.ui.subject Sujet de cette scène
+ponder.ui.think_back Réflexion précédente
+lang hu_hu
+key.ponder.ponder Töprengés
+ponder.ponder.shared.ctrl_and Ctrl +
+ponder.ponder.shared.sneak_and Lopakodás +
+ponder.ui.close Bezárás
+ponder.ui.exit Kilépés
+ponder.ui.hold_to_ponder Töprengj a [%1$s] nyomva tartásával
+ponder.ui.identify Azonosítás
+ponder.ui.identify_mode Azonosítási mód aktív.\n[%1$s] - Szünet feloldása
+ponder.ui.next Következő jelenet
+ponder.ui.next_up Következik:
+ponder.ui.pondering Töprengsz a...
+ponder.ui.previous Előző jelenet
+ponder.ui.replay Újrajátszás
+ponder.ui.slow_text Kényelmes olvasás
+ponder.ui.subject A jelenet tárgya
+ponder.ui.think_back Visszalépés
+lang id_id
+ponder.ponder.shared.ctrl_and Ctrl +
+ponder.ui.close Tutup
+ponder.ui.exit Keluar
+ponder.ui.identify Identifikasi
+ponder.ui.identify_mode Mode identifikasi aktif.\nLanjutkan dengan [%1$s]
+ponder.ui.next Adegan Berikutnya
+ponder.ui.next_up Selanjutnya:
+ponder.ui.previous Adegan Sebelumnya
+ponder.ui.replay Putar ulang
+ponder.ui.slow_text Bacaan Nyaman
+ponder.ui.subject Subjek dari adegan ini
+ponder.ui.think_back Pikir Kembali
+lang it_it
+key.ponder.ponder Rifletti
+ponder.ponder.shared.ctrl_and Ctrl +
+ponder.ponder.shared.sneak_and Accov. +
+ponder.ui.close Chiudi
+ponder.ui.exit Esci
+ponder.ui.hold_to_ponder Tieni premuto [%1$s] per Riflettere
+ponder.ui.identify Approfondisci
+ponder.ui.identify_mode Modalità Approfondimento attiva.\nRiprendi con [%1$s]
+ponder.ui.next Scena successiva
+ponder.ui.next_up Prossima scena:
+ponder.ui.pondering Riflessione riguardante...
+ponder.ui.previous Scena precedente
+ponder.ui.replay Riavvia
+ponder.ui.slow_text Testo rallentato
+ponder.ui.subject Soggetto della scena
+ponder.ui.think_back Torna indietro
+lang ja_jp
+key.ponder.ponder 思案画面
+ponder.ponder.shared.ctrl_and Ctrl + 
+ponder.ponder.shared.sneak_and スニーク + 
+ponder.ui.close 閉じる
+ponder.ui.exit 終了
+ponder.ui.hold_to_ponder [%1$s] 長押しで思案画面を開く
+ponder.ui.identify ブロック名を確認
+ponder.ui.identify_mode 確認モードになっています。\n [%1$s] で一時停止を解除
+ponder.ui.next 次のシーン
+ponder.ui.next_up 次:
+ponder.ui.pondering 思案中...
+ponder.ui.previous 前のシーン
+ponder.ui.replay 最初から
+ponder.ui.slow_text 熟考(スロー再生)
+ponder.ui.subject このシーンの主題
+ponder.ui.think_back 戻る
+lang kk_kz
+ponder.ui.close Жабу
+ponder.ui.exit Шығу
+ponder.ui.identify Анықтау
+ponder.ui.next Келесі сахна
+ponder.ui.previous Алдыңғы сахна
+ponder.ui.replay Қайта ойнату
+ponder.ui.slow_text Ыңғайлы оқу
+lang ko_kr
+ponder.ponder.shared.ctrl_and Ctrl +
+ponder.ponder.shared.sneak_and 웅크리기 +
+ponder.ui.close 닫기
+ponder.ui.exit 나가기
+ponder.ui.hold_to_ponder [%1$s]키를 눌러 분석하기
+ponder.ui.identify 탐색
+ponder.ui.identify_mode 탐색모드가 활성화되어 있습니다. \n[%1$s]을(를) 눌러 중지합니다.
+ponder.ui.next 다음 장면
+ponder.ui.next_up 다음 장면:
+ponder.ui.pondering 분석 중입니다...
+ponder.ui.previous 이전 장면
+ponder.ui.replay 다시 재생
+ponder.ui.slow_text 편하게 읽기
+ponder.ui.subject 분석의 주제
+ponder.ui.think_back 되돌아가기
+lang lol_us
+lang lzh
+key.ponder.ponder 格物致知
+ponder.ponder.shared.ctrl_and [Ctrl]並
+ponder.ponder.shared.sneak_and 潛而
+ponder.ui.close 格物畢
+ponder.ui.exit 去
+ponder.ui.hold_to_ponder 押[%1$s]以格物
+ponder.ui.identify 顯塊之名
+ponder.ui.identify_mode 塊名之顯既啟\n押[%1$s]續而格物
+ponder.ui.next 來事
+ponder.ui.next_up 來者：
+ponder.ui.pondering 格物……
+ponder.ui.previous 往事
+ponder.ui.replay 復示
+ponder.ui.slow_text 謹思
+ponder.ui.subject 景事
+ponder.ui.think_back 復思
+lang nl_nl
+key.ponder.ponder Overzicht
+ponder.ponder.shared.ctrl_and Ctrl +
+ponder.ponder.shared.sneak_and Sluipen +
+ponder.ui.close Sluiten
+ponder.ui.exit Verlaten
+ponder.ui.hold_to_ponder Houd [%1$s] ingedrukt om Na te Denken
+ponder.ui.identify Identificeren
+ponder.ui.identify_mode Identificeringsmodus actief.\nHervatten met [%1$s]
+ponder.ui.next Volgende Scène
+ponder.ui.next_up Volgende:
+ponder.ui.pondering Onderzoeken over...
+ponder.ui.previous Vorige Scène
+ponder.ui.replay Opnieuw afspelen
+ponder.ui.slow_text Comfortabel Lezen
+ponder.ui.subject Onderwerp van deze scène
+ponder.ui.think_back Terugdenken
+lang no_no
+key.ponder.ponder Undre
+ponder.ponder.shared.ctrl_and Ctrl +
+ponder.ponder.shared.sneak_and Snik +
+ponder.ui.close Lukk
+ponder.ui.exit Avslutt
+ponder.ui.hold_to_ponder Hold [%1$s] for å undre
+ponder.ui.identify Identifiser
+ponder.ui.identify_mode Identifiseringsmodus aktiv.\nFortsett avspilling med [%1$s]
+ponder.ui.next Neste scene
+ponder.ui.next_up Neste:
+ponder.ui.pondering Undrer om...
+ponder.ui.previous Forrige scene
+ponder.ui.replay Spill på nytt
+ponder.ui.slow_text Komfortabel lesing
+ponder.ui.subject Emnet for denne scenen
+ponder.ui.think_back Tenk tilbake
+lang pl_pl
+key.ponder.ponder Podumaj
+ponder.ponder.shared.ctrl_and Ctrl +
+ponder.ponder.shared.sneak_and Skradanie +
+ponder.ui.close Zamknij
+ponder.ui.exit Wyjście
+ponder.ui.hold_to_ponder Przytrzymaj [%1$s], aby przeanalizować
+ponder.ui.identify Identyfikacja
+ponder.ui.identify_mode Tryb identyfikacji aktywny. Naciśnij [%1$s], aby wyłączyć
+ponder.ui.next Następna scena
+ponder.ui.next_up Następnie:
+ponder.ui.pondering Temat analizy:
+ponder.ui.previous Poprzednia scena
+ponder.ui.replay Powtórka
+ponder.ui.slow_text Wygodne czytanie
+ponder.ui.subject Temat tej sceny
+ponder.ui.think_back Powrót
+lang pt_br
+key.ponder.ponder Ponteiro
+ponder.ponder.shared.ctrl_and Ctrl +
+ponder.ponder.shared.sneak_and Agache-se +
+ponder.ui.close Fechar
+ponder.ui.exit Sair
+ponder.ui.hold_to_ponder Segure [%1$s] para Ponderar
+ponder.ui.identify Identificar
+ponder.ui.identify_mode Modo de identificação ativo.\nRetomar com [%1$s]
+ponder.ui.next Próxima Cena
+ponder.ui.next_up A seguir:
+ponder.ui.pondering Ponderando sobre...
+ponder.ui.previous Cena Anterior
+ponder.ui.replay Repetir
+ponder.ui.slow_text Leitura Confortável
+ponder.ui.subject Sujeito desta cena
+ponder.ui.think_back Pensar de volta
+lang ro_ro
+ponder.ponder.shared.ctrl_and Ctrl +
+ponder.ponder.shared.sneak_and Furișare +
+ponder.ui.close Închide
+ponder.ui.exit Ieși
+ponder.ui.hold_to_ponder Ține apăsat [%1$s] pentru a chibzui
+ponder.ui.identify Identifică
+ponder.ui.identify_mode Mod de identificare activ.\nReia cu [%1$s]
+ponder.ui.next Scena următoare
+ponder.ui.next_up Urmează:
+ponder.ui.pondering Chibzuind despre...
+ponder.ui.previous Scena anterioară
+ponder.ui.replay Reluare
+ponder.ui.slow_text Citit confortabil
+ponder.ui.subject Subiectul acestei scene
+ponder.ui.think_back Gândește Înapoi
+lang ru_ru
+key.ponder.ponder Размышление
+ponder.ponder.shared.ctrl_and Ctrl +
+ponder.ponder.shared.sneak_and Shift +
+ponder.ui.close Закрыть
+ponder.ui.exit Выйти
+ponder.ui.hold_to_ponder Удерживайте [%1$s] для размышления
+ponder.ui.identify Определить
+ponder.ui.identify_mode Режим идентификации включён.\nСнять паузу: [%1$s]
+ponder.ui.next Следующая сцена
+ponder.ui.next_up Размышлять дальше над:
+ponder.ui.pondering Размышляем над...
+ponder.ui.previous Предыдущая сцена
+ponder.ui.replay Повторить сцену
+ponder.ui.slow_text Удобное чтение
+ponder.ui.subject Тема этой сцены
+ponder.ui.think_back Назад
+lang sv_se
+ponder.ponder.shared.ctrl_and Ctrl +
+ponder.ponder.shared.sneak_and Smyg +
+ponder.ui.close Stäng
+ponder.ui.exit Lämna
+ponder.ui.hold_to_ponder Tryck [%1$s] för att visualisera
+ponder.ui.identify Identifiera
+ponder.ui.identify_mode Identifieringsläge aktivt.\nÅteruppta med [%1$s]
+ponder.ui.next Nästa scen
+ponder.ui.next_up Nästa:
+ponder.ui.pondering Visualiserar...
+ponder.ui.previous Föregående scen
+ponder.ui.replay Spela om
+ponder.ui.slow_text Bekväm läsning
+ponder.ui.subject Scenämne
+ponder.ui.think_back Tänk tillbaka
+lang th_th
+ponder.ponder.shared.ctrl_and Ctrl +
+ponder.ponder.shared.sneak_and ย่อ +
+ponder.ui.close ปิดฉาก
+ponder.ui.exit ออก
+ponder.ui.hold_to_ponder กด [%1$s] ค้างเพื่อดูตัวอย่างการใช้งาน
+ponder.ui.identify ระบุวัตถุในฉาก
+ponder.ui.identify_mode โหมดระบุวัตถุในฉากเปิดอยู่\nกด [%1$s] เพื่อเล่นฉากต่อ
+ponder.ui.next ฉากถัดไป
+ponder.ui.next_up เรื่องต่อไป:
+ponder.ui.pondering ตัวอย่างการใช้งานเกี่ยวกับ...
+ponder.ui.previous ฉากก่อนหน้า
+ponder.ui.replay เล่นซ้ำ
+ponder.ui.slow_text โหมดอ่านสบายๆ
+ponder.ui.subject เนื้อหาหลักของฉากนี้
+ponder.ui.think_back คิดกลับไปก่อนหน้า
+lang tok
+ponder.ponder.shared.ctrl_and nena [ctrl] +
+ponder.ponder.shared.sneak_and tawa anpa en
+ponder.ui.close pini
+ponder.ui.exit weka
+ponder.ui.hold_to_ponder kama sona la o awen luka e [%1$s]
+ponder.ui.identify sona
+ponder.ui.identify_mode nasin sona li lon.\no open kepeken [%1$s]
+ponder.ui.next toki kama
+ponder.ui.next_up ni li kama:
+ponder.ui.pondering sina kama sona e ni:
+ponder.ui.previous lipu pini
+ponder.ui.replay tawa open
+ponder.ui.slow_text lipu pi tawa lili
+ponder.ui.think_back sona pini
+lang tr_tr
+key.ponder.ponder İncele
+ponder.ponder.shared.ctrl_and Ctrl +
+ponder.ponder.shared.sneak_and Eğilme +
+ponder.ui.close Kapat
+ponder.ui.exit Çıkış
+ponder.ui.hold_to_ponder İncelemek için [%1$s] Basılı Tut
+ponder.ui.identify Tanımla
+ponder.ui.identify_mode Tanımlama modu etkin.\n[%1$s] ile durdurun
+ponder.ui.next Sonraki Sahne
+ponder.ui.next_up Bir Sonraki:
+ponder.ui.pondering İnceleniyor...
+ponder.ui.previous Önceki Sahne
+ponder.ui.replay Yeniden Oynat
+ponder.ui.slow_text Rahat Okuma
+ponder.ui.subject Bu sahnenin konusu
+ponder.ui.think_back Öncekini İncele
+lang uk_ua
+key.ponder.ponder Обдумати
+ponder.ponder.shared.ctrl_and Ctrl +
+ponder.ponder.shared.sneak_and Крадіться +
+ponder.ui.close Закрити
+ponder.ui.exit Вийти
+ponder.ui.hold_to_ponder Утримуйте [%1$s], щоб обдумати
+ponder.ui.identify Розпізнавання
+ponder.ui.identify_mode Режим розпізнавання увімкнено.\nНатисніть [%1$s], щоби продовжити
+ponder.ui.next Наступна сцена
+ponder.ui.next_up Далі:
+ponder.ui.pondering Тема роздуму
+ponder.ui.previous Попередня сцена
+ponder.ui.replay Відтворити спочатку
+ponder.ui.slow_text Зручне читання
+ponder.ui.subject Об’єкт цієї сцени
+ponder.ui.think_back Назад
+lang vi_vn
+key.ponder.ponder Chỉ dẫn
+ponder.ui.close Đóng
+ponder.ui.exit Thoát
+ponder.ui.hold_to_ponder Giữ [%1$s] để xem chỉ dẫn
+ponder.ui.identify Tìm hiểu
+ponder.ui.identify_mode Đã bật chế độ tìm hiểu.\nTắt tạm dừng bằng [%1$s]
+ponder.ui.pondering Chỉ dẫn về...
+lang zh_cn
+key.ponder.ponder 思索
+ponder.ponder.shared.ctrl_and Ctrl +
+ponder.ponder.shared.sneak_and 潜行 +
+ponder.ui.close 思索结束
+ponder.ui.exit 退出
+ponder.ui.hold_to_ponder 按住 [%1$s] 开始思索
+ponder.ui.identify 显示方块名称
+ponder.ui.identify_mode 显示方块名称已启用\n按 [%1$s] 继续思索
+ponder.ui.next 下一个情景
+ponder.ui.next_up 接下来：
+ponder.ui.pondering 思索……
+ponder.ui.previous 上一个情景
+ponder.ui.replay 重放
+ponder.ui.slow_text 舒适阅读
+ponder.ui.subject 情景主题
+ponder.ui.think_back 回想
+lang zh_tw
+key.ponder.ponder 思索
+ponder.ponder.shared.ctrl_and Ctrl +
+ponder.ponder.shared.sneak_and 潛行 +
+ponder.ui.close 關閉
+ponder.ui.exit 離開
+ponder.ui.hold_to_ponder 按住 [%1$s] 來查看此物品的教學
+ponder.ui.identify 暫停
+ponder.ui.identify_mode 暫停模式已啟動\n按 [%1$s] 來取消暫停模式
+ponder.ui.next 下個場景
+ponder.ui.next_up 接下來:
+ponder.ui.pondering 有關於…
+ponder.ui.previous 上個場景
+ponder.ui.replay 重播
+ponder.ui.slow_text 放慢文字顯示速度
+ponder.ui.subject 本場景的主題
+ponder.ui.think_back 返回

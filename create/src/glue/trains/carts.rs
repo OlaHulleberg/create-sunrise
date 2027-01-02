@@ -35,6 +35,7 @@ use crate::glue::contraptions::cabins;
 use crate::glue::contraptions::cart_log;
 use crate::glue::contraptions::colliders;
 use crate::glue::contraptions::{bearings::cells_of, found, from_java, gather_with_windmills};
+use crate::glue::faces::{self, Support};
 use crate::glue::names::Named as _;
 use crate::glue::nested;
 use crate::glue::owned::LevelLists as _;
@@ -1405,7 +1406,7 @@ impl Subsystem for Carts {
 /// (`create_engine::rail::wrenched`) to the first turn `isStableWith` accepts, then
 /// `placeAndNotify`.
 fn wrench_controller_rail(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
-    use crate::platform::{BlockFace, NeighbourUpdate, SupportType};
+    use crate::platform::NeighbourUpdate;
     use create_engine::rail::{Rail, Shape, wrenched};
     let Some(state) = lv.block_state(pos) else {
         return;
@@ -1422,11 +1423,7 @@ fn wrench_controller_rail(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         backwards: backwards == "true",
         power: 0,
     };
-    let rigid = |p: [i32; 3]| {
-        lv.level
-            .block_face_sturdy(host, p, BlockFace::Up, SupportType::Rigid)
-            == Some(true)
-    };
+    let rigid = |p: [i32; 3]| faces::sturdy(lv.level, host, p, Dir::Up, Support::Rigid);
     // `isStableWith`.
     let stable = |s: Shape| {
         let o = s.pointing().offset();

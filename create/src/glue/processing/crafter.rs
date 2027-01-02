@@ -8,9 +8,9 @@ use crate::glue::logistics::{insert_into_from, random_angle, upright};
 use crate::glue::server::ServerLevel;
 use crate::glue::world::with_world;
 use crate::platform::{
-    BlockClick, BlockEntityItemError, BlockFace, BlockSide, ClientHost, CrosshairTarget, Direction,
-    Host, HostTransaction, ITEMS, ItemResource, ItemStack, LevelRef, Overanswered, PlayerRef,
-    ResourceHandler, ServerHost, SoundSource, SupportType, TransactionContext, TransactionError,
+    BlockClick, BlockEntityItemError, BlockSide, ClientHost, CrosshairTarget, Direction, Host,
+    HostTransaction, ITEMS, ItemResource, ItemStack, LevelRef, Overanswered, PlayerRef,
+    ResourceHandler, ServerHost, SoundSource, TransactionContext, TransactionError,
 };
 use create_engine::crafter::{self, Cell, Found, Phase, Pointing, Stack};
 use create_engine::kinetics::Dir;
@@ -295,8 +295,7 @@ fn connective_sides(
 ) -> Vec<Dir> {
     let covered = |p: [i32; 3]| {
         let front = super::step(p, face, 1);
-        level.block_face_sturdy(host, front, block_face(face.opposite()), SupportType::Full)
-            == Some(true)
+        crate::glue::faces::solid_side(level, host, front, face.opposite())
     };
     let Some(own) = facing(pos).filter(|_| !covered(pos)) else {
         return Vec::new();
@@ -411,17 +410,6 @@ pub(crate) fn edge_looked_at(host: &dyn ClientHost) -> Option<Edge> {
         slot: [0, 1, 2].map(|i| 0.5 + f64::from(along[i]) * 0.5 + f64::from(out[i]) * 0.469),
         joined: own.is_some() && group(super::step(pos, edge, 1)) == own,
     })
-}
-
-fn block_face(d: Dir) -> BlockFace {
-    match d {
-        Dir::Down => BlockFace::Down,
-        Dir::Up => BlockFace::Up,
-        Dir::North => BlockFace::North,
-        Dir::South => BlockFace::South,
-        Dir::West => BlockFace::West,
-        Dir::East => BlockFace::East,
-    }
 }
 
 fn direction(d: Dir) -> Direction {

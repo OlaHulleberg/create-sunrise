@@ -3,7 +3,8 @@
   "properties": {
     "hardness": 2.0,
     "explosion_resistance": 2.0,
-    "sounds": "minecraft:stripped_spruce_wood"
+    "sounds": "minecraft:stripped_spruce_wood",
+    "spawn_rule": "never"
   },
   "item": true,
   "components": {

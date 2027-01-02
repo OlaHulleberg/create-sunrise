@@ -54,6 +54,8 @@ Every subsystem of Create is ported to the mod API. Highlights:
 - **Schematics.** Schematic tools, the schematic table and schematicannon.
 - **Advancements.** Create's advancement tree, awarded where Create awards them.
 - **Settings.** Create's rules and a player's own choices, in Create's own files ([docs/settings.md](docs/settings.md)).
+- **Ponder.** Hold W over an item for Create's animated guides: shafts, cogs, belts, gearboxes, water wheels, gauges
+  and more of kinetics so far, 20 scenes. The rest are on their way: [#898](https://github.com/OlaHulleberg/create-sunrise/issues/898).
 - **Commands.** `/create`, or `/c`: find, reach or remove trains, clone and glue areas, couple carts, and more.
 
 Some things need API that the game doesn't have yet, so they are left out for now. Examples: a thrown
@@ -155,6 +157,7 @@ After a change to Create's data, regenerate the committed tables and declaration
 
 ```sh
 cd tools/create-data && cargo run -- compile --create /path/to/Create --out ../..
+cargo run -- ponder --create /path/to/Create --out ../..    # Ponder's scenes
 ```
 
 ### Validation
@@ -186,7 +189,7 @@ create/                 The native mod: what the launcher builds
   src/glue/             The game glue on the mod API, one module per subsystem
   src/engine/           create-engine: Create's rules as plain Rust, no game types
   data/, assets/        Generated block, item and fluid declarations
-tools/create-data/      compile: tables; registry: MIT overlays and asset references
+tools/create-data/      compile: tables; registry: MIT overlays and asset references; ponder: scenes
 tools/create-fuzz/      Differential fuzzer: the engine against Create's Java (development only)
 docs/                   Architecture and README media
 ```

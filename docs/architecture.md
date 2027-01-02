@@ -13,7 +13,7 @@ Create as a native Rust mod on the mod SDK (`mod_api`). Paths are under `create/
 | `src/api/` | `create::api`: what another mod calls when it declares `create` under `[dependencies]` (kinetic reads, other mods' blocks as kinetic parts, other mods' blocks acting as Create's, railway reads; guide in [addon-api.md](addon-api.md)). |
 | `src/glue/` | Game glue on `mod_api`, one module per subsystem. |
 | `data/`, `assets/` | Generated block, item and fluid declarations and partial-model block states. |
-| `../tools/create-data/` | `compile`: Create's MIT data → `data/`, `assets/`, `src/engine/src/generated.rs`. `registry`: the jar's MIT data, and references to its assets by id. |
+| `../tools/create-data/` | `compile`: Create's MIT data → `data/`, `assets/`, `src/engine/src/generated.rs`. `registry`: the jar's MIT data, and references to its assets by id. `ponder`: the calls of Create's Ponder scenes (MIT Java) → `src/glue/ponder/scenes.txt`, and the texts of Ponder's own screen from its MIT jar → `lang.txt` beside it. |
 
 ## Engine and glue
 
@@ -41,6 +41,7 @@ Core glue modules:
 | `glue/clients.rs` | What the server keeps for each player's client (`PerClient`): what it was last told, and what the player chose for a click to come (arm points, ejector, frogport and postbox targets, track or glue corner, a train to relocate). All of it goes when the player joins, changes dimension or leaves; what was chosen with an item goes once that item leaves the hand (`ChosenWith`). |
 | `glue/config.rs` | Create's settings ([settings.md](settings.md)): their files, the rules a server world goes by, and what a client was told of them. The table is the engine's `config.rs`. |
 | `glue/settings_screen/` | Create's menu, the screens to change its settings on (Catnip's `config/ui`), the button in the game's menus and `/create overlay`'s sample. What is shown, pressed, changed and saved is `create_engine::settings_screen`; `config.rs` writes the files and asks the server. |
+| `glue/ponder/` | Ponder: the key held over an item (`PonderTooltipHandler`) and the screen it opens (`PonderUI`). `create_engine::ponder` has all that needs no game: what a scene does at each tick (`stage`), where it lies on the screen and what the mouse is on (`view`), the controls (`screen`) and the held key (`hold`). `machines.rs` reads a scene's structure from the player's jar and lets its machines turn, `draw.rs` draws a scene as one block entity, which alone may move and turn what it draws, and `ui.rs` the rest. Which scenes are in is the list `SHIPPED` in `tools/create-data/src/ponder.rs`. |
 | `glue/net.rs` | One payload, `create:net`, with named channels; an outbox for backpressure. A client takes it on the network thread and runs it on the main one, as the game runs one main-thread handler a frame. |
 | `glue/nearby.rs` | Who is told of a machine: the players who have its block entity's column in view (`by_watchers`). One who comes to see a column is told all of it once the game has sent it to them (`Subsystem::show_columns`), and their client drops what it kept of a column that leaves (`forget_columns`). A machine a client follows by messages takes part in all three. |
 | `glue/kinetics.rs` | The `create:kinetic` block entity type and what is attached to it (`kinetics::on_kind`), the network solve, speeds to clients, part drawing. |

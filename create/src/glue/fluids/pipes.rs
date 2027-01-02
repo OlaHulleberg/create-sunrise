@@ -66,7 +66,7 @@ pub(super) fn pipe_cell_toward(lv: &mut ServerLevel<'_>, p: [i32; 3], toward: Op
 
 /// `FluidPropagator.isOpenEnd` of a block that is no pipe, pump or Create fluid handler, entered
 /// by way `toward`: a beehive or cauldron (`canProvideFluidWithoutCapability`); not a block with
-/// a sturdy face toward the pipe (but what fans blow through) or another fluid handler; and
+/// a solid side toward the pipe (but what fans blow through) or another fluid handler; and
 /// only what can be replaced (and broken) or waterlogged.
 fn open_end(lv: &ServerLevel<'_>, p: [i32; 3], toward: Option<Dir>) -> bool {
     let Some(state) = lv.block_state(p) else {
@@ -76,26 +76,12 @@ fn open_end(lv: &ServerLevel<'_>, p: [i32; 3], toward: Option<Dir>) -> bool {
     if fluids::vanilla_target(&name, super::property(lv, p, "honey_level").is_some()) {
         return true;
     }
-    if let Some(d) = toward {
-        use crate::platform::BlockFace;
-        let face = match d.opposite() {
-            Dir::Down => BlockFace::Down,
-            Dir::Up => BlockFace::Up,
-            Dir::North => BlockFace::North,
-            Dir::South => BlockFace::South,
-            Dir::West => BlockFace::West,
-            Dir::East => BlockFace::East,
-        };
-        let sturdy =
-            lv.level
-                .block_face_sturdy(&*lv.host, p, face, crate::platform::SupportType::Full)
-                == Some(true);
-        if sturdy
-            && crate::glue::block_in_tag(lv.host.tags(), state.block(), "create:fan_transparent")
-                != Some(true)
-        {
-            return false;
-        }
+    if let Some(d) = toward
+        && crate::glue::faces::solid_side(lv.level, &*lv.host, p, d.opposite())
+        && crate::glue::block_in_tag(lv.host.tags(), state.block(), "create:fan_transparent")
+            != Some(true)
+    {
+        return false;
     }
     let unbreakable = lv
         .host
