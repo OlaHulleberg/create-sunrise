@@ -137,6 +137,10 @@ pub fn preview(lv: &mut ServerLevel<'_>) {
             continue;
         }
         if !in_reach(host, player, &pick) {
+            // Back in reach, what they look at is told and said anew.
+            if SENT.with(|s| s.remove(player.uuid())).is_some() {
+                crate::glue::net::send_to_player(lv.host, player, CHANNEL, &[]);
+            }
             say_while_picked(lv, player, Some(Line::TooFar), &name);
             continue;
         }
@@ -483,6 +487,19 @@ mod tests {
                 let lines = said(s, 1);
                 assert!(lines[0].contains("relocate.too_far"), "{lines:?}");
                 assert!(picking(player));
+
+                wrenched(s, player, id, near);
+                said(s, 2);
+                let move_pick = |origin| {
+                    let pick = PICKS.with(|p| p.get(player)).unwrap();
+                    PICKS.with(|p| p.set(player, Pick { origin, ..pick }));
+                };
+                move_pick([40.0, 0.0, 0.0]);
+                let lines = said(s, 1);
+                assert!(lines[0].contains("relocate.too_far"), "{lines:?}");
+                move_pick(near);
+                let lines = said(s, 1);
+                assert!(lines[0].contains("create.train.relocate\""), "{lines:?}");
 
                 wrenched(s, player, id, near);
                 s.act(PLAYER, None);
