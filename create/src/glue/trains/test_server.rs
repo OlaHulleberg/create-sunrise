@@ -548,6 +548,7 @@ pub(in crate::glue) struct TestServer {
     pub(in crate::glue) barrels_bring_entities: bool,
     /// The states whose break particles the level showed, where (`levelEvent(2001)`).
     pub(in crate::glue) break_effects: Vec<([i32; 3], BlockState)>,
+    pub(in crate::glue) game_events: Vec<(String, [f64; 3])>,
     /// While held, the mod's `block_changed` notices wait here, as the game holds those of the
     /// mod's own writes until after the block-entity walk ([`TestServer::release_notices`]).
     pub(in crate::glue) held_notices: Option<Vec<Notice>>,
@@ -845,6 +846,7 @@ impl TestServer {
             keep_entities_of_same_block: false,
             barrels_bring_entities: false,
             break_effects: Vec::new(),
+            game_events: Vec::new(),
             held_notices: None,
             fluids: Vec::new(),
             tells_all: false,
@@ -2916,6 +2918,17 @@ impl LevelEffectsBackendMut for TestServer {
         self.sounds.push(sound.to_owned());
         self.sounds_at.push(at);
         self.sounds_volume.push((volume, pitch));
+        true
+    }
+
+    fn level_game_event(
+        &mut self,
+        _: LevelRef,
+        event: &str,
+        at: [f64; 3],
+        _: crate::platform::GameEventContext,
+    ) -> bool {
+        self.game_events.push((event.to_owned(), at));
         true
     }
 

@@ -96,6 +96,7 @@ mod javas_trains;
 pub(crate) mod left_over;
 pub(crate) mod points;
 pub(crate) mod portal;
+mod portal_cubes;
 pub(super) mod railway;
 pub(super) mod railway_data;
 mod relocate;
