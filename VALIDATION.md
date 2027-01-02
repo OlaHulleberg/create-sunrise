@@ -1405,6 +1405,21 @@ explosions, pistons, `/clone` and casings, and clipboards and cloths broken in e
 
 Not played: Create itself beside it, tunnel and train filters with fluid items, a hopper pulling from a drain.
 
+## Release 6.0.11-0.2.16, played before the tag, on Dev `814d486`
+
+Cut from main at `579616db` (#1672), plus the hopper and train chest fixes of #1677 and the address filter's matcher of #1678; nothing else of those two is in it. Two testers played it in survival
+with 20 health and no effects (built in creative), in single player and on a server with a joined client, beside 0.2.15. Their build held all but the matcher, which was played on its own
+branch and has tests.
+
+- Worlds of 0.2.14 and 0.2.15 lost no block and no item, also saved with trains, pistons and carts on the move, and went back to 0.2.15 and up again.
+- The first cut had two faults, cured before the tag: a hopper refused a Create item once, so item sorters broke; and goods from a train's chest were lost in a crash if another viewer had left.
+- 32 crash rounds with trains that pick up and deliver: none off (0.2.15: 10). Three players at the trains, 20 rounds: 6 lost something, mostly a stack on the cursor (0.2.15: 7, some doubled).
+- Worse than 0.2.15: a stack from a train's chest still on the cursor as its holder leaves is lost if the server crashes before its next save (6 of 6, 0.2.15 1 of 6), #1638.
+- A 0.2.15 client could join the test build's server and play on, and the reverse; the test build still carried 0.2.15's version number. The mix isn't supported.
+- With 150 ms of delay a wheel's cabin at 32 rpm throws its rider, as in 0.2.15.
+
+Not played: a world or a structure file saved by Create for Java itself, real addons, sounds by ear, trains on a schedule through the Nether and the End. Some of the update rows ran on the first cut only.
+
 ## Release 6.0.11-0.2.15, played before the tag, on Dev `814d486`
 
 0.2.14 with one change: boxes nested in boxes, and what lands of a structure (`fix/nested-boxes`, above). Nothing else that came to `main` after 0.2.14

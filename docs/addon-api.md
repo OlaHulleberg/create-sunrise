@@ -1083,7 +1083,7 @@ selection, range, motion and the held stack. The full contract is in [mechanical
 | `.with_input(Input::new(slots, extract))` | `getSlotCount`, `extract` |
 | `.with_top_face()` | `TopFaceArmInteractionPoint` (the claw aims at the centre otherwise) |
 | `.with_offset([x, y, z])` | `ArmInteractionPoint.getInteractionPositionVector` at a block-local offset in `[-1.0, 2.0]` |
-| `.with_offset_by_state(fn)` | the same, by the point's `cachedState`; from the release after `6.0.11-0.2.15` |
+| `.with_offset_by_state(fn)` | the same, by the point's `cachedState`; from `6.0.11-0.2.16` |
 | `Transfer::Simulate`, `Transfer::Commit` | the `simulate` flag |
 
 Each offset coordinate must be finite and in `[-1.0, 2.0]`; `register_point` refuses any other with

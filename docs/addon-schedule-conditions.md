@@ -106,7 +106,7 @@ Create: the conditions are looked at after them.
 
 ### By what the train carries
 
-From the release after `6.0.11-0.2.15`, `ctx.blocks(id)`, `ctx.items()` and `ctx.fluids()` read what the train's
+From `6.0.11-0.2.16`, `ctx.blocks(id)`, `ctx.items()` and `ctx.fluids()` read what the train's
 carriages carry, as they do for a [condition](#the-context): to the charger by the energy left in a mod's own
 accumulators, for example, where a Java instruction reads `runtime.train.carriages`.
 
