@@ -9,6 +9,38 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## A part's saved network size (branch `fix/gauge-size`, #1682), in game on Dev `814d486`
+
+A gauge's saved `Network.Size` can be smaller than its network. That is Create's own rule, so only a test was added. A part that joins is told the size
+(`KineticNetwork.add`, :58-66); the others are told only when the network's stress or capacity changes (`updateNetwork`, :123-131). Shafts, gauges and dry water wheels change neither.
+Debug logs (removed since) showed it: `/setblock` commands sent one after another land in different ticks, two or three for a row of five.
+
+Played on main (`d075ad5a`), whose mod code the branch leaves as it is, in a single player world and on a dedicated server with a joined client. Rows of a motor, both gauges, a shaft and a
+dry water wheel, 40 of each in single player and 30 on the server, built in creative or by commands.
+
+| Put down | Saved sizes |
+| --- | --- |
+| In one tick, in any order | 5 for all |
+| Over four ticks, at random | short where a part came later than the motor; each row as worked out beforehand from its ticks |
+| `/setblock` one by one | short in every row |
+| `/fill` of the shafts between motor and wheel | the motor says 1, the rest 5; with the motor last, all 5 |
+| `/clone` of a turning row | 5 for all |
+| Schematicannon | 1, 2, 3, 4, 5 |
+| Landing with a piston's platform (10 rows, four trips) | 5 for all |
+| By hand in survival, 20 health, no effects, motor first (15 rows) | 1, 2, 3, 4, 5 |
+| By hand, motor last (15 rows) | 5 for all |
+| By two survival players at the same moment (server, 30 rows) | 1, 3 or 5, 3, 4 or 5, 5: the speedometer short in 14 rows |
+
+Speed, stress and capacity were right in every part of every row. After a reload every size was right too; in Create, by its source, a short one stays.
+
+30 water wheels, each with a stressometer and one to seven presses put down over five ticks, then nine presses, then two, then a reload: stress, capacity, overstress and the
+comparator right every time, also where the size was short. The display link's text was read for three rows each time. 30 rows over a chunk border, the halves loading in either order, a press
+added while one half was away: stress and capacity right every time.
+
+The port tells a part once more at the end of its first tick, so its size is at times less short than Create's, never shorter.
+
+Not played: Create for Java beside it; its rule was read in its source, and `tools/create-fuzz/rust/src/allow.rs` has sizes measured in it.
+
 ## Relocating onto a curve, and how carriages move (branch `fix/relocate-curve`, #1675, #906), in game on Dev `814d486`
 
 Main (`c259634d`) and the branch by the same script, in a single player world and on a dedicated server with a joined client; building in creative, playing in
