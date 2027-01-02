@@ -578,10 +578,11 @@ API, and remove it once the API has it and the port uses it.
   [`teleporting_not_supported.json`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/generated/resources/data/c/tags/entity_type/teleporting_not_supported.json).
   sunrise-org/sunrise#9058.
 - **Looking into the source in `inventory_move_item`**: while a hopper asks, `BlockEntityRef::item_slot` of the container it
-  takes from answers `Unavailable`, and the event names only the item's id, not its components. The port reads stacks of
-  Create for Java as a hopper takes them, so it holds the first such move back and reads the container at the level's next
-  tick. That costs an item of Create's a tick at each hopper that stood idle, and a later slot's item can go first.
-  The moved stack lent with the event, and a way to replace it, would do. sunrise-org/sunrise#9042 (Dev `814d486`).
+  takes from answers `Unavailable`, and the event names only the item's id, not its components. So the port reads the stacks
+  Create for Java left in the game's containers as their column loads, and holds no hopper back. What comes later into a
+  column that is loaded (a structure or a command with Java's stacks) goes through a hopper unread, until its column loads
+  again, or a player or one of Create's blocks takes it. The moved stack lent with the event, and a way to replace it, would
+  do. sunrise-org/sunrise#9042 (Dev `814d486`).
 - **A container's slots by a server's setting**: a block entity's slot count is given as its type is registered, once for
   the game, and a server's config is read as each world opens. Create's `vaultCapacity` (20 stacks a vault block, 1 to
   2048) makes each `ItemVaultBlockEntity`'s `ItemStackHandler` that long. The port's vaults hold 20 and the setting isn't
