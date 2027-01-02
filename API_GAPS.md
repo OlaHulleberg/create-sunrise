@@ -33,8 +33,9 @@ API, and remove it once the API has it and the port uses it.
 - **Reading and writing an inventory in a level not in place**: `LevelRef::capability` asks no provider outside the
   ticking level. A stock network spans every level, and Create's ticker in the Nether reads and orders what is behind a
   link in the overworld at once. The port lets each level look at its own links and pack what another level ordered
-  in its own tick, so what goes across levels takes a tick or two more than Create's. An order in that moment is lost if
-  the server stops; its items stay where they are.
+  in its own tick, so what goes across levels takes a tick or two more than Create's. An order that still
+  waits for its look as the server stops is lost; its items stay where they are, and nothing was paid for it yet.
+  Asked in [sunrise#9079](https://github.com/sunrise-org/sunrise/issues/9079).
 
 - **Running an item's dispenser behaviour without a dispenser**: `dispense_default` and the item's `dispense_method` want a
   dispenser standing in the level. `DispenserBehaviorConverter` runs the vanilla (or another mod's) behaviour from

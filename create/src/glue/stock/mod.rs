@@ -3429,6 +3429,7 @@ fn level_load(lv: &mut ServerLevel<'_>) -> bool {
         });
     }
     SHARED.set(shared);
+    levels::load(&*lv.host, &data);
     true
 }
 
@@ -3517,7 +3518,10 @@ fn networks_tag(host: &dyn crate::platform::Host, now: u64) -> Tag {
 fn level_save(lv: &mut ServerLevel<'_>) {
     let now = now(lv);
     let networks = networks_tag(&*lv.host, now);
-    let data = Compound::from([("LogisticsNetworks".into(), networks)]);
+    let mut data = Compound::from([("LogisticsNetworks".into(), networks)]);
+    if let Some(orders) = levels::save(&*lv.host) {
+        data.insert("Orders".into(), orders);
+    }
     if NETWORKS.save(&*lv.host, data) {
         DIRTY.set(false);
     }
@@ -3795,6 +3799,46 @@ mod deployer_tests {
                         want,
                         "{mode:?}"
                     );
+                }
+            },
+        );
+    }
+
+    /// `RedstoneRequesterConfigurationPacket.applySettings`: the crafts stay while the stacks do.
+    #[test]
+    fn a_requester_set_up_again_keeps_its_crafts() {
+        use crate::glue::deployer_clicks::{PLAYER, place, run};
+        use crate::platform::prelude::PlayersHost as _;
+        const REQUESTER: &str = "create:redstone_requester[axis=x,powered=false]";
+        run(
+            "glue::stock::deployer_tests::a_requester_set_up_again_keeps_its_crafts",
+            &[(REQUESTER, 0)],
+            &[],
+            |s| {
+                place(s, POS, REQUESTER);
+                s.standing.retain(|(uuid, _)| *uuid != PLAYER);
+                s.standing.push((PLAYER, POS.map(f64::from)));
+                let coal = s.stack("minecraft:coal", 1);
+                let key = Key::of(&coal);
+                let order = Order {
+                    stacks: vec![(key.clone(), 4)],
+                    crafts: vec![(vec![Some(key)], 4)],
+                };
+                with(0, |n| {
+                    let mut q = Req::default();
+                    q.r.order = order.clone();
+                    n.requesters.insert(POS, q);
+                });
+                for (count, want) in [(4, order.crafts), (5, Vec::new())] {
+                    let mut m = Vec::new();
+                    crate::glue::trains::gui::put_pos(&mut m, POS);
+                    keeper::put_str(&mut m, "Home");
+                    m.extend([0, 1]);
+                    assert!(keeper::put_named(&*s, &mut m, &coal, count));
+                    let player = s.player(PLAYER).unwrap();
+                    requester::client_message(s, player, &m);
+                    let set = with(0, |n| n.requesters[&POS].r.order.clone());
+                    assert_eq!((set.stacks[0].1, set.crafts), (count, want));
                 }
             },
         );

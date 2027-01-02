@@ -694,3 +694,54 @@ pub(super) fn screen_closing(host: &dyn ClientHost, screen: &ScreenView<'_>) {
         LATER.with_borrow_mut(|l| l.0.push(m));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+
+    /// `RedstoneRequesterScreen`'s address box takes 25 letters.
+    #[test]
+    fn the_address_has_25_letters() {
+        let test = "glue::stock::requester::tests::the_address_has_25_letters";
+        isolated_assembly(test, || {
+            let (mut s, world) = TestServer::with_create(&[], &[]);
+            crate::glue::world::with_test_world(world, || {
+                let long = "abcdefghijklmnopqrstuvwxyz0123";
+                let mut m = Vec::new();
+                [1, 2, 3].into_iter().for_each(|v| put_i32(&mut m, v));
+                put_str(&mut m, long);
+                m.extend([0, 0, 0]);
+                assert!(server_message(&mut s, CHANNEL, &m));
+                let address = || OPEN.with_borrow(|o| o.as_ref().unwrap().address.clone());
+                assert_eq!(address(), long[..25]);
+                let view: ScreenView = crate::platform::__private::built::ScreenView {
+                    id: "mod",
+                    mod_screen: Some(MOD),
+                    menu: None,
+                    title: None,
+                    rect: [0.0; 4],
+                    slots: 0,
+                    mouse: [0.0; 2],
+                    partial_tick: 0.0,
+                    regions: &[],
+                }
+                .into();
+                let edit = |f: fn(&mut Open)| OPEN.with_borrow_mut(|o| f(o.as_mut().unwrap()));
+                let mut types = |c| {
+                    let none = &mut None;
+                    crate::platform::dispatch_screen_char_typed_pre(
+                        &mut s, &view, c, 0, none, &mut false,
+                    );
+                };
+                edit(|o| o.editing = true);
+                types('!');
+                assert_eq!(address(), long[..25]);
+                edit(|o| o.address.truncate(24));
+                types('!');
+                types('!');
+                assert_eq!(address(), format!("{}!", &long[..24]));
+            });
+        });
+    }
+}

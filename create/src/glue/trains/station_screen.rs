@@ -1624,6 +1624,38 @@ mod tests {
         }
     }
 
+    /// `leavingAnimation`.
+    #[test]
+    fn a_train_that_left_drives_out_of_the_picture() {
+        let mut s = crate::glue::trains::test_server::TestServer::with_states(&[]);
+        let mut show = |opening: u8, train: Option<u32>, assembling| {
+            let train = train.map(|id| TrainView {
+                id,
+                ..TrainView::default()
+            });
+            let view = View {
+                train,
+                assembling,
+                ..View::default()
+            };
+            let mut m = vec![opening];
+            m.extend(view.encode());
+            server_message(&mut s, &m);
+            OPEN.with_borrow(|o| Some(o.as_ref()?.leaving()?.0.id))
+        };
+        assert_eq!(show(1, Some(7), false), None);
+        assert_eq!(show(0, Some(7), false), None);
+        assert_eq!(show(0, None, false), Some(7));
+        assert_eq!(show(0, None, false), Some(7));
+        assert_eq!(show(0, None, true), None);
+        OPEN.with_borrow_mut(|o| {
+            let gone = millis() - LEAVING;
+            o.as_mut().unwrap().leaving = Some((TrainView::default(), gone));
+        });
+        assert_eq!(show(0, None, false), None);
+        reset();
+    }
+
     #[test]
     fn train_icons_are_as_wide_as_create_draws_them() {
         let t = TrainView {

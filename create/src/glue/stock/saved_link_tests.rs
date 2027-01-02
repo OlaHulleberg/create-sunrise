@@ -1509,3 +1509,219 @@ fn gauges_of_another_level_ask_one_packager_in_one_tick() {
         },
     );
 }
+
+/// What was paid or promised for an order is saved, so the order is too. It waits for its
+/// packager's chunks.
+#[test]
+fn an_order_to_another_level_outlives_a_restart() {
+    in_world("an_order_to_another_level_outlives_a_restart", |s| {
+        let barrel = coal_store(s, POS, 20);
+        let coal = Key::of(&s.stack("minecraft:coal", 1));
+        nether(s);
+        ticked(&[0, 1]);
+        assert_eq!(nether_sees(s, &coal), 20);
+        DIRTY.set(false);
+        assert!(order_from_nether(s, &coal, 12));
+        assert!(DIRTY.get());
+        let restart = |s: &mut TestServer| {
+            level_save(&mut s.level());
+            Stock.world_closed();
+            assert!(level_load(&mut s.level()));
+            LOADED.set(true);
+        };
+        restart(s);
+        s.unloaded.insert([0, 0]);
+        round(s, &[0, 1]);
+        assert_eq!(coal_in(s, barrel), 20);
+        s.unloaded.clear();
+        round(s, &[0, 1]);
+        assert_eq!(coal_in(s, barrel), 8);
+        assert!(DIRTY.get(), "saved as packed");
+        restart(s);
+        round(s, &[0, 1]);
+        assert_eq!(coal_in(s, barrel), 8);
+    });
+}
+
+#[test]
+fn an_order_s_data_reads_back_as_saved() {
+    in_world("an_order_s_data_reads_back_as_saved", |s| {
+        let coal = Key::of(&s.stack("minecraft:coal", 1));
+        let context = Order {
+            stacks: vec![(coal.clone(), 7)],
+            crafts: vec![(vec![Some(coal.clone()), None], 3)],
+        };
+        let request = create_engine::stock::Request {
+            item: coal,
+            count: 300,
+            address: "Home".into(),
+            link_index: 2,
+            final_link: std::rc::Rc::new(Cell::new(true)),
+            counter: Default::default(),
+            order_id: -9,
+            context: Some(context),
+        };
+        let site = (1, [-3, 70, 8]);
+        nether(s);
+        levels::send(site, [request].into());
+        let sent = levels::tasks_of(site);
+        let saved = levels::save(&*s).unwrap();
+        levels::world_closed();
+        assert_eq!(levels::save(&*s), None);
+        levels::load(&*s, &Compound::from([("Orders".into(), saved)]));
+        assert_eq!(levels::tasks_of(site), sent);
+    });
+}
+
+/// Another world's orders, looks and errands are not this one's.
+#[test]
+fn what_waits_ends_with_its_world() {
+    in_world("what_waits_ends_with_its_world", |s| {
+        let barrel = coal_store(s, POS, 20);
+        let coal = Key::of(&s.stack("minecraft:coal", 1));
+        nether(s);
+        ticked(&[0, 1]);
+        assert_eq!(nether_sees(s, &coal), 20);
+        assert!(order_from_nether(s, &coal, 12));
+        s.game_time += 5;
+        assert!(!order_from_nether(s, &coal, 3));
+        Stock.world_closed();
+        LOADED.set(true);
+        link_on(NET, s, POS);
+        for _ in 0..3 {
+            round(s, &[0, 1]);
+        }
+        assert_eq!(coal_in(s, barrel), 20);
+        assert!(levels::seen(0, NET).is_empty());
+    });
+}
+
+/// A gauge at `slot` of the Nether's `POS`.
+fn nether_gauge(slot: u8, item: &Key, count: u32) -> PanelPos {
+    let pp = (POS, slot);
+    with(1, |n| {
+        gauge::add_panel(n, pp, NET);
+        let g = n.gauges.get_mut(&pp).unwrap();
+        g.filter = Some(item.clone());
+        g.count = count;
+        g.up_to = true;
+    });
+    pp
+}
+
+fn nether_looks(s: &mut TestServer, pp: PanelPos) {
+    s.parked = true;
+    let now = s.game_time as u64;
+    gauge::look(&mut nether(s), 1, pp, now);
+    s.parked = false;
+}
+
+/// It keeps what it showed until the other level has looked, and then looks in its own level only.
+#[test]
+fn a_gauge_waits_for_the_other_level_s_look() {
+    in_world("a_gauge_waits_for_the_other_level_s_look", |s| {
+        coal_store(s, POS, 20);
+        let coal = Key::of(&s.stack("minecraft:coal", 1));
+        nether(s);
+        ticked(&[0, 1]);
+        let pp = nether_gauge(0, &coal, 10);
+        let shown = || with(1, |n| (n.gauges[&pp].last_level, n.gauges[&pp].satisfied));
+        with(1, |n| n.gauges.get_mut(&pp).unwrap().last_level = 7);
+        nether_looks(s, pp);
+        assert_eq!(shown(), (7, false));
+        s.game_time += 1;
+        ticked(&[0, 1]);
+        level_tick(&mut s.level());
+        assert_eq!(shown(), (7, false));
+        s.parked = true;
+        level_tick(&mut nether(s));
+        s.parked = false;
+        assert_eq!(shown(), (20, true));
+    });
+}
+
+/// What it shows may be a second old; what it asks for is there.
+#[test]
+fn a_gauge_asks_by_a_fresh_look() {
+    in_world("a_gauge_asks_by_a_fresh_look", |s| {
+        let barrel = coal_store(s, POS, 20);
+        let [coal, gem] = ["minecraft:coal", "minecraft:diamond"].map(|i| Key::of(&s.stack(i, 1)));
+        nether(s);
+        ticked(&[0, 1]);
+        let from = nether_gauge(1, &coal, 0);
+        let pp = nether_gauge(0, &gem, 5);
+        for left in [20, 0] {
+            s.put_slot(barrel, 0, Some(s.stack("minecraft:coal", 20)));
+            assert_eq!(nether_sees(s, &coal), 20);
+            RECENT.take();
+            s.parked = true;
+            network_stock(&mut nether(s), NET, false);
+            s.parked = false;
+            SHARED.with_borrow_mut(|s| s.promises.clear());
+            with(1, |n| {
+                let g = n.gauges.get_mut(&pp).unwrap();
+                g.inputs = vec![create_engine::stock::Input::new(from, 4)];
+                g.recipe_address = "Home".into();
+                g.set_timer(0);
+            });
+            let coal = (left > 0).then(|| s.stack("minecraft:coal", left));
+            s.put_slot(barrel, 0, coal);
+            s.game_time += 5;
+            nether_looks(s, pp);
+            let promised = || {
+                SHARED.with_borrow_mut(|s| {
+                    let p = s.promises.get_mut(&NET);
+                    p.map_or(0, |p| p.total(&gem, None, 0))
+                })
+            };
+            assert_eq!(promised(), 0);
+            round(s, &[0, 1]);
+            round(s, &[0, 1]);
+            assert_eq!(promised(), u32::from(left > 0));
+            assert_eq!(coal_in(s, barrel), left.saturating_sub(4));
+        }
+    });
+}
+
+/// `/tick freeze`: no level has a turn to look again in.
+#[test]
+fn a_frozen_server_waits_for_no_level() {
+    in_world("a_frozen_server_waits_for_no_level", |s| {
+        coal_store(s, POS, 20);
+        let coal = Key::of(&s.stack("minecraft:coal", 1));
+        nether(s);
+        ticked(&[0, 1]);
+        assert_eq!(nether_sees(s, &coal), 20);
+        s.game_time += 5;
+        s.parked = true;
+        assert!(!levels::known(&nether(s), NET, 1));
+        crate::glue::world::set_running(false);
+        let wait = || panic!("waits");
+        assert!(levels::ready(&nether(s), &[NET], false, wait));
+        assert_eq!(network_stock(&mut nether(s), NET, true).count_of(&coal), 20);
+        crate::glue::world::set_running(true);
+    });
+}
+
+#[test]
+fn stores_at_one_position_of_two_levels_are_two() {
+    in_world("stores_at_one_position_of_two_levels_are_two", |s| {
+        coal_store(s, POS, 20);
+        let coal = Key::of(&s.stack("minecraft:coal", 1));
+        nether(s);
+        ticked(&[0, 1, 2]);
+        assert_eq!(nether_sees(s, &coal), 20);
+        // The End has the same at the same place.
+        ticked(&[0, 1, 2]);
+        let link = with(0, |n| n.links[&POS].clone());
+        with(2, |n| n.links.insert(POS, link));
+        let mut look = levels::seen(0, NET);
+        look[0].1.as_mut().unwrap().0.0 = 2;
+        levels::looked(2, NET, s.game_time as u64, look);
+        ACCURATE.take();
+        s.parked = true;
+        let stock = network_stock(&mut nether(s), NET, true);
+        s.parked = false;
+        assert_eq!((stock.count_of(&coal), stock.contributing_links), (40, 2));
+    });
+}

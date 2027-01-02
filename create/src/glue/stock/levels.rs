@@ -5,13 +5,16 @@
 //! never waits.
 
 use super::{
-    ACCURATE, Behind, Key, Panel, PanelPos, RECENT, Requests, STOCK, answers, behind, gauge,
-    keeper, links_of, now, pack, shop, trigger_requester, with,
+    ACCURATE, Behind, Key, Panel, PanelPos, RECENT, Requests, STOCK, answers, behind, body, gauge,
+    keeper, level_id, level_index, links_of, list, mark_dirty, now, order_data_key,
+    order_data_stack, pack, pos_of, shop, text, trigger_requester, with,
 };
 use crate::glue::ServerLevel;
-use create_engine::stock::{Network, Order, RequestType, SUMMARY_TICKS, Site};
-use std::cell::RefCell;
+use crate::platform::{Compound, Host, Tag};
+use create_engine::stock::{Network, Order, OrderData, Request, RequestType, SUMMARY_TICKS, Site};
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 /// What waits for a network's stock.
 pub(super) enum Errand {
@@ -120,6 +123,14 @@ pub(super) fn ready(
     false
 }
 
+pub(super) fn looked(dim: usize, net: Network, now: u64, look: Vec<Behind>) {
+    ACROSS.with_borrow_mut(|a| {
+        a.looks
+            .retain(|_, l| now.saturating_sub(l.0) <= SUMMARY_TICKS);
+        a.looks.insert((dim, net), (now, look));
+    });
+}
+
 /// What another level's links of `net` had behind them.
 pub(super) fn seen(dim: usize, net: Network) -> Vec<Behind> {
     ACROSS.with_borrow(|a| {
@@ -133,10 +144,82 @@ pub(super) fn tasks(site: Site) -> usize {
     ACROSS.with_borrow(|a| a.tasks.iter().filter(|t| t.0 == site).count())
 }
 
+/// What those orders ask for, in full.
+#[cfg(test)]
+pub(super) fn tasks_of(site: Site) -> Vec<String> {
+    ACROSS.with_borrow(|a| {
+        let here = a.tasks.iter().filter(|t| t.0 == site);
+        here.map(|t| format!("{:?}", t.1)).collect()
+    })
+}
+
 /// `requests` for the packager at `site` in another level.
 pub(super) fn send(site: Site, requests: Requests) {
     ACCURATE.take();
     ACROSS.with_borrow_mut(|a| a.tasks.push((site, requests)));
+    mark_dirty();
+}
+
+/// The orders not yet packed, for the world's save: what was paid or promised for them is saved
+/// too.
+pub(super) fn save(host: &dyn Host) -> Option<Tag> {
+    let order = |((dim, packager), requests): &(Site, Requests)| {
+        let requests = requests.iter().map(|r| {
+            let data = OrderData {
+                order_id: r.order_id,
+                link_index: r.link_index,
+                final_link: r.final_link.get(),
+                fragment_index: 0,
+                is_final: false,
+                context: r.context.clone(),
+            };
+            Tag::compound([
+                ("item", body::to_nbt(host, &r.item.0)),
+                ("count", Tag::Int(r.count as i32)),
+                ("address", Tag::String(r.address.as_str().into())),
+                (
+                    "order",
+                    body::order_data_nbt(host, &order_data_stack(&data)),
+                ),
+            ])
+        });
+        Some(Tag::compound([
+            ("Dim", Tag::String(level_id(*dim)?.as_str().into())),
+            ("Pos", Tag::IntArray(packager.to_vec())),
+            ("Requests", Tag::List(requests.collect())),
+        ]))
+    };
+    let orders: Vec<Tag> = ACROSS.with_borrow(|a| a.tasks.iter().filter_map(order).collect());
+    (!orders.is_empty()).then_some(Tag::List(orders))
+}
+
+pub(super) fn load(host: &dyn Host, data: &Compound) {
+    let request = |r: Compound| {
+        let Some(Tag::Compound(order)) = r.get(&"order".into()) else {
+            return None;
+        };
+        let order = order_data_key(&body::order_data_from_nbt(host, order));
+        let Some(Tag::Int(count)) = r.get(&"count".into()) else {
+            return None;
+        };
+        Some(Request {
+            item: Key::of(&body::from_nbt(host, r.get(&"item".into())?)?),
+            count: (*count).max(0) as u32,
+            address: text(r.get(&"address".into())),
+            link_index: order.link_index,
+            final_link: Rc::new(Cell::new(order.final_link)),
+            counter: Rc::new(Cell::new(0)),
+            order_id: order.order_id,
+            context: order.context,
+        })
+    };
+    let orders = list(data, "Orders").into_iter().filter_map(|o| {
+        let site = (level_index(&text(o.get(&"Dim".into())))?, pos_of(&o)?);
+        let requests = list(&o, "Requests").into_iter().filter_map(request);
+        Some((site, requests.collect()))
+    });
+    let orders: Vec<_> = orders.collect();
+    ACROSS.with_borrow_mut(|a| a.tasks.extend(orders));
 }
 
 /// `requests` leave by the packager at `site`: its level's last look goes down by them.
@@ -159,11 +242,30 @@ pub(super) fn left(site: Site, requests: &Requests) {
     });
 }
 
-/// What other levels ordered here, before anything ordered later.
+/// What other levels ordered here, before anything ordered later. An order waits for its
+/// packager's chunks.
 pub(super) fn pack_ordered(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
-    let tasks: Vec<_> =
-        ACROSS.with_borrow_mut(|a| a.tasks.extract_if(.., |t| t.0.0 == dim).collect());
+    if !ACROSS.with_borrow(|a| a.tasks.iter().any(|t| t.0.0 == dim))
+        || !lv.level.in_place(&*lv.host)
+    {
+        return;
+    }
+    let loaded = |[x, y, z]: [i32; 3]| {
+        let around = [
+            [x, y, z],
+            [x - 1, y, z],
+            [x + 1, y, z],
+            [x, y, z - 1],
+            [x, y, z + 1],
+        ];
+        around.into_iter().all(|at| lv.is_loaded(at))
+    };
+    let here = |t: &mut (Site, Requests)| t.0.0 == dim && loaded(t.0.1);
+    let tasks: Vec<_> = ACROSS.with_borrow_mut(|a| a.tasks.extract_if(.., here).collect());
+    if !tasks.is_empty() {
+        mark_dirty();
+    }
     for ((_, packager), mut requests) in tasks {
         pack(lv, packager, &mut requests);
     }
@@ -179,11 +281,7 @@ pub(super) fn tick(lv: &mut ServerLevel<'_>) {
             .filter(|l| l.0.0 == dim)
             .collect();
         let look = behind(lv, &links);
-        ACROSS.with_borrow_mut(|a| {
-            a.looks
-                .retain(|_, l| now.saturating_sub(l.0) <= SUMMARY_TICKS);
-            a.looks.insert((dim, net), (now, look));
-        });
+        looked(dim, net, now, look);
     }
     if ACROSS.with_borrow(|a| a.waiting.is_empty()) {
         return;
