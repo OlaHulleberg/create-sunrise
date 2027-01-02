@@ -1987,9 +1987,15 @@ pub fn available(
 }
 
 /// `isTooBusyFor`: a packager with that many boxes queued takes no order.
-pub fn too_busy(dim: usize, pos: [i32; 3], kind: create_engine::stock::RequestType) -> bool {
+pub fn too_busy(
+    dim: usize,
+    pos: [i32; 3],
+    coming: usize,
+    kind: create_engine::stock::RequestType,
+) -> bool {
     with(dim, |pk| {
-        pk.packagers.get(&pos).is_some_and(|k| k.too_busy(kind))
+        let packager = pk.packagers.get(&pos);
+        packager.map_or(coming > kind.busy_at(), |k| k.too_busy(coming, kind))
     })
 }
 
@@ -2034,6 +2040,10 @@ pub fn perform_requests(
             });
             pk.activate(pos);
         });
+    }
+    // At once, as a frozen server ticks no packager.
+    if !boxed.is_empty() {
+        persist::mark_pos_unsaved(dim, pos);
     }
     boxed
 }

@@ -34,6 +34,13 @@ pub fn down(host: &dyn ClientHost, name: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Whether `key` is the one bound to vanilla's mapping `name` (`KeyMapping.matches`).
+pub fn is(host: &dyn ClientHost, name: &str, key: &str) -> bool {
+    host.vanilla_key_mapping(name)
+        .and_then(|m| m.binding(host))
+        .is_ok_and(|bound| bound == key)
+}
+
 /// Whether the key bound to vanilla's mapping `name` is held (`InputConstants.isKeyDown`).
 pub fn physical_down(host: &dyn ClientHost, name: &str) -> bool {
     host.vanilla_key_mapping(name)

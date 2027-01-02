@@ -205,6 +205,35 @@ impl<K> Order<K> {
     }
 }
 
+impl<K: Clone + PartialEq> Order<K> {
+    /// These stacks in place of its own, the crafts kept while they use just those
+    /// (`orderedStacksMatchOrderedRecipes`).
+    pub fn with_stacks(&self, stacks: Vec<(K, u32)>) -> Self {
+        fn sum<K: Clone + PartialEq>(stacks: impl Iterator<Item = (K, u32)>) -> Vec<(K, u32)> {
+            let mut out: Vec<(K, u32)> = Vec::new();
+            for (k, n) in stacks {
+                match out.iter_mut().find(|e| e.0 == k) {
+                    Some(e) => e.1 = e.1.saturating_add(n),
+                    None => out.push((k, n)),
+                }
+            }
+            out
+        }
+        let used = self.crafts.iter().flat_map(|(grid, times)| {
+            let filled = grid.iter().flatten();
+            filled.map(move |k| (k.clone(), *times))
+        });
+        let (used, ordered) = (sum(used), sum(stacks.iter().cloned()));
+        let same = used.len() == ordered.len() && ordered.iter().all(|e| used.contains(e));
+        let crafts = if same {
+            self.crafts.clone()
+        } else {
+            Vec::new()
+        };
+        Order { stacks, crafts }
+    }
+}
+
 /// `PackageItem.PackageOrderData`: which order a box belongs to and where in it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OrderData<K> {
@@ -282,13 +311,17 @@ impl InventoryId {
     }
 }
 
+/// A block in any level: its level's index and its position (`GlobalPos`).
+pub type Site = (usize, [i32; 3]);
+
 /// A link of the network as an order sees it (`LogisticallyLinkedBehaviour`, by priority): its
 /// packager (None: none attached, it's a re-packager, or the link is at full power), the
-/// inventory that packager reaches (`InventoryIdentifier`) and its stock (`getAvailableItems`).
+/// inventory that packager reaches (`InventoryIdentifier`, with its level: Create takes two at one
+/// position in two levels for one) and its stock (`getAvailableItems`).
 #[derive(Clone, Debug)]
 pub struct Source<K> {
-    pub packager: Option<[i32; 3]>,
-    pub inventory: Option<InventoryId>,
+    pub packager: Option<Site>,
+    pub inventory: Option<(usize, InventoryId)>,
     pub stock: Summary<K>,
 }
 
@@ -302,11 +335,11 @@ pub fn find_packagers<K: Clone + PartialEq>(
     address: &str,
     order_id: i32,
     mut pick: impl FnMut(usize) -> usize,
-) -> Vec<([i32; 3], Request<K>)> {
+) -> Vec<(Site, Request<K>)> {
     let stacks: Vec<&(K, u32)> = order.stacks.iter().filter(|s| s.1 > 0).collect();
     // Links without an inventory first, then one of each inventory's.
     let mut available: Vec<usize> = Vec::new();
-    let mut groups: Vec<(&InventoryId, Vec<usize>)> = Vec::new();
+    let mut groups: Vec<(&(usize, InventoryId), Vec<usize>)> = Vec::new();
     for (i, s) in sources.iter().enumerate() {
         match &s.inventory {
             Some(id) => match groups.iter_mut().find(|g| g.0 == id) {
@@ -319,7 +352,7 @@ pub fn find_packagers<K: Clone + PartialEq>(
     for (_, g) in &groups {
         available.push(g[pick(g.len()).min(g.len() - 1)]);
     }
-    let mut out: Vec<([i32; 3], Request<K>)> = Vec::new();
+    let mut out: Vec<(Site, Request<K>)> = Vec::new();
     let mut used: Vec<usize> = Vec::new();
     let mut final_tracker = Rc::new(Cell::new(false));
     let mut context = Some(order.clone());
@@ -373,10 +406,8 @@ pub fn find_packagers<K: Clone + PartialEq>(
 }
 
 /// The requests grouped by packager (`Multimap.asMap`), packagers in the order first named.
-pub fn by_packager<K>(
-    requests: Vec<([i32; 3], Request<K>)>,
-) -> Vec<([i32; 3], VecDeque<Request<K>>)> {
-    let mut out: Vec<([i32; 3], VecDeque<Request<K>>)> = Vec::new();
+pub fn by_packager<K>(requests: Vec<(Site, Request<K>)>) -> Vec<(Site, VecDeque<Request<K>>)> {
+    let mut out: Vec<(Site, VecDeque<Request<K>>)> = Vec::new();
     for (p, r) in requests {
         match out.iter_mut().find(|g| g.0 == p) {
             Some(g) => g.1.push_back(r),
@@ -1131,21 +1162,26 @@ pub struct SavedNetwork<K> {
     pub ownership: Ownership,
 }
 
-/// What a level knows of the networks: its stock links' networks (loaded and unloaded) and
-/// the promises it keeps for them (each promise holding the tick it was made).
-#[derive(Clone, Debug, PartialEq)]
-pub struct LevelNetworks<K> {
+/// What a level knows of the networks: its stock links' networks (loaded and unloaded).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LevelNetworks {
     pub links: Vec<([i32; 3], Network)>,
     pub riding: Vec<(Ride, Network)>,
-    pub promises: Vec<(Network, Promises<K>)>,
 }
 
-impl<K> Default for LevelNetworks<K> {
+/// What the networks keep for every level: `LogisticsNetwork.panelPromises` (each promise holding
+/// the tick it was made), and `owner` and `locked`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shared<K> {
+    pub promises: HashMap<Network, Promises<K>>,
+    pub owners: HashMap<Network, Ownership>,
+}
+
+impl<K> Default for Shared<K> {
     fn default() -> Self {
-        LevelNetworks {
-            links: Vec::new(),
-            riding: Vec::new(),
-            promises: Vec::new(),
+        Shared {
+            promises: HashMap::new(),
+            owners: HashMap::new(),
         }
     }
 }
@@ -1153,10 +1189,10 @@ impl<K> Default for LevelNetworks<K> {
 /// The networks to save at tick `now`: every network with a link in any level or riding and every
 /// one with an owner or lock (Create drops a network only as its last link is destroyed,
 /// `linkRemoved`, which is for the caller), by id, its links by level and position, its promises
-/// from every level with their age.
+/// with their age.
 pub fn save_networks<K: Clone>(
-    levels: &[LevelNetworks<K>],
-    owners: &HashMap<Network, Ownership>,
+    levels: &[LevelNetworks],
+    shared: &Shared<K>,
     now: u64,
 ) -> Vec<SavedNetwork<K>> {
     let mut by_id: HashMap<Network, SavedNetwork<K>> = HashMap::new();
@@ -1165,7 +1201,7 @@ pub fn save_networks<K: Clone>(
         links: Vec::new(),
         riding: Vec::new(),
         promises: Vec::new(),
-        ownership: owners.get(&net).copied().unwrap_or_default(),
+        ownership: shared.owners.get(&net).copied().unwrap_or_default(),
     };
     for (dim, level) in levels.iter().enumerate() {
         for (pos, net) in &level.links {
@@ -1179,20 +1215,15 @@ pub fn save_networks<K: Clone>(
             n.riding.push((dim, *ride));
         }
     }
-    for (net, ownership) in owners {
+    for (net, ownership) in &shared.owners {
         if *ownership != Ownership::default() {
             by_id.entry(*net).or_insert_with(|| empty(*net));
         }
     }
-    for level in levels {
-        for (net, p) in &level.promises {
-            if let Some(n) = by_id.get_mut(net) {
-                n.promises.extend(
-                    p.list
-                        .iter()
-                        .map(|(k, c, at)| (k.clone(), *c, now.saturating_sub(*at))),
-                );
-            }
+    for (net, p) in &shared.promises {
+        if let Some(n) = by_id.get_mut(net) {
+            let aged = |(k, c, at): &(K, u32, u64)| (k.clone(), *c, now.saturating_sub(*at));
+            n.promises = p.list.iter().map(aged).collect();
         }
     }
     let mut out: Vec<SavedNetwork<K>> = by_id.into_values().collect();
@@ -1205,15 +1236,14 @@ pub fn save_networks<K: Clone>(
 }
 
 /// The saved networks read back at tick `now` (`LogisticsNetworkSavedData.load`): each level's
-/// links (all unloaded until their columns load) and promises (kept by the level of the
-/// network's first link, the overworld for none), and the owners.
+/// links (all unloaded until their columns load), and the promises and owners.
 pub fn load_networks<K: Clone>(
     saved: &[SavedNetwork<K>],
     levels: usize,
     now: u64,
-) -> (Vec<LevelNetworks<K>>, HashMap<Network, Ownership>) {
-    let mut out: Vec<LevelNetworks<K>> = (0..levels).map(|_| LevelNetworks::default()).collect();
-    let mut owners = HashMap::new();
+) -> (Vec<LevelNetworks>, Shared<K>) {
+    let mut out = vec![LevelNetworks::default(); levels];
+    let mut shared = Shared::default();
     for n in saved {
         for (dim, pos) in &n.links {
             if let Some(level) = out.get_mut(*dim) {
@@ -1226,28 +1256,19 @@ pub fn load_networks<K: Clone>(
             }
         }
         if n.ownership != Ownership::default() {
-            owners.insert(n.id, n.ownership);
+            shared.owners.insert(n.id, n.ownership);
         }
         if n.promises.is_empty() {
             continue;
         }
-        let dim = n
-            .links
-            .first()
-            .map(|l| l.0)
-            .or(n.riding.first().map(|r| r.0))
-            .unwrap_or(0)
-            .min(levels.saturating_sub(1));
         let list = n
             .promises
             .iter()
             .map(|(k, c, age)| (k.clone(), *c, now.saturating_sub(*age)))
             .collect();
-        if let Some(level) = out.get_mut(dim) {
-            level.promises.push((n.id, Promises { list }));
-        }
+        shared.promises.insert(n.id, Promises { list });
     }
-    (out, owners)
+    (out, shared)
 }
 
 /// Settles the links a level's networks count as unloaded at positions whose columns are loaded.
@@ -1382,8 +1403,8 @@ mod tests {
 
     fn source(p: i32, inv: Option<i32>, stock: &[(&'static str, i32)]) -> Source<&'static str> {
         Source {
-            packager: Some([p, 0, 0]),
-            inventory: inv.map(|i| InventoryId::Block([i, 0, 0])),
+            packager: Some((0, [p, 0, 0])),
+            inventory: inv.map(|i| (0, InventoryId::Block([i, 0, 0]))),
             stock: summary(stock),
         }
     }
@@ -1458,8 +1479,8 @@ mod tests {
     #[test]
     fn links_on_faces_of_one_furnace_pick_one_packager_only_when_they_share_slots() {
         let on = |p: i32, face: &str| Source {
-            packager: Some([p, 0, 0]),
-            inventory: Some(furnace(face)),
+            packager: Some((0, [p, 0, 0])),
+            inventory: Some((0, furnace(face))),
             stock: summary(&[("iron", 10)]),
         };
         let order = Order::simple(vec![("iron", 20)]);
@@ -1469,6 +1490,38 @@ mod tests {
         // A side and the top reach other slots: both are used.
         let r = find_packagers(&[on(1, "north"), on(2, "top")], &order, "x", 1, |_| 0);
         assert_eq!(r.len(), 2);
+    }
+
+    #[test]
+    fn an_order_keeps_its_crafts_while_its_stacks_are_theirs() {
+        let order = Order {
+            stacks: vec![("iron", 6), ("stick", 2)],
+            crafts: vec![(vec![Some("iron"), Some("iron"), None, Some("stick")], 2)],
+        };
+        let split = vec![("stick", 2), ("iron", 2), ("iron", 2)];
+        assert_eq!(order.with_stacks(split).crafts, order.crafts);
+        for other in [vec![("iron", 4)], vec![("iron", 4), ("stick", 3)]] {
+            assert!(order.with_stacks(other.clone()).crafts.is_empty());
+        }
+        assert!(
+            Order::simple(vec![("iron", 1)])
+                .with_stacks(vec![])
+                .crafts
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn one_position_in_two_levels_is_two_inventories_and_two_packagers() {
+        let on = |dim: usize| Source {
+            packager: Some((dim, [1, 0, 0])),
+            inventory: Some((dim, InventoryId::Block([2, 0, 0]))),
+            stock: summary(&[("iron", 10)]),
+        };
+        let order = Order::simple(vec![("iron", 15)]);
+        let r = by_packager(find_packagers(&[on(0), on(1)], &order, "x", 1, |_| 0));
+        let taken: Vec<_> = r.iter().map(|(p, q)| (p.0, q[0].count)).collect();
+        assert_eq!(taken, [(0, 10), (1, 5)]);
     }
 
     #[test]
@@ -1483,7 +1536,7 @@ mod tests {
         let r = find_packagers(&sources, &order, "Base", 7, |_| 0);
         let view: Vec<_> = r
             .iter()
-            .map(|(p, q)| (p[0], q.item, q.count, q.link_index, q.context.is_some()))
+            .map(|(p, q)| (p.1[0], q.item, q.count, q.link_index, q.context.is_some()))
             .collect();
         assert_eq!(
             view,
@@ -1506,7 +1559,7 @@ mod tests {
         // Grouped by packager in first-named order.
         let g = by_packager(r);
         assert_eq!(
-            g.iter().map(|(p, q)| (p[0], q.len())).collect::<Vec<_>>(),
+            g.iter().map(|(p, q)| (p.1[0], q.len())).collect::<Vec<_>>(),
             vec![(1, 1), (2, 2), (3, 1)]
         );
     }
@@ -1533,7 +1586,7 @@ mod tests {
             n - 1
         });
         assert_eq!(r.len(), 1);
-        assert_eq!((r[0].0[0], r[0].1.count), (2, 10));
+        assert_eq!((r[0].0.1[0], r[0].1.count), (2, 10));
         // A link without a packager, or without the item, is passed by.
         let mut none = source(1, None, &[("iron", 10)]);
         none.packager = None;
@@ -1844,23 +1897,22 @@ mod tests {
             LevelNetworks {
                 links: vec![([1, 2, 3], a), ([0, 0, 0], a), ([1, 2, 3], a)],
                 riding: vec![],
-                promises: vec![(a, promises), (network_id("Gone"), Promises::default())],
             },
             LevelNetworks {
                 links: vec![([5, 5, 5], b)],
                 riding: vec![],
-                promises: vec![],
             },
             LevelNetworks::default(),
         ];
-        let owners = HashMap::from([(
-            a,
-            Ownership {
-                owner: Some(7),
-                locked: true,
-            },
-        )]);
-        let saved = save_networks(&levels, &owners, 1000);
+        let ownership = Ownership {
+            owner: Some(7),
+            locked: true,
+        };
+        let shared = Shared {
+            promises: HashMap::from([(a, promises), (network_id("Gone"), Promises::default())]),
+            owners: HashMap::from([(a, ownership)]),
+        };
+        let saved = save_networks(&levels, &shared, 1000);
         assert_eq!(saved.len(), 2, "networks of nothing are not kept");
         let base = saved.iter().find(|n| n.id == a).unwrap();
         assert_eq!(base.links, vec![(0, [0, 0, 0]), (0, [1, 2, 3])]);
@@ -1868,36 +1920,38 @@ mod tests {
         assert_eq!(base.ownership.owner, Some(7));
         // Read back after a restart at tick 1000 (the game time is saved too): the same
         // links, promises of the same age, the same owner; saved again, the same networks.
-        let (back, owners_back) = load_networks(&saved, 3, 1000);
-        assert_eq!(owners_back, owners);
+        let (back, shared_back) = load_networks(&saved, 3, 1000);
+        assert_eq!(shared_back.owners, shared.owners);
         assert_eq!(back[1].links, vec![([5, 5, 5], b)]);
         assert_eq!(
-            back[0].promises[0].1.list,
+            shared_back.promises[&a].list,
             vec![("iron", 10, 900), ("gold", 3, 990)]
         );
-        assert_eq!(save_networks(&back, &owners_back, 1000), saved);
+        assert_eq!(save_networks(&back, &shared_back, 1000), saved);
         // Ages count on from the save.
-        let (later, _) = load_networks(&saved, 3, 5000);
-        assert_eq!(later[0].promises[0].1.list[0].2, 4900);
+        let (_, later) = load_networks(&saved, 3, 5000);
+        assert_eq!(later.promises[&a].list[0].2, 4900);
     }
 
     #[test]
     fn an_owner_outlives_links_lost_without_being_destroyed() {
         let mut promises = Promises::default();
         promises.add("iron", 10, 900);
-        let mut levels = vec![LevelNetworks::default()];
-        levels[0].promises = vec![(5, promises)];
+        let levels = vec![LevelNetworks::default()];
         let ownership = Ownership {
             owner: Some(7),
             locked: true,
         };
-        let owners = HashMap::from([(5, ownership), (6, Ownership::default())]);
-        let saved = save_networks(&levels, &owners, 1000);
+        let shared = Shared {
+            promises: HashMap::from([(5, promises)]),
+            owners: HashMap::from([(5, ownership), (6, Ownership::default())]),
+        };
+        let saved = save_networks(&levels, &shared, 1000);
         assert_eq!(saved.len(), 1);
         assert_eq!(saved[0].promises, vec![("iron", 10, 100)]);
-        let (back, owners) = load_networks(&saved, 1, 1000);
-        assert_eq!(owners, HashMap::from([(5, ownership)]));
-        assert_eq!(save_networks(&back, &owners, 1000), saved);
+        let (back, shared) = load_networks(&saved, 1, 1000);
+        assert_eq!(shared.owners, HashMap::from([(5, ownership)]));
+        assert_eq!(save_networks(&back, &shared, 1000), saved);
     }
 
     #[test]
@@ -1910,23 +1964,26 @@ mod tests {
             id: Some(4),
         };
         levels[1].riding = vec![(ride, 5)];
-        levels[0].promises = vec![(5, promises)];
         let ownership = Ownership {
             owner: Some(7),
             locked: true,
         };
-        let saved = save_networks(&levels, &HashMap::from([(5, ownership)]), 1000);
+        let shared = Shared {
+            promises: HashMap::from([(5, promises)]),
+            owners: HashMap::from([(5, ownership)]),
+        };
+        let saved = save_networks(&levels, &shared, 1000);
         assert_eq!(saved.len(), 1);
         assert_eq!(
             (&saved[0].links, &saved[0].riding),
             (&vec![], &vec![(1, ride)])
         );
         assert_eq!(saved[0].ownership, ownership);
-        let (back, owners) = load_networks(&saved, 2, 1000);
+        let (back, shared) = load_networks(&saved, 2, 1000);
         assert_eq!(back[1].riding, levels[1].riding);
         assert!(back[1].links.is_empty());
-        assert_eq!(back[1].promises[0].1.list, [("iron", 10, 900)]);
-        assert_eq!(owners[&5], ownership);
+        assert_eq!(shared.promises[&5].list, [("iron", 10, 900)]);
+        assert_eq!(shared.owners[&5], ownership);
     }
 
     #[test]

@@ -257,7 +257,11 @@ pub fn order(host: &dyn Host, stack: &ItemStack) -> Option<OrderData<ItemStack>>
     let Some(Tag::Compound(c)) = custom.get(&ORDER_KEY.into()) else {
         return None;
     };
-    Some(OrderData {
+    Some(order_data_from_nbt(host, c))
+}
+
+pub fn order_data_from_nbt(host: &dyn Host, c: &Compound) -> OrderData<ItemStack> {
+    OrderData {
         order_id: int(c, "order_id"),
         link_index: int(c, "link_index"),
         final_link: int(c, "is_final_link") != 0,
@@ -266,11 +270,15 @@ pub fn order(host: &dyn Host, stack: &ItemStack) -> Option<OrderData<ItemStack>>
         context: c
             .get(&"order_context".into())
             .and_then(|t| order_from_nbt(host, t)),
-    })
+    }
 }
 
 /// `PackageItem.setOrder`.
 pub fn set_order(host: &dyn Host, stack: &mut ItemStack, d: &OrderData<ItemStack>) {
+    set_custom(stack, ORDER_KEY, Some(order_data_nbt(host, d)));
+}
+
+pub fn order_data_nbt(host: &dyn Host, d: &OrderData<ItemStack>) -> Tag {
     let mut c = vec![
         ("order_id", Tag::Int(d.order_id)),
         ("link_index", Tag::Int(d.link_index)),
@@ -281,5 +289,5 @@ pub fn set_order(host: &dyn Host, stack: &mut ItemStack, d: &OrderData<ItemStack
     if let Some(o) = &d.context {
         c.push(("order_context", order_nbt(host, o)));
     }
-    set_custom(stack, ORDER_KEY, Some(Tag::compound(c)));
+    Tag::compound(c)
 }
