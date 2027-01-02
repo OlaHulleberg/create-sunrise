@@ -143,10 +143,30 @@ fn javas(host: &dyn ServerHost, name: &str) -> Option<PathBuf> {
 }
 
 const RAILWAY: &str = "create_tracks";
+pub(super) const LOGISTICS: &str = "create_logistics";
 
 /// Whether the world has a railway file of Create for Java.
 pub(super) fn has_javas_railway(host: &dyn ServerHost) -> bool {
     javas(host, RAILWAY).is_some()
+}
+
+/// Whether another game than this one and the plain one had the world, or it has a file of Create
+/// for Java: the game keeps in `level.dat` the brand of each that opened it. None when no world is
+/// open.
+pub(super) fn may_be_javas(host: &dyn ServerHost) -> Option<bool> {
+    let level = host.world_dir()?.join("level.dat");
+    let has = |name: &&str| javas(host, name).is_some();
+    Some([RAILWAY, LOGISTICS].iter().any(has) || had_by_others(&level))
+}
+
+fn had_by_others(level: &Path) -> bool {
+    let Ok(Some(Tag::Compound(data))) =
+        named_root(level).map(|mut root| root.remove(&"Data".into()))
+    else {
+        return false;
+    };
+    let other = |brand: &Tag| matches!(brand, Tag::String(b) if !["vanilla", "sunrise"].contains(&&*b.to_string_lossy()));
+    matches!(data.get(&"ServerBrands".into()), Some(Tag::List(all)) if all.iter().any(other))
 }
 
 /// What a file of Java's holds, unpacked, and the railway in it.
@@ -176,6 +196,13 @@ fn unpacked(file: &Path) -> io::Result<Vec<u8>> {
 }
 
 fn read_named(file: &Path) -> io::Result<Compound> {
+    match named_root(file)?.remove(&"data".into()) {
+        Some(Tag::Compound(data)) => Ok(data),
+        _ => Err(invalid("no data")),
+    }
+}
+
+fn named_root(file: &Path) -> io::Result<Compound> {
     let mut raw = unpacked(file)?;
     // The root's name, which the network form leaves out.
     let named = raw.get(1..3).map(|n| u16::from_be_bytes([n[0], n[1]]));
@@ -185,10 +212,7 @@ fn read_named(file: &Path) -> io::Result<Compound> {
     }
     raw.drain(name);
     match Tag::from_network_bytes(&raw, Some(u64::MAX)).map_err(invalid)? {
-        (Tag::Compound(mut root), _) => match root.remove(&"data".into()) {
-            Some(Tag::Compound(data)) => Ok(data),
-            _ => Err(invalid("no data")),
-        },
+        (Tag::Compound(root), _) => Ok(root),
         _ => Err(invalid("not a compound")),
     }
 }
@@ -377,6 +401,29 @@ pub(super) mod tests {
             fs::write(&file, bytes).unwrap();
             assert!(read_named(&file).is_err());
         }
+    }
+
+    /// The game keeps the brands of those that opened a world before it.
+    #[test]
+    fn a_world_another_game_had_is_told_by_its_brands() {
+        let world = TempDir::new("create-world");
+        let file = world.path().join("level.dat");
+        let brands = |all: &[&str]| {
+            let all = all.iter().map(|b| Tag::String((*b).into())).collect();
+            let data = Compound::from([("ServerBrands".into(), Tag::List(all))]);
+            javas("", Compound::from([("Data".into(), Tag::Compound(data))]))
+        };
+        assert!(!had_by_others(&file));
+        for (all, others) in [
+            (&["sunrise"][..], false),
+            (&["vanilla", "sunrise"], false),
+            (&["neoforge", "sunrise"], true),
+        ] {
+            fs::write(&file, brands(all)).unwrap();
+            assert_eq!(had_by_others(&file), others, "{all:?}");
+        }
+        fs::write(&file, b"damaged").unwrap();
+        assert!(!had_by_others(&file));
     }
 
     #[test]

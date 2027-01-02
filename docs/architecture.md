@@ -140,7 +140,10 @@ ambience), packages, stock, schematics, decor, copycats, items and equipment, ad
    (`kinetics::unmarked`), since a loading block entity has no server to bring stacks up with. A world of Create for Java
    takes the same way. Its logistics networks are read from its own file in the world's folder (`world_data::read_javas`), once, where the
    port has none, and a stack's components as it comes into a player's inventory, or as one of
-   Create's blocks or a hopper is to take it out of a container (`items::javas`).
+   Create's blocks is to take it out of a container (`items::javas`). In a world another game had (`world_data::may_be_javas`:
+   its `create_tracks.dat` or `create_logistics.dat`, or a brand in `level.dat` that isn't Sunrise's or the game's own) what the game's
+   containers hold is read as their column loads, before the level ticks, so no hopper has to wait for it. In any other
+   world no container is looked into.
    A structure on a minecart, kept as an item, is read as its cart is placed: `create_engine::java_contraption` reads
    `Contraption.writeNBT` in its new and old forms, each block's data with what its mounted storage and its actor hold by
    then, and `contraptions::java` writes it as the port saves its own. A block's subsystem says what of its saved state

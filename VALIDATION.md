@@ -184,8 +184,34 @@ files were written after Create 6.0.10's source, not saved by Create for Java it
 
 Played again in review, both modes. Found and mended there: gold that a hopper or a player's chest took was there twice (14 of 7) when the game was killed
 before the next world save, and two stacks of one item at one wheel came back as 13 of 10; then right 16 of 16. 24 stations, 18 signals and 18 observers stayed through
-unloading, half loaded lines, `/clone`, kills and worlds of 0.2.14. An item of Create's takes one tick more at each idle hopper: ten hoppers 85 ticks, main 75; 200 busy ones
-carry as many a minute as on main at the same tick time.
+unloading, half loaded lines, `/clone`, kills and worlds of 0.2.14.
+
+### Hoppers wait for nothing again (branch `fix/release-0216`)
+
+The version above held a hopper's first move of an item of Create's back a tick, in every world, and so changed the order of what hoppers carry. Now no move is held back.
+What the game's containers hold of Java's is read as their column loads, and only in a world another game had.
+
+A new world, in single player and on a server with a joined client, a survival player with 20 health beside it: 195 containers written down at every tick, 1441 ticks, in 0.2.15, before and now. In it: lines
+of 1, 4 and 10 hoppers with 18 kinds at once, one by one and in a stream; item sorters with a filter of 18 and overflow safe ones with 41, alone and four in a row, for items of Create's and the game's, one by
+one and in streams; a hopper under a furnace, a barrel, a double chest, a chest and a shulker box, into and out of a chest minecart, a hopper minecart, and a vault between two hoppers.
+
+| | Before | Now |
+| --- | --- | --- |
+| Containers that differ from 0.2.15 in an item, its slot or its tick | 183 of 195 | none of 195 |
+
+The same for a world made as Create for Java saves it, opened in both modes (by a `level.dat` that names NeoForge; no Java game wrote it):
+
+| | Before | Now |
+| --- | --- | --- |
+| 88 chests and barrels over hoppers as the world loads, 6 in the Nether, 28 come to on foot, with filters, attribute filters and packages | all read, each in another order than it was | all read, in order |
+| The 88 after the world is opened again | as they were | as they were |
+| Two sorters built in Java, for filters and attribute filters, both passing | everything in the overflow chest | each in its own chest, also after opening again |
+| A chest whose loot isn't made yet | left alone | left alone |
+
+None of 4605 hopper moves in each mode came before its column was read. Reading took 55 to 61 ms in the first tick of the world's first opening (88 containers to read), 26 ms at most once more, 3 to 4 ms as it was opened again, and mostly
+under 0.5 ms for the columns that came later.
+
+Not read: Java's stacks that a structure or a command puts into a column that is loaded, until it loads again, and those in chest minecarts and boats, until a player or one of Create's blocks takes them.
 
 Not played, by tests only: an addon's own `create:` component on a stack in a box, an addon's block that `acts_as` Create's, signals and observers a column lacks,
 what fell beside a train written with its chunk or with a player who leaves.
