@@ -40,6 +40,7 @@ added while one half was away: stress and capacity right every time.
 The port tells a part once more at the end of its first tick, so its size is at times less short than Create's, never shorter.
 
 Not played: Create for Java beside it; its rule was read in its source, and `tools/create-fuzz/rust/src/allow.rs` has sizes measured in it.
+
 ## Ponder, its first 20 scenes (branch `feat/ponder-1`, #898), in game on Dev `814d486`
 
 Main has no Ponder, so there is nothing to put beside it but the costs. Single player and a dedicated server with a joined client, in survival with 20 health and no effects; the scenes were looked at with the difficulty on peaceful.
